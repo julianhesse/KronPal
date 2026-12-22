@@ -1,0 +1,315 @@
+#if os(macOS)
+  import SwiftUI
+  import XCTest
+
+  @testable import KronPal
+
+  /// Sends real mouse and scroll events to the Overview in a window of its own.
+  @MainActor final class InteractionTests: XCTestCase {
+    private final class KeyWindow: NSWindow {
+      override var canBecomeKey: Bool { true }
+      override var isKeyWindow: Bool { true }
+    }
+    private final class HostView<Content: View>: NSHostingView<Content> {
+      override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+    private var window: NSWindow!
+    private var store: Store!
+
+    /// Simulated scroll events have no position inside the window, so give them one.
+    private static let placeScrollEvents: Void = {
+      let selector = #selector(getter: NSEvent.locationInWindow)
+      let method = class_getInstanceMethod(NSEvent.self, selector)!
+      typealias Getter = @convention(c) (NSEvent, Selector) -> NSPoint
+      let original = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+      let replacement: @convention(block) (NSEvent) -> NSPoint = {
+        $0.type == .scrollWheel ? NSPoint(x: 500, y: 400) : original($0, selector)
+      }
+      method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }()
+
+    override func setUp() async throws {
+      _ = Self.placeScrollEvents
+      store = Store.demo()
+      window = KeyWindow(
+        contentRect: NSRect(x: 100, y: 0, width: 1208, height: 900),
+        styleMask: [.borderless], backing: .buffered, defer: false)
+      window.isReleasedWhenClosed = false
+      window.contentView = HostView(
+        rootView: OverviewScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      window.makeKeyAndOrderFront(nil)
+      await settle(0.8)
+    }
+    override func tearDown() async throws {
+      window.close()
+    }
+
+    private func settle(_ seconds: Double = 0.6) async {
+      try? await Task.sleep(for: .seconds(seconds))
+    }
+    /// Points from the top left, like the mockups.
+    private func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+      // The test app is not active, and scroll views ignore a first click in an inactive app.
+      if let view = window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)) {
+        let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
+        class_replaceMethod(
+          object_getClass(view), #selector(NSView.acceptsFirstMouse(for:)),
+          imp_implementationWithBlock(accept), "B@:@")
+      }
+      let event = NSEvent.mouseEvent(
+        with: type, location: NSPoint(x: x, y: 900 - y), modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+      NSApp.postEvent(event, atStart: false)
+    }
+    private func click(_ x: CGFloat, _ y: CGFloat) async {
+      mouse(.leftMouseDown, x, y)
+      await settle(0.05)
+      mouse(.leftMouseUp, x, y)
+      await settle()
+    }
+    private func wheel(_ dx: Double, _ dy: Double, _ phase: Int64, _ momentum: Int64 = 0) async {
+      let event = CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
+        wheel2: Int32(dx), wheel3: 0)!
+      event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+      event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+      event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+      event.setIntegerValueField(
+        .mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+      event.setIntegerValueField(
+        .mouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+        value: Int64(window.windowNumber))
+      let screen = NSScreen.screens[0].frame.height
+      event.location = CGPoint(
+        x: window.frame.minX + 500, y: screen - (window.frame.maxY - 500))
+      // Field 51 carries the window number that AppKit reads back into NSEvent.window.
+      event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window.windowNumber))
+      let converted = NSEvent(cgEvent: event)!
+      NSApp.sendEvent(converted)
+      await settle(0.012)
+    }
+    /// Finger phases, then the decaying momentum a trackpad adds to a flick.
+    private func swipe(_ dx: Double, _ dy: Double = 0, steps: Int = 8, flick: Bool = true) async {
+      await wheel(dx, dy, 1)
+      for _ in 1..<steps { await wheel(dx, dy, 2) }
+      if !flick { await settle(0.15) }
+      await wheel(0, 0, 4)
+      guard flick else { return }
+      var scale = 1.0
+      await wheel(dx, dy, 0, 1)
+      while max(abs(dx), abs(dy)) * scale > 1 {
+        scale *= 0.9
+        await wheel(dx * scale, dy * scale, 0, 2)
+      }
+      await wheel(0, 0, 0, 3)
+    }
+    private func image(_ name: String) {
+      for (i, w) in ([window!] + (window.childWindows ?? [])).enumerated() {
+        guard let view = w.contentView?.superview ?? w.contentView,
+          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { continue }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(
+          to: FileManager.default.temporaryDirectory.appending(path: "ui-\(name)-\(i).png"))
+      }
+    }
+
+    private var popover: NSWindow? { window.childWindows?.first }
+    private func type(_ text: String) async {
+      for character in text {
+        for kind in [NSEvent.EventType.keyDown, .keyUp] {
+          NSApp.postEvent(
+            NSEvent.keyEvent(
+              with: kind, location: .zero, modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime,
+              windowNumber: popover?.windowNumber ?? window.windowNumber, context: nil,
+              characters: String(character), charactersIgnoringModifiers: String(character),
+              isARepeat: false, keyCode: character == "\r" ? 36 : character == "\u{1b}" ? 53 : 0)!,
+            atStart: false)
+        }
+        await settle(0.03)
+      }
+      await settle()
+    }
+
+    func testClickTypeReturnCreatesTask() async throws {
+      let count = store.data.tasks.count
+      await click(600, 380)  // Friday, about 11:20
+      image("create")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+      await type("Call mum\r")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Call mum")
+      XCTAssertEqual(task.start, store.day(3).addingTimeInterval(11 * 3600))
+      XCTAssertEqual(task.minutes, 60)
+    }
+    func testDragSetsLength() async throws {
+      mouse(.leftMouseDown, 600, 380)
+      for y in stride(from: 390, through: 470, by: 10) {
+        mouse(.leftMouseDragged, 600, CGFloat(y))
+        await settle(0.02)
+      }
+      image("dragging")
+      mouse(.leftMouseUp, 600, 470)
+      await settle()
+      await type("Long walk\r")
+      XCTAssertEqual(store.data.tasks.last?.title, "Long walk")
+      XCTAssertEqual(store.data.tasks.last?.minutes, 90)
+    }
+    func testClickAwayAndEscapeCreateNothing() async {
+      let count = store.data.tasks.count
+      await click(600, 380)
+      await click(600, 600)
+      image("away")
+      XCTAssertNil(popover, "Clicking away closes and must not start another task")
+      await click(600, 380)
+      XCTAssertNotNil(popover)
+      await type("Never mind\u{1b}")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testBlockOpensPopoverAndSavesOnClickAway() async throws {
+      let id = try XCTUnwrap(
+        store.data.tasks.first { $0.title == "Practice problems, set 3" }?.id)
+      await click(230, 530)
+      image("edit")
+      XCTAssertNotNil(popover)
+      XCTAssertNil(window.attachedSheet)
+      await type("New name")
+      await click(600, 600)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.task(id)?.title, "New name")
+    }
+    func testEventAndSidePanelOpenPopovers() async {
+      await click(230, 390)
+      image("event")
+      XCTAssertNotNil(popover)
+      await click(600, 600)
+      XCTAssertNil(popover)
+      await click(1000, 340)
+      image("panel")
+      XCTAssertNotNil(popover)
+    }
+    /// The day of the fifth column, found by creating a task there.
+    private func fifthColumn() async throws -> Date {
+      await click(600, 380)
+      await type("Probe\r")
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Probe")
+      store.delete(task)
+      return store.calendar.startOfDay(for: try XCTUnwrap(task.start))
+    }
+    func testSlowSwipesFollowTheFingers() async throws {
+      // 119 points per day. 15 steps of 24 points are three days, back and forth.
+      await swipe(-24, steps: 15, flick: false)
+      await settle(1.5)
+      image("sideways")
+      var day = try await fifthColumn()
+      XCTAssertEqual(day, store.day(6))
+      await swipe(24, steps: 15, flick: false)
+      await settle(1.5)
+      day = try await fifthColumn()
+      XCTAssertEqual(day, store.day(3))
+    }
+    func testFlicksStopOnTheirOwn() async throws {
+      for speed in [-30.0, 30, -60, 60] {
+        let before = try await fifthColumn()
+        await swipe(speed)
+        await settle(1.5)
+        let landed = try await fifthColumn()
+        await settle(1.5)
+        let later = try await fifthColumn()
+        XCTAssertEqual(landed, later, "Must stand still after a flick")
+        let moved = store.calendar.dateComponents([.day], from: before, to: landed).day ?? 0
+        XCTAssertTrue((speed < 0 ? 1...21 : -21...(-1)).contains(moved), "\(speed): \(moved)")
+      }
+    }
+    private func strip(in view: NSView) -> StripScroll? {
+      if let catcher = view as? ScrollCatcher.Catcher { return catcher.strip }
+      return view.subviews.lazy.compactMap { self.strip(in: $0) }.first
+    }
+    /// The glide only runs in a visible window, so this one comes to the front briefly.
+    func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
+      window.level = .floating
+      window.orderFrontRegardless()
+      await settle(0.5)
+      try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs an unlocked screen")
+      let strip = try XCTUnwrap(strip(in: window.contentView!))
+      for width in [1059.0, 1133, 1208] {
+        window.setContentSize(NSSize(width: width, height: 900))
+        await settle(0.4)
+        for speed in [-30.0, 30] {
+          let start = strip.days
+          await wheel(speed, 0, 1)
+          for _ in 0..<8 { await wheel(speed, 0, 2) }
+          await wheel(0, 0, 4)
+          var last = 0.0
+          for _ in 0..<15 {
+            let moved = (strip.days - start) * (speed < 0 ? 1 : -1)
+            XCTAssertGreaterThanOrEqual(moved, last - 1e-6, "Never turns around")
+            last = moved
+            await settle(0.08)
+          }
+          let end = strip.days
+          XCTAssertEqual(end, end.rounded())
+          XCTAssertTrue((1...21).contains(last))
+          await settle(0.5)
+          XCTAssertEqual(strip.days, end)
+        }
+      }
+    }
+    func testVerticalScrollStillWorks() async throws {
+      await swipe(0, -20, steps: 15, flick: false)
+      await settle(1)
+      await click(600, 380)
+      await type("Evening\r")
+      let start = try XCTUnwrap(store.data.tasks.last?.start)
+      XCTAssertEqual(store.calendar.startOfDay(for: start), store.day(3))
+      XCTAssertGreaterThan(start, store.day(3).addingTimeInterval(13 * 3600))
+    }
+
+    private func drag(_ from: CGPoint, _ to: CGPoint, name: String) async {
+      mouse(.leftMouseDown, from.x, from.y)
+      for i in 1...10 {
+        let t = CGFloat(i) / 10
+        mouse(.leftMouseDragged, from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)
+        await settle(0.02)
+      }
+      image(name)
+      mouse(.leftMouseUp, to.x, to.y)
+      await settle()
+    }
+    func testDraggingAndStretchingTasks() async throws {
+      let id = try XCTUnwrap(
+        store.data.tasks.first { $0.title == "Practice problems, set 3" }?.id)
+      func time(_ hours: Double, _ day: Int) -> Date {
+        store.day(day).addingTimeInterval(hours * 3600)
+      }
+      // Today 13:00 to 14:30. Three days right, one hour up.
+      await drag(CGPoint(x: 230, y: 530), CGPoint(x: 587, y: 466), name: "move")
+      XCTAssertNil(popover, "A drag is not a click")
+      XCTAssertEqual(store.task(id)?.start, time(12, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 90)
+      // Pull the bottom edge from 13:30 to 15:00. 12:00 is at y 428, one hour is 64 points.
+      await drag(CGPoint(x: 587, y: 521), CGPoint(x: 587, y: 617), name: "stretch")
+      XCTAssertEqual(store.task(id)?.start, time(12, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 180)
+      // Pull the top edge down to 13:00.
+      await drag(CGPoint(x: 587, y: 431), CGPoint(x: 587, y: 495), name: "stretch-top")
+      XCTAssertEqual(store.task(id)?.start, time(13, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 120)
+      await click(587, 560)
+      XCTAssertNotNil(popover, "A click still opens the popover")
+    }
+    func testCalendarEventsCannotBeDragged() async {
+      let before = store.data.events.map(\.start)
+      await drag(CGPoint(x: 230, y: 390), CGPoint(x: 587, y: 600), name: "event-drag")
+      XCTAssertEqual(store.data.events.map(\.start), before)
+    }
+  }
+#endif

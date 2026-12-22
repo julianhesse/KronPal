@@ -26,25 +26,27 @@ import XCTest
   func testTaskDraftAndSchedule() throws {
     let store = Store.demo()
     let p = store.data.projects[0]
-    var draft = ProjectDraft(.new(p.groups[1].id, nil), store: store)
+    var draft = TaskDraft(start: store.day(1))
+    draft.projectID = p.id
+    draft.groupID = p.groups[1].id
     draft.title = "Write"
     draft.scheduled = true
     draft.start = store.day(1)
-    draft.duration = "20"
+    draft.length = 20
     draft.estimate = "45"
     draft.due = true
     draft.deadline = store.day(-1)
-    draft.apply(to: p, store: store)
-    let task = try XCTUnwrap(store.data.tasks.last)
+    let task = try XCTUnwrap(draft.save(in: store))
+    XCTAssertEqual(task.groupID, p.groups[1].id)
     XCTAssertEqual(task.minutes, 20)
     XCTAssertEqual(task.estimate, 45)
     XCTAssertEqual(task.start, store.day(1))
     XCTAssertTrue(store.overdue(task))
-    var edit = ProjectDraft(.task(task), store: store)
+    var edit = TaskDraft(task, store: store)
     edit.title = "Rewrite"
     edit.scheduled = false
     edit.due = false
-    edit.apply(to: p, store: store)
+    edit.save(in: store)
     let result = try XCTUnwrap(store.task(task.id))
     XCTAssertEqual(result.title, "Rewrite")
     XCTAssertNil(result.start)

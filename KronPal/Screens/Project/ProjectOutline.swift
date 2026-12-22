@@ -53,7 +53,7 @@ extension ProjectDetail {
               .top, group.id == project.groups.first?.id ? 0 : 3)
             if !folded.contains(group.id) || !query.isEmpty {
               if roots.isEmpty {
-                Button("Add a task") { edit(.new(group.id, nil)) }.padding(8)
+                Button("Add a task") { add(group: group.id, at: .group(group.id)) }.padding(8)
               } else {
                 branch(roots, depth: 0, all: all)
               }
@@ -101,10 +101,10 @@ extension ProjectDetail {
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Group options")
       }
     }.lineLimit(1).padding(.leading, 10).frame(height: 40).onHover { hover(group.id, $0) }
-      .contextMenu { groupActions(group) }
+      .contextMenu { groupActions(group) }.taskPopover(.group(group.id), edge: .bottom)
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
-    Button("Add task…") { edit(.new(group.id, nil)) }
+    Button("Add task…") { add(group: group.id, at: .group(group.id)) }
     Button("Rename group…") { edit(.group(group)) }
     Button("Remove group…") { edit(.remove(group)) }
   }
@@ -141,7 +141,7 @@ extension ProjectDetail {
       : spent > 0 || task.id == store.current?.id
         ? KP.duration(abs(left)) + (left < 0 ? " over" : " left") : KP.duration(task.minutes)
     return TaskRow(task: task, subtitle: subtitle(task), trailing: trailing)
-      .contentShape(Rectangle()).onTapGesture(count: 2) { edit(.task(task)) }
+      .contentShape(Rectangle()).onTapGesture(count: 2) { edit(task) }
       .onTapGesture {
         selected = task.id
         searchFocus = false
@@ -181,15 +181,15 @@ extension ProjectDetail {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }
       }
-      .contextMenu { actions(task) }
+      .contextMenu { actions(task) }.taskPopover(.row(task.id), edge: .bottom)
   }
   func focus(_ task: WorkItem) {
     if store.current?.id != task.id { store.start(task) } else if !store.running { store.resume() }
     store.screen = .focus
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    Button("Edit task…") { edit(.task(task)) }
-    Button("Add subtask…") { edit(.new(task.groupID, task.id)) }
+    Button("Edit task…") { edit(task) }
+    Button("Add subtask…") { add(group: task.groupID, parent: task.id, at: .row(task.id)) }
     if !task.done { Button("Start focus") { focus(task) } }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }

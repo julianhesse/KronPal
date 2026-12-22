@@ -21,37 +21,54 @@ enum CalendarSpan: String, CaseIterable {
 
 struct OverviewScreen: View {
   @Environment(Store.self) var store
+  /// First visible day in Day and Week, any day of the month in Month.
   @State private var anchor: Date?
   @State private var span = CalendarSpan.week
-  @State private var draft: OverviewDraft?
-  private var date: Date { anchor ?? store.today }
+  @State private var editor = TaskEditor()
+  private var first: Date { anchor ?? start(of: span, for: store.today) }
+  /// The day that decides which month is named: the middle of a visible week.
+  private var date: Date { span == .week ? store.day(3, from: first) : first }
+
+  private func start(of span: CalendarSpan, for date: Date) -> Date {
+    span == .month ? date : span.dates(date, calendar: store.calendar)[0]
+  }
 
   var body: some View {
     GeometryReader { geo in
       let compact = geo.size.width < 1050
-      let dates = span.dates(date, calendar: store.calendar)
       HStack(spacing: 0) {
         VStack(spacing: 0) {
           toolbar(compact)
           if span == .month {
-            MonthGrid(dates: dates, anchor: date) {
+            MonthGrid(dates: span.dates(date, calendar: store.calendar), anchor: date) {
               anchor = $0
               span = .day
             }
           } else {
-            HourGrid(dates: dates) { draft = OverviewDraft(task: $0, date: date) }
+            HourGrid(
+              first: Binding(get: { first }, set: { anchor = $0 }), count: span == .day ? 1 : 7
+            ).id(span)
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        TodayPanel { draft = OverviewDraft(task: $0, date: store.today) }
-          .frame(width: compact ? 270 : 320)
+        TodayPanel().frame(width: compact ? 270 : 320)
       }
-    }.sheet(item: $draft) { TaskSheet(draft: $0) }
+    }.environment(editor).onDisappear { editor.close(in: store) }
+  }
+
+  func show(_ new: CalendarSpan) {
+    guard new != span else { return }
+    let count = span == .week ? 7 : 1
+    let visible = store.today >= first && store.today < store.day(count, from: first)
+    let sameMonth = store.calendar.isDate(first, equalTo: store.today, toGranularity: .month)
+    let focus = (span == .month ? sameMonth : visible) ? store.today : first
+    anchor = start(of: new, for: focus)
+    span = new
   }
 
   func step(_ delta: Int) {
     anchor = store.calendar.date(
       byAdding: span == .month ? .month : .day,
-      value: delta * (span == .week ? 7 : 1), to: date)
+      value: delta * (span == .week ? 7 : 1), to: first)
   }
 
   func toolbar(_ compact: Bool) -> some View {
@@ -62,7 +79,7 @@ struct OverviewScreen: View {
       HStack(spacing: 0) {
         ForEach(CalendarSpan.allCases, id: \.self) { s in
           Button {
-            span = s
+            show(s)
           } label: {
             Text(s.rawValue)
               .frame(width: compact ? 47 : 61, height: 26)
@@ -74,15 +91,11 @@ struct OverviewScreen: View {
       }.padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
         .font(.system(size: 13, weight: .medium))
       PillButton(title: "", icon: "chevron.left") { step(-1) }.help("Previous")
-      PillButton(title: "Today") { anchor = nil }
+      PillButton(title: "Today") { anchor = start(of: span, for: store.today) }
       PillButton(title: "", icon: "chevron.right") { step(1) }.help("Next")
       PillButton(title: "New", icon: "plus", fill: KP.focus, ink: .black) {
-        draft = OverviewDraft(
-          task: nil,
-          date: store.calendar.date(
-            bySettingHour: store.data.openMinute / 60, minute: store.data.openMinute % 60,
-            second: 0, of: date) ?? date)
-      }.keyboardShortcut("n")
+        editor.open(TaskDraft(start: store.nextSlot), at: .button, in: store)
+      }.keyboardShortcut("n").taskPopover(.button, edge: .bottom)
     }.padding(.leading, compact ? 12 : 24).padding(.trailing, compact ? 8 : 16)
       .padding(.top, 8).frame(height: 68)
   }

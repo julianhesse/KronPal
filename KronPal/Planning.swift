@@ -39,6 +39,10 @@ enum AgendaItem: Identifiable {
     }
   }
 }
+struct AgendaCache {
+  let all: [AgendaItem]
+  let days: [Date: [AgendaItem]]
+}
 struct Placement: Identifiable {
   let item: AgendaItem
   let column: Int
@@ -66,14 +70,26 @@ struct Placement: Identifiable {
   }
 }
 extension Store {
-  var agenda: [AgendaItem] {
-    (data.tasks.filter { $0.start != nil }.map(AgendaItem.task) + data.events.map(AgendaItem.event))
-      .sorted { $0.start < $1.start }
-  }
-  func agenda(on date: Date) -> [AgendaItem] {
-    let begin = day(0, from: date)
-    let end = day(1, from: date)
-    return agenda.filter { $0.start < end && $0.end > begin }
+  var agenda: [AgendaItem] { indexed().all }
+  func agenda(on date: Date) -> [AgendaItem] { indexed().days[day(0, from: date)] ?? [] }
+  /// Sorted once per change. Scrolling asks for many days and must not sort years of events.
+  private func indexed() -> AgendaCache {
+    let journal = data  // Read first so views keep observing the data when the cache is warm.
+    if let agendaCache { return agendaCache }
+    let all =
+      (journal.tasks.filter { $0.start != nil }.map(AgendaItem.task)
+      + journal.events.map(AgendaItem.event)).sorted { $0.start < $1.start }
+    var days: [Date: [AgendaItem]] = [:]
+    for item in all {
+      var cursor = day(0, from: item.start)
+      repeat {
+        days[cursor, default: []].append(item)
+        cursor = day(1, from: cursor)
+      } while cursor < item.end
+    }
+    let result = AgendaCache(all: all, days: days)
+    agendaCache = result
+    return result
   }
   var upcoming: [AgendaItem] {
     let focused = data.session?.taskID

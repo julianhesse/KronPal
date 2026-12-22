@@ -2,7 +2,7 @@ import SwiftUI
 
 struct TodayPanel: View {
   @Environment(Store.self) var store
-  let edit: (WorkItem) -> Void
+  @Environment(TaskEditor.self) var editor
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 23) {
@@ -51,7 +51,9 @@ struct TodayPanel: View {
           title: task.title.replacingOccurrences(
             of: "Practice problems, set", with: "Practice, set")
         )
-        .fontWeight(.regular).contentShape(Rectangle()).onTapGesture { edit(task) }.help(task.title)
+        .fontWeight(.regular).contentShape(Rectangle()).onTapGesture {
+          editor.open(TaskDraft(task, store: store), at: .panel(task.id), in: store)
+        }.help(task.title).taskPopover(.panel(task.id), edge: .leading)
       }
     }
   }

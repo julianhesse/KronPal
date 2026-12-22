@@ -13,65 +13,136 @@ extension AgendaItem {
   }
 }
 
+/// Day columns that scroll sideways through time and vertically through the day.
 struct HourGrid: View {
   @Environment(Store.self) var store
-  let dates: [Date]
-  let edit: (WorkItem) -> Void
+  @Environment(TaskEditor.self) var editor
+  /// First visible day. Follows scrolling, and scrolls when changed from outside.
+  @Binding var first: Date
+  let count: Int
+  @State private var base: Date
+  @State private var strip = StripScroll()
+  @State private var drag = BlockDrag()
   @State private var firstLabel = 0
-  @State private var position = ScrollPosition()
-  private let hour: CGFloat = 64
+  @State private var vertical = ScrollPosition()
+  static let hour: CGFloat = 64
+  static let space = "strip"
+
+  init(first: Binding<Date>, count: Int) {
+    _first = first
+    self.count = count
+    _base = State(initialValue: first.wrappedValue)
+  }
+  private func date(_ index: Int) -> Date { store.day(index, from: base) }
+  private func index(_ date: Date) -> Int {
+    store.calendar.dateComponents(
+      [.day], from: store.day(0, from: base), to: store.day(0, from: date)
+    ).day ?? 0
+  }
 
   var body: some View {
-    let count = dates.map { store.agenda(on: $0).filter(\.allDay).count }.max() ?? 0
-    let rowHeight = CGFloat(min(3, max(1, count))) * 30 + 14
-    VStack(spacing: 0) {
-      HStack(spacing: 0) {
-        Text("All day").font(.system(size: 11)).foregroundStyle(KP.secondary)
-          .frame(width: 56).padding(.top, 44)
-        ForEach(dates, id: \.self) { date in
-          VStack(spacing: 0) {
-            heading(date).frame(height: 60)
-            ScrollView {
-              VStack(spacing: 2) {
-                ForEach(store.agenda(on: date).filter(\.allDay)) { item in
-                  CalendarBlock(item: item).frame(height: 28).help(item.label)
-                }
-              }.padding(.horizontal, 3)
-            }.scrollBounceBehavior(.basedOnSize).frame(height: rowHeight)
-          }.background(
-            date == store.today ? KP.surface : KP.canvas,
-            in: UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
-        }
-      }
-      ScrollView {
+    GeometryReader { g in
+      let width = max(1, (g.size.width - 56) / CGFloat(count))
+      let columns = Array(strip.lower...(strip.upper + count - 1))
+      let most = columns.map { store.agenda(on: date($0)).filter(\.allDay).count }.max() ?? 0
+      let rowHeight = CGFloat(min(3, max(1, most))) * 30 + 14
+      VStack(spacing: 0) {
         HStack(spacing: 0) {
-          ZStack(alignment: .top) {
-            Color.clear
-            ForEach(firstLabel..<24, id: \.self) { i in
-              Text(String(format: "%02d:00", i)).font(.system(size: 11)).foregroundStyle(
-                KP.secondary
-              )
-              .offset(y: max(0, CGFloat(i) * hour - 7))
-            }
-          }.frame(width: 56)
-          ForEach(dates, id: \.self) { date in
-            column(date)
+          Text("All day").font(.system(size: 11)).foregroundStyle(KP.secondary)
+            .frame(width: 56).padding(.top, 44)
+          row(columns, width: width) { DayHeading(date: $0, rowHeight: rowHeight) }
+        }.frame(height: 60 + rowHeight)
+        ScrollView {
+          HStack(spacing: 0) {
+            gutter
+            row(columns, width: width) { DayColumn(date: $0, days: count) }
+              .coordinateSpace(.named(Self.space))
+          }.frame(height: Self.hour * 24)
+        }.scrollPosition($vertical)
+          .onScrollGeometryChange(for: Int.self) { geometry in
+            let offset = geometry.contentOffset.y
+            return offset <= 0 ? 0 : min(24, Int(ceil((offset + 7) / Self.hour)))
+          } action: { _, value in
+            firstLabel = value
           }
-        }.frame(height: hour * 24)
-      }.scrollPosition($position)
-        .onScrollGeometryChange(for: Int.self) { geometry in
-          let offset = geometry.contentOffset.y
-          return offset <= 0 ? 0 : min(24, Int(ceil((offset + 7) / hour)))
-        } action: { _, value in
-          firstLabel = value
-        }
-        .onAppear {
-          position.scrollTo(y: CGFloat(max(0, store.data.openMinute - 30)) * hour / 60)
-        }.overlay(alignment: .top) { KP.line.frame(height: 1) }
+          .overlay(alignment: .top) { KP.line.frame(height: 1) }
+      }
+      #if os(macOS)
+        .background { ScrollCatcher(strip: strip) }
+      #endif
+      .onChange(of: width, initial: true) { strip.width = width }
+    }
+    .environment(drag)
+    .onAppear {
+      strip.count = count
+      strip.onBegin = { editor.close(in: store) }
+      strip.onSettle = { day in
+        let date = date(day)
+        if date != first { first = date }
+      }
+      strip.jump(to: index(first))
+      vertical.scrollTo(y: CGFloat(max(0, store.data.openMinute - 30)) * Self.hour / 60)
+    }
+    .onChange(of: first) {
+      let day = index(first)
+      guard Double(day) != strip.target ?? strip.days else { return }
+      strip.glide(to: day, animated: abs(Double(day) - strip.days) <= 15)
     }
   }
 
-  func heading(_ date: Date) -> some View {
+  private func row(
+    _ columns: [Int], width: CGFloat, @ViewBuilder content: @escaping (Date) -> some View
+  ) -> some View {
+    Color.clear.overlay(alignment: .topLeading) {
+      HStack(spacing: 0) {
+        ForEach(columns, id: \.self) { content(date($0)).frame(width: width) }
+      }.fixedSize(horizontal: true, vertical: false)
+        .modifier(StripOffset(strip: strip, width: width))
+    }.clipped().contentShape(Rectangle())
+  }
+
+  private var gutter: some View {
+    ZStack(alignment: .top) {
+      Color.clear
+      ForEach(firstLabel..<24, id: \.self) { i in
+        Text(String(format: "%02d:00", i)).font(.system(size: 11)).foregroundStyle(KP.secondary)
+          .offset(y: max(0, CGFloat(i) * Self.hour - 7))
+      }
+    }.frame(width: 56)
+  }
+}
+
+private struct StripOffset: ViewModifier {
+  let strip: StripScroll
+  let width: CGFloat
+  func body(content: Content) -> some View {
+    content.offset(x: CGFloat(Double(strip.lower) - strip.days) * width)
+  }
+}
+
+private struct DayHeading: View {
+  @Environment(Store.self) var store
+  let date: Date
+  let rowHeight: CGFloat
+
+  var body: some View {
+    VStack(spacing: 0) {
+      heading.frame(height: 60)
+      ScrollView {
+        VStack(spacing: 2) {
+          ForEach(store.agenda(on: date).filter(\.allDay)) { item in
+            if case .event(let event) = item { EventButton(event: event) { block(item) } }
+          }
+        }.padding(.horizontal, 3)
+      }.scrollBounceBehavior(.basedOnSize).frame(height: rowHeight)
+    }.background(
+      date == store.today ? KP.surface : KP.canvas,
+      in: UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
+  }
+  private func block(_ item: AgendaItem) -> some View {
+    CalendarBlock(item: item).frame(height: 28).help(item.label)
+  }
+  private var heading: some View {
     let minutes = store.capacity(on: date).minutes
     let amount = minutes == 0 ? "Free" : String(format: "%dh %02dm", minutes / 60, minutes % 60)
     let name = date.formatted(
@@ -89,8 +160,149 @@ struct HourGrid: View {
       }.padding(.horizontal, g.size.width < 98 ? 5 : 10).padding(.top, 14)
     }
   }
+}
 
-  func y(_ time: Date, on date: Date) -> CGFloat {
+private struct EventButton<Label: View>: View {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  let event: Appointment
+  @ViewBuilder let label: Label
+  @State private var open = false
+  var body: some View {
+    Button {
+      open = true
+    } label: {
+      label.contentShape(Rectangle())
+    }.buttonStyle(.plain).popover(
+      isPresented: Binding(
+        get: { open },
+        set: {
+          open = $0
+          if !$0 { editor.noteClosed() }
+        }), arrowEdge: .trailing
+    ) {
+      EventPopover(event: event).environment(store)
+    }
+  }
+}
+
+/// Turns a press or drag in a day column into a time range on quarter hours.
+struct SlotSelection: Equatable {
+  let start: Int
+  let length: Int
+  init(from: CGFloat, to: CGFloat, hour: CGFloat) {
+    func minute(_ y: CGFloat) -> Double { min(1440, max(0, Double(y / hour) * 60)) }
+    let (a, b) = (minute(min(from, to)), minute(max(from, to)))
+    if abs(to - from) < 5 {
+      // A plain click gets one hour, starting at the half hour that was clicked.
+      start = min(1380, Int(minute(from) / 30) * 30)
+      length = 60
+    } else {
+      start = min(1425, Int(a / 15) * 15)
+      length = max(15, min(1440, Int((b / 15).rounded(.up)) * 15) - start)
+    }
+  }
+}
+
+private struct DayColumn: View {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  @Environment(BlockDrag.self) var drag
+  let date: Date
+  /// Number of visible days, the limit for dragging sideways.
+  let days: Int
+  @State private var selection: SlotSelection?
+  @State private var ignoring = false
+  private var hour: CGFloat { HourGrid.hour }
+
+  var body: some View {
+    GeometryReader { g in
+      let today = date == store.today
+      ZStack(alignment: .topLeading) {
+        (today ? KP.surface : KP.canvas).contentShape(Rectangle()).gesture(create)
+        Group {
+          KP.line.frame(width: 1)
+          ForEach(0..<24) { i in KP.line.frame(height: 1).offset(y: CGFloat(i) * hour) }
+        }.allowsHitTesting(false)
+        ForEach(Placement.layout(store.agenda(on: date).filter { !$0.allDay })) { p in
+          let top = y(p.item.start)
+          let height = max(1, y(p.item.end) - top - 2)
+          let width = g.size.width / CGFloat(p.columns)
+          block(p.item, top: top, height: height, width: width - 6, column: g.size.width)
+            .frame(width: max(1, width - 6), height: height)
+            .offset(x: CGFloat(p.column) * width + 3, y: top + 1)
+        }
+        ghost(g.size.width - 6)
+        if let preview = drag.preview, let task = store.task(preview.task),
+          preview.start < store.day(1, from: date), preview.end > date
+        {
+          shape(
+            task.title, from: preview.start, to: preview.end, hue: store.color(task),
+            width: g.size.width - 6
+          ).shadow(color: .black.opacity(0.5), radius: 8, y: 3).allowsHitTesting(false)
+        }
+        if today {
+          KP.now.frame(height: 2).overlay(alignment: .leading) {
+            Circle().fill(KP.now).frame(width: 10, height: 10).offset(x: -5)
+          }.offset(y: y(store.now) - 1).allowsHitTesting(false)
+        }
+      }
+    }
+  }
+
+  private var create: some Gesture {
+    DragGesture(minimumDistance: 0).onChanged { value in
+      if selection == nil && !ignoring { ignoring = editor.justClosed || editor.draft != nil }
+      guard !ignoring else { return }
+      selection = SlotSelection(from: value.startLocation.y, to: value.location.y, hour: hour)
+    }.onEnded { _ in
+      defer {
+        selection = nil
+        ignoring = false
+      }
+      guard let selection else { return }
+      var draft = TaskDraft(start: time(selection.start))
+      draft.length = selection.length
+      draft.estimate = String(selection.length)
+      draft.scheduled = true
+      editor.open(draft, at: .slot, in: store)
+    }
+  }
+  private func time(_ minute: Int) -> Date {
+    store.calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: date)
+      ?? date
+  }
+
+  /// Shows the range while dragging, then the unsaved task while its popover is open.
+  @ViewBuilder private func ghost(_ width: CGFloat) -> some View {
+    if let selection {
+      shape(
+        "New task", from: time(selection.start),
+        to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: .blue,
+        width: width)
+    } else if editor.anchor == .slot, let draft = editor.draft, draft.scheduled,
+      store.calendar.isDate(draft.start, inSameDayAs: date)
+    {
+      shape(
+        draft.name.isEmpty ? "New task" : draft.name, from: draft.start, to: draft.end,
+        hue: store.project(draft.projectID)?.color ?? .blue, width: width
+      ).taskPopover(.slot)
+    }
+  }
+  private func shape(_ title: String, from: Date, to: Date, hue: Hue, width: CGFloat) -> some View {
+    let top = y(from)
+    let height = max(14, y(to) - top - 2)
+    return VStack(alignment: .leading, spacing: 1) {
+      Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+      if height >= 36 { Text(KP.time(from) + "–" + KP.time(to)).font(.system(size: 11)) }
+    }.foregroundStyle(hue.ink).padding(.horizontal, 7).padding(.vertical, height < 28 ? 0 : 6)
+      .frame(width: max(1, width), height: height, alignment: .topLeading)
+      .background(hue.tint, in: RoundedRectangle(cornerRadius: 7))
+      .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(hue.ink, lineWidth: 1.5) }
+      .padding(.leading, 3).padding(.top, top + 1)
+  }
+
+  private func y(_ time: Date) -> CGFloat {
     if time <= date { return 0 }
     if time >= store.day(1, from: date) { return 24 * hour }
     let parts = store.calendar.dateComponents([.hour, .minute, .second], from: time)
@@ -99,43 +311,86 @@ struct HourGrid: View {
         / 3600)
   }
 
-  func column(_ date: Date) -> some View {
-    GeometryReader { g in
-      let today = date == store.today
-      ZStack(alignment: .topLeading) {
-        (today ? KP.surface : KP.canvas)
-        KP.line.frame(width: 1)
-        ForEach(0..<24) { i in KP.line.frame(height: 1).offset(y: CGFloat(i) * hour) }
-        ForEach(Placement.layout(store.agenda(on: date).filter { !$0.allDay })) { p in
-          let top = y(p.item.start, on: date)
-          let height = max(1, y(p.item.end, on: date) - top - 2)
-          let width = g.size.width / CGFloat(p.columns)
-          block(p.item, height: height, width: width - 6)
-            .frame(width: max(1, width - 6), height: height).clipped()
-            .offset(x: CGFloat(p.column) * width + 3, y: top + 1)
-        }
-        if today {
-          KP.now.frame(height: 2).overlay(alignment: .leading) {
-            Circle().fill(KP.now).frame(width: 10, height: 10).offset(x: -5)
-          }.offset(y: y(store.now, on: date) - 1).allowsHitTesting(false)
+  @ViewBuilder private func block(
+    _ item: AgendaItem, top: CGFloat, height: CGFloat, width: CGFloat, column: CGFloat
+  ) -> some View {
+    let range = store.timeRange(item)
+    let label = GridLabel(item: item, height: height, width: width, range: range)
+      .frame(width: max(1, width), height: height).clipped().contentShape(Rectangle())
+    switch item {
+    case .task(let task):
+      let place = TaskEditor.Anchor.block(task.id, date)
+      let open = { editor.open(TaskDraft(task, store: store), at: place, in: store) }
+      let edge = min(7, height / 4)
+      label.overlay {
+        if editor.anchor == place {
+          RoundedRectangle(cornerRadius: 7).strokeBorder(store.color(task).ink, lineWidth: 1.5)
         }
       }
+      .opacity(drag.preview?.task == task.id ? 0.35 : 1)
+      .gesture(change(task, top: top, height: height, edge: edge, column: column, open: open))
+      #if os(macOS)
+        .overlay(alignment: .top) { grip(edge, shown: item.start >= date, .top) }
+        .overlay(alignment: .bottom) {
+          grip(edge, shown: item.end <= store.day(1, from: date), .bottom)
+        }
+      #endif
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityAction(.default, open)
+      .help(task.title + " · " + range).taskPopover(place)
+    case .event(let event):
+      EventButton(event: event) { label }.help(item.label + " · " + range)
     }
   }
 
-  @ViewBuilder func block(_ item: AgendaItem, height: CGFloat, width: CGFloat) -> some View {
-    let range = store.timeRange(item)
-    let label = GridLabel(item: item, height: height, width: width, range: range)
-    if case .task(let task) = item {
-      Button {
-        edit(task)
-      } label: {
-        label.contentShape(Rectangle())
+  #if os(macOS)
+    /// Only changes the pointer. The gesture on the block decides what an edge does.
+    @ViewBuilder private func grip(
+      _ height: CGFloat, shown: Bool, _ position: FrameResizePosition
+    ) -> some View {
+      if shown {
+        Color.clear.frame(height: height).contentShape(Rectangle())
+          .pointerStyle(.frameResize(position: position))
+          .allowsHitTesting(false)
       }
-      .buttonStyle(.plain).help(task.title + " · " + range)
-    } else {
-      label.help(item.label + " · " + range)
     }
+  #endif
+
+  private func change(
+    _ task: WorkItem, top: CGFloat, height: CGFloat, edge: CGFloat, column: CGFloat,
+    open: @escaping () -> Void
+  ) -> some Gesture {
+    func preview(_ value: DragGesture.Value) -> BlockDrag.Preview? {
+      let from = value.startLocation
+      let end = (task.start ?? date).addingTimeInterval(Double(task.minutes) * 60)
+      let mode: BlockDrag.Mode =
+        from.y - top < edge && (task.start ?? date) >= date
+        ? .top
+        : top + height - from.y < edge && end <= store.day(1, from: date) ? .bottom : .move
+      func slot(_ x: CGFloat) -> Int { min(days - 1, max(0, Int(floor(x / column)))) }
+      let y = min(24 * hour, max(0, value.location.y))
+      return BlockDrag.result(
+        of: task, mode: mode, days: mode == .move ? slot(value.location.x) - slot(from.x) : 0,
+        minutes: Double((y - from.y) / hour * 60), calendar: store.calendar)
+    }
+    return DragGesture(minimumDistance: 0, coordinateSpace: .named(HourGrid.space))
+      .onChanged { value in
+        let distance = hypot(value.translation.width, value.translation.height)
+        guard drag.preview != nil || distance >= 4 else { return }
+        if drag.preview == nil { editor.close(in: store) }
+        let next = preview(value)
+        if drag.preview != next { drag.preview = next }
+      }.onEnded { value in
+        guard drag.preview != nil else { return open() }
+        let result = preview(value)
+        drag.preview = nil
+        // The task may have been edited or synced while it was being dragged.
+        guard let result, let latest = store.task(task.id) else { return }
+        var draft = TaskDraft(latest, store: store)
+        draft.start = result.start
+        draft.length = result.length
+        draft.save(in: store)
+      }
   }
 }
 

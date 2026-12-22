@@ -14,6 +14,7 @@ struct ProjectDetail: View {
   let project: Project
   @Environment(Store.self) var store
   @State var editor: ProjectDraft?
+  @State var taskEditor = TaskEditor()
   @State var selected: UUID?
   @State var folded = Set<UUID>()
   @State var searching = false
@@ -46,6 +47,7 @@ struct ProjectDetail: View {
         if !children.isEmpty && children.allSatisfy(\.done) { folded.insert(task.id) }
       }
     }
+    .environment(taskEditor).onDisappear { taskEditor.close(in: store) }
     .sheet(item: $editor) { draft in
       ProjectEditor(project: project, draft: draft) { id in
         folded.remove(id)
@@ -55,7 +57,7 @@ struct ProjectDetail: View {
     #if os(macOS)
       .background(
         ProjectKeys { event in
-          guard editor == nil, !searchFocus else { return false }
+          guard editor == nil, taskEditor.draft == nil, !searchFocus else { return false }
           let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
           if flags == .command && event.charactersIgnoringModifiers == "z" && store.canUndo {
             restore()
@@ -71,7 +73,7 @@ struct ProjectDetail: View {
           switch event.keyCode {
           case 48: move(task, out: flags == .shift)
           case 51, 117: remove(task)
-          case 36: edit(.task(task))
+          case 36: edit(task)
           default: return false
           }
           return true
@@ -80,6 +82,18 @@ struct ProjectDetail: View {
   }
 
   func edit(_ kind: ProjectDraft.Kind) { editor = ProjectDraft(kind, store: store) }
+  func edit(_ task: WorkItem) {
+    taskEditor.open(TaskDraft(task, store: store), at: .row(task.id), in: store)
+  }
+  func add(group: UUID?, parent: UUID? = nil, at place: TaskEditor.Anchor) {
+    var draft = TaskDraft(start: store.nextSlot)
+    draft.projectID = project.id
+    draft.groupID = group
+    draft.parentID = parent
+    if let group { folded.remove(group) }
+    if let parent { folded.remove(parent) }
+    taskEditor.open(draft, at: place, in: store)
+  }
   func restore() {
     let existing = Set(store.data.tasks.map(\.id))
     store.undoDelete()
@@ -132,8 +146,8 @@ struct ProjectDetail: View {
           width: 40, height: 32
         ).background(KP.raised, in: Capsule()).help("Project options")
         PillButton(title: "New task", icon: "plus", fill: KP.focus, ink: .black) {
-          edit(.new(project.groups.first?.id, nil))
-        }.fixedSize()
+          add(group: project.groups.first?.id, at: .button)
+        }.fixedSize().taskPopover(.button, edge: .bottom)
       }
       if searching {
         TextField("Search tasks and groups", text: $query).focused($searchFocus)

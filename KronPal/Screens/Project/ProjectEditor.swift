@@ -5,8 +5,6 @@ struct ProjectDraft: Identifiable {
     case project(Project)
     case group(TaskGroup?)
     case remove(TaskGroup)
-    case new(UUID?, UUID?)
-    case task(WorkItem)
     case note
   }
   let id = UUID()
@@ -14,16 +12,10 @@ struct ProjectDraft: Identifiable {
   var title = ""
   var heading = ""
   var color = Hue.blue
-  var groupID: UUID?
-  var estimate = "30"
-  var duration = "30"
-  var scheduled = false
   var due = false
-  var start: Date
   var deadline: Date
   init(_ kind: Kind, store: Store) {
     self.kind = kind
-    start = store.calendar.date(bySetting: .second, value: 0, of: store.now) ?? store.now
     deadline = store.today
     switch kind {
     case .project(let p):
@@ -39,18 +31,6 @@ struct ProjectDraft: Identifiable {
       heading = "Remove group"
       title = g.name
     case .note: heading = "New note"
-    case .new(let group, let parent):
-      heading = parent == nil ? "New task" : "New subtask"
-      groupID = group
-    case .task(let task):
-      heading = "Edit task"
-      title = task.title
-      estimate = String(task.estimate)
-      duration = String(task.minutes)
-      scheduled = task.start != nil
-      start = task.start ?? start
-      due = task.deadline != nil
-      deadline = task.deadline ?? store.today
     }
   }
 }
@@ -62,10 +42,7 @@ struct ProjectEditor: View {
   @Environment(Store.self) private var store
   @Environment(\.dismiss) private var dismiss
   var clean: String { draft.title.trimmingCharacters(in: .whitespacesAndNewlines) }
-  var valid: Bool {
-    !clean.isEmpty && (1...525600).contains(Int(draft.estimate) ?? 0)
-      && (!draft.scheduled || (1...525600).contains(Int(draft.duration) ?? 0))
-  }
+  var valid: Bool { !clean.isEmpty }
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       Text(draft.heading).font(.title2)
@@ -82,24 +59,6 @@ struct ProjectEditor: View {
         case .project:
           Picker("Color", selection: $draft.color) {
             ForEach(Hue.allCases, id: \.self) { hue in Text(hue.rawValue.capitalized).tag(hue) }
-          }
-          deadline
-        case .new, .task:
-          if case .new(_, nil) = draft.kind {
-            Picker("Group", selection: $draft.groupID) {
-              ForEach(project.groups) { group in Text(group.name).tag(Optional(group.id)) }
-            }
-          }
-          TextField("Estimate in minutes", text: $draft.estimate).labelsHidden()
-            .onChange(of: draft.estimate) { old, new in
-              if draft.duration == old { draft.duration = new }
-            }
-            .modifier(MinuteLabel(label: "Estimate (minutes)"))
-          Toggle("Schedule", isOn: $draft.scheduled)
-          if draft.scheduled {
-            DatePicker("Start", selection: $draft.start)
-            TextField("Duration", text: $draft.duration).modifier(
-              MinuteLabel(label: "Duration (minutes)"))
           }
           deadline
         default: EmptyView()
@@ -156,35 +115,6 @@ extension ProjectDraft {
       }
       store.data = data
       reveal(groups[0].id)
-    case .new, .task:
-      let id: UUID
-      if case .task(let task) = draft.kind {
-        id = task.id
-      } else if case .new(_, let parent) = draft.kind {
-        id =
-          store.addTask(clean, projectID: project.id, groupID: draft.groupID, parentID: parent).id
-        if let parent { reveal(parent) }
-        if let group = draft.groupID { reveal(group) }
-      } else {
-        return
-      }
-      store.update(id) {
-        $0.title = clean
-        $0.estimate = Int(draft.estimate) ?? 30
-        $0.start = draft.scheduled ? draft.start : nil
-        $0.duration = draft.scheduled ? Int(draft.duration) : nil
-        $0.deadline = due
-      }
-    }
-  }
-}
-
-private struct MinuteLabel: ViewModifier {
-  let label: String
-  func body(content: Content) -> some View {
-    HStack {
-      Text(label)
-      content.accessibilityLabel(label)
     }
   }
 }

@@ -89,10 +89,12 @@ struct AppClock {
   var data: Journal {
     didSet {
       logTotals = nil
+      agendaCache = nil
       save()
     }
   }
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
+  @ObservationIgnored var agendaCache: AgendaCache?
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
   var screen: Screen = .overview
   private(set) var now: Date
@@ -302,6 +304,22 @@ struct AppClock {
     return item
   }
   func rename(_ item: WorkItem, _ title: String) { update(item.id) { $0.title = title } }
+  /// Moves a task with its subtasks to another project or group. It becomes a top-level task there.
+  func assign(_ item: WorkItem, projectID: UUID?, groupID: UUID?) {
+    var ids: Set<UUID> = [item.id]
+    var queue = [item.id]
+    while let id = queue.popLast() {
+      for child in children(id) where ids.insert(child.id).inserted { queue.append(child.id) }
+    }
+    let group = groupID ?? project(projectID)?.groups.first?.id
+    var copy = data
+    for i in copy.tasks.indices where ids.contains(copy.tasks[i].id) {
+      copy.tasks[i].projectID = projectID
+      copy.tasks[i].groupID = group
+      if copy.tasks[i].id == item.id { copy.tasks[i].parentID = nil }
+    }
+    data = copy
+  }
   func delete(_ item: WorkItem) {
     var ids: Set<UUID> = [item.id]
     while true {

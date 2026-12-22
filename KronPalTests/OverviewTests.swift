@@ -27,16 +27,16 @@ import XCTest
   func testCreationAndValidation() throws {
     let store = Store.demo()
     store.data = Journal()
-    var draft = OverviewDraft(task: nil, date: store.today)
+    var draft = TaskDraft(start: store.today)
     draft.title = "  "
     XCTAssertNil(draft.save(in: store))
-    draft.title = String(repeating: "Long title ", count: 100)
-    for value in ["", "-1", "0", "1.5", "abc"] {
-      draft.minutes = value
-      XCTAssertNil(draft.save(in: store))
-    }
     XCTAssertTrue(store.data.tasks.isEmpty)
-    draft.minutes = "10"
+    for value in ["", "-1", "0", "1.5", "abc"] {
+      draft.estimate = value
+      XCTAssertNil(draft.validEstimate)
+    }
+    draft.title = String(repeating: "Long title ", count: 100)
+    draft.estimate = "10"
     let task = try XCTUnwrap(draft.save(in: store))
     XCTAssertEqual(task.estimate, 10)
     XCTAssertNil(task.start)
@@ -46,24 +46,90 @@ import XCTest
 
   func testScheduleAndEdit() throws {
     let store = Store.demo()
-    var draft = OverviewDraft(task: nil, date: store.day(1))
-    draft.project = store.data.projects.first?.id
+    var draft = TaskDraft(start: store.day(1))
+    draft.projectID = store.data.projects.first?.id
     draft.scheduled = true
+    draft.length = 45
+    XCTAssertEqual(draft.estimate, "45")
     draft.title = "  New  "
     let task = try XCTUnwrap(draft.save(in: store))
     XCTAssertEqual(task.title, "New")
-    XCTAssertEqual(task.projectID, draft.project)
-    var edit = OverviewDraft(task: task, date: store.today)
-    edit.date = store.day(2).addingTimeInterval(-300)
-    edit.minutes = "10"
-    edit.title = "Edited"
+    XCTAssertEqual(task.projectID, draft.projectID)
+    var edit = TaskDraft(task, store: store)
+    edit.start = store.day(2).addingTimeInterval(-300)
+    edit.setEnd(store.day(2).addingTimeInterval(300), calendar: store.calendar)
+    edit.title = " "
     let updated = try XCTUnwrap(edit.save(in: store))
     XCTAssertEqual(updated.id, task.id)
     XCTAssertEqual(updated.minutes, 10)
-    XCTAssertEqual(updated.title, "Edited")
+    XCTAssertEqual(updated.title, "New", "An emptied title keeps the old one")
     for offset in 1...2 {
       XCTAssertTrue(store.agenda(on: store.day(offset)).contains { $0.id == task.id })
     }
+  }
+
+  func testMovingToAnotherProjectTakesSubtasks() throws {
+    let store = Store.demo()
+    let task = try XCTUnwrap(store.current)
+    let children = store.children(task.id).map(\.id)
+    let home = store.data.projects[1]
+    var draft = TaskDraft(task, store: store)
+    draft.projectID = home.id
+    draft.groupID = home.groups[0].id
+    draft.save(in: store)
+    XCTAssertEqual(store.children(task.id).map(\.id), children)
+    XCTAssertTrue(([task.id] + children).allSatisfy { store.task($0)?.projectID == home.id })
+    XCTAssertTrue(store.running)
+  }
+
+  func testSlotSelection() {
+    func slot(_ a: CGFloat, _ b: CGFloat) -> [Int] {
+      let s = SlotSelection(from: a, to: b, hour: 60)
+      return [s.start, s.length]
+    }
+    XCTAssertEqual(slot(560, 561), [540, 60])  // Click at 09:20
+    XCTAssertEqual(slot(575, 575), [570, 60])  // Click at 09:35
+    XCTAssertEqual(slot(545, 625), [540, 90])  // Drag down
+    XCTAssertEqual(slot(625, 545), [540, 90])  // Drag up
+    XCTAssertEqual(slot(1435, 1435), [1380, 60])
+    XCTAssertEqual(slot(1400, 2000), [1395, 45])
+  }
+
+  func testEditorClosing() throws {
+    let store = Store.demo()
+    let editor = TaskEditor()
+    let count = store.data.tasks.count
+    editor.open(TaskDraft(start: store.now), at: .slot, in: store)
+    editor.close(in: store)
+    XCTAssertEqual(store.data.tasks.count, count, "An untitled new task is discarded")
+    let task = try XCTUnwrap(store.data.tasks.first)
+    editor.open(TaskDraft(task, store: store), at: .panel(task.id), in: store)
+    editor.draft?.title = "Escaped"
+    editor.close(in: store, save: false)
+    XCTAssertEqual(store.task(task.id)?.title, task.title)
+    editor.open(TaskDraft(task, store: store), at: .panel(task.id), in: store)
+    editor.draft?.title = "Saved"
+    store.delete(task)
+    editor.close(in: store)
+    XCTAssertNil(store.task(task.id), "Closing must not bring back a deleted task")
+  }
+
+  func testDragResults() throws {
+    let store = Store.demo()
+    let task = store.addTask(
+      "Late", estimate: 60, start: store.day(0).addingTimeInterval(23 * 3600))
+    func result(_ mode: BlockDrag.Mode, _ days: Int, _ minutes: Double) throws -> [Int] {
+      let r = try XCTUnwrap(
+        BlockDrag.result(
+          of: task, mode: mode, days: days, minutes: minutes, calendar: store.calendar))
+      return [Int(r.start.timeIntervalSince(store.today) / 60), r.length]
+    }
+    XCTAssertEqual(try result(.move, 1, -58), [1440 + 1320, 60])
+    XCTAssertEqual(try result(.move, 0, 90), [1470, 60], "Past midnight lands on the next day")
+    XCTAssertEqual(try result(.bottom, 0, 37), [1380, 90])
+    XCTAssertEqual(try result(.bottom, 0, -500), [1380, 15], "Never shorter than 15 minutes")
+    XCTAssertEqual(try result(.top, 0, -30), [1350, 90])
+    XCTAssertEqual(try result(.top, 0, 500), [1425, 15])
   }
 
   func testTimeRangePadsMinutes() throws {
