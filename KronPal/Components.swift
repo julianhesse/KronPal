@@ -1,0 +1,263 @@
+import SwiftUI
+
+enum KP {
+  static func rgb(_ n: Int) -> Color {
+    Color(
+      red: Double(n >> 16) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
+  }
+  static let canvas = Color.black, surface = rgb(0x141416), raised = rgb(0x242427),
+    control = rgb(0x3a3a3e), line = rgb(0x2a2a2e), secondary = rgb(0xa6a6ad), focus = rgb(0x80dc8d),
+    focusTint = rgb(0x17331c), now = rgb(0xff453a), urgent = rgb(0xffa196), warning = rgb(0xf5d154),
+    warningTint = rgb(0x332b0f)
+  static func time(_ d: Date) -> String {
+    let parts = Calendar.current.dateComponents([.hour, .minute], from: d)
+    return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+  }
+  static func duration(_ minutes: Int) -> String {
+    if minutes < 60 { return "\(minutes)m" }
+    return "\(minutes/60)h" + (minutes % 60 == 0 ? "" : String(format: " %02dm", minutes % 60))
+  }
+}
+extension Hue {
+  var ink: Color {
+    switch self {
+    case .blue: KP.rgb(0x56aff4)
+    case .orange: KP.rgb(0xee9a3a)
+    case .green: KP.rgb(0x86d352)
+    case .purple: KP.rgb(0xc39bff)
+    }
+  }
+  var tint: Color {
+    switch self {
+    case .blue: KP.rgb(0x18364d)
+    case .orange: KP.rgb(0x4e310c)
+    case .green: KP.rgb(0x28451a)
+    case .purple: KP.rgb(0x38205c)
+    }
+  }
+}
+struct PillButton: View {
+  var title: String
+  var icon: String? = nil
+  var fill: Color = KP.raised
+  var ink: Color = .white
+  var action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        if let icon { Image(systemName: icon) }
+        if !title.isEmpty { Text(title) }
+      }.font(.system(size: 14, weight: .medium)).padding(.horizontal, 14).frame(height: 32)
+        .foregroundStyle(ink).background(fill, in: Capsule())
+    }.buttonStyle(.plain)
+  }
+}
+struct TaskRow: View {
+  @Environment(Store.self) var store
+  var task: WorkItem
+  var subtitle: String? = nil
+  var trailing: String? = nil
+  var title: String? = nil
+  var body: some View {
+    let hue = store.color(task)
+    HStack(spacing: 10) {
+      Button {
+        store.toggleDone(task)
+      } label: {
+        Image(systemName: task.done ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
+          .foregroundStyle(hue.ink)
+      }.buttonStyle(.plain).help(task.done ? "Reopen" : "Complete")
+        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(title ?? task.title).lineLimit(1)
+        if let subtitle {
+          Text(subtitle).font(.system(size: 12)).foregroundStyle(
+            store.overdue(task) ? KP.urgent : hue.ink
+          ).lineLimit(1)
+        }
+      }
+      Spacer(minLength: 2)
+      Text(trailing ?? KP.duration(task.minutes)).lineLimit(1)
+    }.font(.system(size: 14)).padding(.horizontal, 11).frame(height: subtitle == nil ? 32 : 47)
+      .foregroundStyle(task.done ? KP.secondary : hue.ink).background(
+        task.done ? KP.surface : hue.tint, in: RoundedRectangle(cornerRadius: 10))
+  }
+}
+struct NoteRow: View {
+  @Environment(Store.self) var store
+  var note: Note
+  @State private var hover = false
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: "pencil").foregroundStyle(KP.secondary)
+      Text(note.text).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
+      if hover {
+        Button {
+          store.deleteNote(note)
+        } label: {
+          Image(systemName: "trash")
+        }.buttonStyle(.plain).help("Delete note")
+      }
+    }.font(.system(size: 14)).padding(11).background(
+      KP.raised, in: RoundedRectangle(cornerRadius: 10)
+    ).onHover { hover = $0 }.contextMenu { Button("Delete") { store.deleteNote(note) } }
+  }
+}
+struct SegmentedBar: View {
+  var count: Int
+  var value: Double
+  var color: Color = KP.focus
+  var body: some View {
+    HStack(spacing: 4) {
+      ForEach(0..<max(1, count), id: \.self) { i in
+        GeometryReader { g in
+          RoundedRectangle(cornerRadius: 2).fill(KP.control).overlay(alignment: .leading) {
+            Rectangle().fill(color).frame(width: g.size.width * min(1, max(0, value - Double(i))))
+          }.clipShape(RoundedRectangle(cornerRadius: 2))
+        }
+      }
+    }.frame(height: 10)
+  }
+}
+struct TimerControls: View {
+  @Environment(Store.self) var store
+  var body: some View {
+    HStack(spacing: 16) {
+      Button("-5m") { store.adjust(-5) }.frame(width: 48, height: 48).background(
+        KP.raised, in: Circle()
+      ).accessibilityLabel("Remove 5 minutes")
+      Button {
+        store.toggleTimer()
+      } label: {
+        Image(systemName: store.running ? "pause.fill" : "play.fill").font(.title2).foregroundStyle(
+          .black
+        ).frame(width: 64, height: 64).background(KP.focus, in: Circle())
+      }.accessibilityLabel(store.running ? "Pause" : "Resume")
+      Button("+5m") { store.adjust(5) }.frame(width: 48, height: 48).background(
+        KP.raised, in: Circle()
+      ).accessibilityLabel("Add 5 minutes")
+      Button {
+        store.complete()
+      } label: {
+        Image(systemName: "checkmark").frame(width: 48, height: 48).background(
+          KP.raised, in: Circle())
+      }.help("Complete").accessibilityLabel("Complete task")
+    }.buttonStyle(.plain).font(.system(size: 14, weight: .medium)).disabled(store.current == nil)
+  }
+}
+struct CapacityView: View {
+  @Environment(Store.self) var store
+  var date: Date
+  var body: some View {
+    let c = store.capacity(on: date)
+    let total = store.data.closeMinute - store.data.openMinute
+    let hours = max(1, Int(ceil(Double(total) / 60)))
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 2) {
+        Text(KP.duration(c.minutes) + " planned")
+        Spacer(minLength: 0)
+        Text(
+          c.over
+            ? KP.duration(c.excess) + " into your buffer"
+            : KP.duration(c.limit - c.minutes) + " still free"
+        ).foregroundStyle(c.over ? KP.warning : KP.secondary)
+      }.lineLimit(1).minimumScaleFactor(0.8)
+      HStack(spacing: 4) {
+        ForEach(0..<hours, id: \.self) { i in
+          GeometryReader { g in
+            let x = Double(i) / Double(hours)
+            let width = g.size.width
+            let fill = min(1, max(0, (Double(c.minutes) / Double(total) - x) * Double(hours)))
+            let safe = min(1, max(0, (0.8 - x) * Double(hours)))
+            ZStack(alignment: .leading) {
+              if safe > 0 {
+                Rectangle().fill(KP.control)
+              } else {
+                RoundedRectangle(cornerRadius: 2).strokeBorder(
+                  KP.control, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+              }
+              Rectangle().fill(KP.warning).frame(width: width * fill)
+              Rectangle().fill(KP.focus).frame(width: width * min(fill, safe))
+            }.clipShape(RoundedRectangle(cornerRadius: 2))
+          }
+        }
+      }.frame(height: 10)
+      if !c.over {
+        Text("The last " + KP.duration(total - c.limit) + " stays open as buffer").font(
+          .system(size: 12)
+        ).foregroundStyle(KP.secondary)
+      }
+      if let m = store.suggestion(on: date) {
+        let tomorrow = store.calendar.isDate(m.target, inSameDayAs: store.day(1))
+        let name = tomorrow ? "tomorrow" : m.target.formatted(.dateTime.weekday(.wide))
+        VStack(alignment: .leading, spacing: 10) {
+          Text(
+            "Today is filling up. Moving \(m.task.title) to \(name) "
+              + (m.clears
+                ? "keeps your buffer free." : "gives you \(KP.duration(m.task.minutes)) back.")
+          )
+          .fixedSize(horizontal: false, vertical: true)
+          HStack {
+            PillButton(title: "Move to " + name, fill: KP.warning, ink: .black) { store.move(m) }
+            PillButton(title: "Keep it", fill: KP.control) { store.keep(date) }
+          }.lineLimit(1).minimumScaleFactor(0.75)
+        }.padding(13).frame(maxWidth: .infinity, alignment: .leading).background(
+          KP.warningTint, in: RoundedRectangle(cornerRadius: 14))
+      }
+    }.font(.system(size: 14))
+  }
+}
+struct CalendarBlock: View {
+  @Environment(Store.self) var store
+  var item: AgendaItem
+  var title: String? = nil
+  var body: some View {
+    let task = store.task(item.id)
+    let hue = task.map { store.color($0) } ?? .purple
+    let buffer: Bool = {
+      if case .event(let event) = item { return event.kind != .event }
+      return false
+    }()
+    let done = task?.done == true
+    let text =
+      title
+      ?? {
+        switch item {
+        case .task(let t): return t.title
+        case .event(let e): return e.title
+        }
+      }()
+    GeometryReader { g in
+      HStack(alignment: .top, spacing: 5) {
+        if let task {
+          Button {
+            store.toggleDone(task)
+          } label: {
+            Image(systemName: done ? "circle.fill" : "circle").font(
+              .system(size: 11, weight: .medium)
+            ).foregroundStyle(hue.ink)
+          }.buttonStyle(.plain)
+        } else if !buffer {
+          Capsule().fill(hue.ink).frame(width: 3)
+        }
+        VStack(alignment: .leading, spacing: 1) {
+          Text(text).font(.system(size: 12, weight: .medium)).lineLimit(g.size.height > 64 ? 2 : 1)
+          if !buffer && g.size.height >= 45 {
+            Text(KP.time(item.start) + "–" + KP.time(item.end)).font(.system(size: 11)).lineLimit(1)
+              .minimumScaleFactor(0.75)
+          }
+        }
+      }.padding(.horizontal, 7).padding(.vertical, min(7, max(0, (g.size.height - 15) / 2))).frame(
+        maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading
+      ).foregroundStyle(buffer || done ? KP.secondary : hue.ink).background(
+        buffer ? .clear : done ? KP.raised : hue.tint, in: RoundedRectangle(cornerRadius: 7)
+      ).overlay {
+        if buffer {
+          RoundedRectangle(cornerRadius: 7).strokeBorder(
+            KP.control, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+      }.clipped()
+    }
+  }
+}

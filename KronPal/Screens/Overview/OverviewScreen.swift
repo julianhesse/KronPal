@@ -1,0 +1,148 @@
+import SwiftUI
+
+enum CalendarSpan: String, CaseIterable {
+  case day = "Day"
+  case week = "Week"
+  case month = "Month"
+
+  func dates(_ date: Date, calendar: Calendar) -> [Date] {
+    let first =
+      self == .month
+      ? calendar.dateInterval(of: .month, for: date)!.start : calendar.startOfDay(for: date)
+    let offset = self == .day ? 0 : (calendar.component(.weekday, from: first) + 5) % 7
+    let count =
+      self == .day
+      ? 1
+      : self == .week
+        ? 7 : ((calendar.range(of: .day, in: .month, for: date)!.count + offset + 6) / 7) * 7
+    return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0 - offset, to: first) }
+  }
+}
+
+struct OverviewScreen: View {
+  @Environment(Store.self) var store
+  @State private var anchor: Date?
+  @State private var span = CalendarSpan.week
+  @State private var draft: OverviewDraft?
+  private var date: Date { anchor ?? store.today }
+
+  var body: some View {
+    GeometryReader { geo in
+      let compact = geo.size.width < 1050
+      let dates = span.dates(date, calendar: store.calendar)
+      HStack(spacing: 0) {
+        VStack(spacing: 0) {
+          toolbar(compact)
+          if span == .month {
+            MonthGrid(dates: dates, anchor: date) {
+              anchor = $0
+              span = .day
+            }
+          } else {
+            HourGrid(dates: dates) { draft = OverviewDraft(task: $0, date: date) }
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        TodayPanel { draft = OverviewDraft(task: $0, date: store.today) }
+          .frame(width: compact ? 270 : 320)
+      }
+    }.sheet(item: $draft) { TaskSheet(draft: $0) }
+  }
+
+  func step(_ delta: Int) {
+    anchor = store.calendar.date(
+      byAdding: span == .month ? .month : .day,
+      value: delta * (span == .week ? 7 : 1), to: date)
+  }
+
+  func toolbar(_ compact: Bool) -> some View {
+    HStack(spacing: compact ? 4 : 8) {
+      Text(date.formatted(.dateTime.locale(Locale(identifier: "en_US")).month(.wide).year()))
+        .font(.system(size: compact ? 21 : 28)).lineLimit(1).minimumScaleFactor(0.6)
+      Spacer(minLength: 0)
+      HStack(spacing: 0) {
+        ForEach(CalendarSpan.allCases, id: \.self) { s in
+          Button {
+            span = s
+          } label: {
+            Text(s.rawValue)
+              .frame(width: compact ? 47 : 61, height: 26)
+              .foregroundStyle(span == s ? .white : KP.secondary)
+              .background(span == s ? KP.control : Color.clear, in: Capsule())
+              .contentShape(Capsule())
+          }
+        }
+      }.padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
+        .font(.system(size: 13, weight: .medium))
+      PillButton(title: "", icon: "chevron.left") { step(-1) }.help("Previous")
+      PillButton(title: "Today") { anchor = nil }
+      PillButton(title: "", icon: "chevron.right") { step(1) }.help("Next")
+      PillButton(title: "New", icon: "plus", fill: KP.focus, ink: .black) {
+        draft = OverviewDraft(
+          task: nil,
+          date: store.calendar.date(
+            bySettingHour: store.data.openMinute / 60, minute: store.data.openMinute % 60,
+            second: 0, of: date) ?? date)
+      }.keyboardShortcut("n")
+    }.padding(.leading, compact ? 12 : 24).padding(.trailing, compact ? 8 : 16)
+      .padding(.top, 8).frame(height: 68)
+  }
+}
+
+struct LoadBar: View {
+  @Environment(Store.self) var store
+  let date: Date
+  var body: some View {
+    let c = store.capacity(on: date)
+    Capsule().fill(KP.control).frame(height: 5).overlay(alignment: .leading) {
+      GeometryReader { g in
+        Capsule().fill(c.over ? KP.warning : KP.focus)
+          .frame(width: g.size.width * min(1, CGFloat(c.minutes) / CGFloat(max(1, c.limit))))
+      }
+    }.help(KP.duration(c.minutes) + " planned")
+  }
+}
+
+private struct MonthGrid: View {
+  @Environment(Store.self) var store
+  let dates: [Date]
+  let anchor: Date
+  let select: (Date) -> Void
+  var body: some View {
+    Grid(horizontalSpacing: 1, verticalSpacing: 1) {
+      GridRow {
+        ForEach(dates.prefix(7), id: \.self) { day in
+          Text(day.formatted(.dateTime.weekday())).frame(maxWidth: .infinity).padding(.vertical, 8)
+            .background(KP.canvas)
+        }
+      }
+      ForEach(0..<dates.count / 7, id: \.self) { row in
+        GridRow {
+          ForEach(dates[(row * 7)..<(row * 7 + 7)], id: \.self) { day in
+            Button {
+              select(day)
+            } label: {
+              GeometryReader { g in
+                let items = store.agenda(on: day)
+                let slots = max(1, Int((g.size.height - 44) / 17))
+                VStack(alignment: .leading, spacing: 2) {
+                  Text(day.formatted(.dateTime.day())).foregroundStyle(
+                    day == store.today ? KP.focus : .white)
+                  LoadBar(date: day).padding(.vertical, 3)
+                  ForEach(items.prefix(items.count > slots ? slots - 1 : slots)) { item in
+                    Text(item.label).foregroundStyle(
+                      store.task(item.id).map { store.color($0).ink } ?? Hue.purple.ink
+                    ).lineLimit(1)
+                  }
+                  if items.count > slots {
+                    Text("+\(items.count-slots+1) more").foregroundStyle(KP.secondary)
+                  }
+                }.font(.system(size: 12)).padding(6)
+              }.background(day == store.today ? KP.raised : KP.canvas)
+            }.buttonStyle(.plain).opacity(
+              store.calendar.isDate(day, equalTo: anchor, toGranularity: .month) ? 1 : 0.55)
+          }
+        }
+      }
+    }.background(KP.line)
+  }
+}

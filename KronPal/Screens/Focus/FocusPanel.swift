@@ -1,0 +1,130 @@
+import SwiftUI
+
+func focusClockTime(_ date: Date) -> String {
+  let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
+  return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+}
+
+extension Appointment {
+  func focusTime(_ store: Store) -> String {
+    let leave = store.leaveTime(self)
+    return focusRange(start, end, store)
+      + (leave < start ? " · Leave at " + focusClockTime(leave) : "")
+  }
+}
+
+private func focusRange(_ start: Date, _ end: Date, _ store: Store) -> String {
+  let day =
+    store.calendar.isDate(start, inSameDayAs: store.today)
+    ? "" : start.formatted(.dateTime.month(.abbreviated).day()) + " · "
+  return day + focusClockTime(start) + "–" + focusClockTime(end)
+}
+
+struct FocusPanel: View {
+  @Environment(Store.self) var store
+  @State private var draft = ""
+  @FocusState private var writing: Bool
+
+  var body: some View {
+    ScrollViewReader { proxy in
+      ScrollView {
+        VStack(alignment: .leading, spacing: 26) {
+          if let task = store.current {
+            VStack(alignment: .leading, spacing: 8) {
+              Text("Working on")
+              let mins = Int(ceil(abs(store.remaining) / 60))
+              TaskRow(
+                task: task, subtitle: store.project(task.projectID)?.name ?? "Inbox",
+                trailing: KP.duration(mins) + (store.remaining < 0 ? " over" : " left")
+              ).help(task.title)
+              if !store.children(task.id).isEmpty {
+                FocusChildren(parent: task.id, depth: 0)
+                  .padding(.leading, 20).overlay(alignment: .leading) { KP.control.frame(width: 2) }
+                  .padding(.leading, 18)
+              }
+            }
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Next")
+            if store.next == nil { Text("Nothing else scheduled").foregroundStyle(KP.secondary) }
+            ForEach(store.upcoming.prefix(3)) { item in
+              switch item {
+              case .task(let task):
+                TaskRow(task: task, subtitle: focusRange(item.start, item.end, store))
+                  .help(task.title).contextMenu { Button("Start focus") { store.start(task) } }
+              case .event(let event): eventRow(event)
+              }
+            }
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Notes for later")
+            ForEach(store.data.notes.filter { $0.projectID == nil }) { note in
+              NoteRow(note: note).padding(.vertical, -1.5)
+            }
+            HStack(spacing: 10) {
+              Image(systemName: "plus").foregroundStyle(KP.secondary)
+              TextField(
+                "Quick note", text: $draft,
+                prompt: Text("Write down a thought, keep going").foregroundStyle(KP.secondary)
+              )
+              .textFieldStyle(.plain).focused($writing)
+              .onSubmit {
+                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { store.addNote(text) }
+                draft = ""
+                writing = true
+                Task { @MainActor in
+                  await Task.yield()
+                  proxy.scrollTo("capture", anchor: .bottom)
+                }
+              }
+            }.font(.system(size: 13)).padding(.horizontal, 13).frame(height: 38)
+              .overlay {
+                RoundedRectangle(cornerRadius: 10).strokeBorder(writing ? KP.focus : KP.control)
+              }
+              .id("capture")
+          }
+        }.font(.system(size: 15, weight: .regular)).padding(.horizontal, 20).padding(.vertical, 24)
+      }
+    }.background(KP.surface)
+  }
+
+  private func eventRow(_ event: Appointment) -> some View {
+    let leave = store.leaveTime(event)
+    let minutes = Int(ceil(leave.timeIntervalSince(store.now) / 60))
+    return HStack(spacing: 10) {
+      Image(systemName: "circle").font(.system(size: 16))
+      VStack(alignment: .leading, spacing: 0) {
+        Text(event.title).font(.system(size: 14))
+        Text(focusRange(event.start, event.end, store)).font(.system(size: 12))
+      }
+      Spacer(minLength: 0)
+      if leave < event.start {
+        Text(
+          minutes <= 0
+            ? "Leave now"
+            : minutes < 60 ? "Leave in \(minutes)m" : "Leave at " + focusClockTime(leave)
+        )
+        .font(.system(size: 13)).fixedSize()
+      }
+    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(Hue.purple.ink)
+      .background(Hue.purple.tint, in: RoundedRectangle(cornerRadius: 10))
+      .help(event.title + " · " + event.focusTime(store))
+  }
+}
+
+private struct FocusChildren: View {
+  @Environment(Store.self) var store
+  let parent: UUID
+  let depth: Int
+  var body: some View {
+    VStack(spacing: 5) {
+      ForEach(store.children(parent)) { child in
+        TaskRow(task: child).help(child.title)
+        if !store.children(child.id).isEmpty {
+          FocusChildren(parent: child.id, depth: depth + 1).padding(.leading, depth < 3 ? 14 : 0)
+        }
+      }
+    }
+  }
+}

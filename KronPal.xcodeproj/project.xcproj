@@ -11,17 +11,41 @@
     ],
   },
   "files": [
+    { "kind": "folder", "path": "KronPalTests", "target-membership": [ "KronPalTests" ] },
     { "kind": "folder", "path": "KronPal", "target-membership": [ "KronPal" ] },
     {
       "kind": "group",
       "name": "Products",
       "children": [
+        { "path": "<PRODUCTS>/KronPalTests.xctest", "id": "000000000000000000000121", "type": "wrapper.cfbundle", "index": false },
         { "path": "<PRODUCTS>/KronPal.app", "id": "000000000000000000000120", "type": "wrapper.application", "index": false },
       ],
     },
   ],
   "targets": [
     {
+      "name": "KronPalTests",
+      "id": "000000000000000100000001",
+      "product": "Products/KronPalTests.xctest",
+      "product-type": "bundle.unit-test",
+      "dependencies": [
+        "KronPal",
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "BUNDLE_LOADER": "$(TEST_HOST)",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.julianhesse.kronpal.tests",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "SWIFT_VERSION": "5.0",
+        "TEST_HOST": "$(BUILT_PRODUCTS_DIR)/KronPal.app/Contents/MacOS/KronPal",
+      },
+    }, {
       "name": "KronPal",
       "id": "000000000000000100000000",
       "product": "Products/KronPal.app",
@@ -32,12 +56,16 @@
         "resources",
       ],
       "build-settings": {
+        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_APP_SANDBOX": "YES",
         "ENABLE_PREVIEWS": "YES",
+        "ENABLE_RESOURCE_ACCESS_CALENDARS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Show your events alongside planned tasks.",
+        "INFOPLIST_KEY_NSRemindersFullAccessUsageDescription": "Show reminders and sync completion.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",
         "INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents[sdk=iphoneos*]": "YES",
@@ -51,7 +79,7 @@
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MARKETING_VERSION": "1.0",
-        "PRODUCT_BUNDLE_IDENTIFIER": "devplaceholder.$(PROJECT_UNIQUE_VALUE:identifier).$(PRODUCT_NAME:rfc1034identifier)",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.julianhesse.kronpal",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "REGISTER_APP_GROUPS": "YES",
         "SDKROOT": "auto",

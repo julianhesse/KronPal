@@ -1,0 +1,208 @@
+import SwiftUI
+
+struct ProjectScreen: View {
+  let projectID: UUID
+  @Environment(Store.self) private var store
+  var body: some View {
+    if let project = store.project(projectID) {
+      ProjectDetail(project: project).id(projectID)
+    }
+  }
+}
+
+struct ProjectDetail: View {
+  let project: Project
+  @Environment(Store.self) var store
+  @State var editor: ProjectDraft?
+  @State var selected: UUID?
+  @State var folded = Set<UUID>()
+  @State var searching = false
+  @State var query = ""
+  @FocusState var searchFocus: Bool
+  @State var hovering: UUID?
+  @State private var initialized = false
+  var tasks: [WorkItem] { store.data.tasks.filter { $0.projectID == project.id } }
+  var body: some View {
+    GeometryReader { geo in
+      HStack(spacing: 0) {
+        VStack(spacing: 0) {
+          header.padding(.bottom, 24)
+          progress.padding(.bottom, 30)
+          outline
+        }.padding(.horizontal, geo.size.width < 1000 ? 18 : 32).padding(.top, 20)
+        ProjectPanel(project: project) { editor = ProjectDraft(.note, store: store) }
+          .frame(width: min(320, max(260, geo.size.width * 0.30)))
+      }
+    }
+    .onAppear {
+      guard !initialized else { return }
+      initialized = true
+      for group in project.groups.dropFirst(2)
+      where !tasks.contains(where: {
+        $0.groupID == group.id && ($0.done || $0.id == store.current?.id)
+      }) { folded.insert(group.id) }
+      for task in tasks where task.id != store.current?.id && !task.done {
+        let children = store.children(task.id)
+        if !children.isEmpty && children.allSatisfy(\.done) { folded.insert(task.id) }
+      }
+    }
+    .sheet(item: $editor) { draft in
+      ProjectEditor(project: project, draft: draft) { id in
+        folded.remove(id)
+        query = ""
+      }
+    }
+    #if os(macOS)
+      .background(
+        ProjectKeys { event in
+          guard editor == nil, !searchFocus else { return false }
+          let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+          if flags == .command && event.charactersIgnoringModifiers == "z" && store.canUndo {
+            restore()
+            return true
+          }
+          if [125, 126].contains(event.keyCode), flags.isEmpty || flags == .init([]) {
+            select(event.keyCode == 125 ? 1 : -1)
+            return true
+          }
+          guard let task = store.task(selected), task.projectID == project.id,
+            flags.isEmpty || flags == .shift
+          else { return false }
+          switch event.keyCode {
+          case 48: move(task, out: flags == .shift)
+          case 51, 117: remove(task)
+          case 36: edit(.task(task))
+          default: return false
+          }
+          return true
+        })
+    #endif
+  }
+
+  func edit(_ kind: ProjectDraft.Kind) { editor = ProjectDraft(kind, store: store) }
+  func restore() {
+    let existing = Set(store.data.tasks.map(\.id))
+    store.undoDelete()
+    // A group can be removed between deleting a task and undoing it.
+    for task in store.data.tasks where !existing.contains(task.id) {
+      guard let owner = store.project(task.projectID), let first = owner.groups.first,
+        !owner.groups.contains(where: { $0.id == task.groupID })
+      else { continue }
+      store.update(task.id) { $0.groupID = first.id }
+    }
+    folded.removeAll()
+    query = ""
+  }
+  var deadline: String {
+    guard let date = project.deadline else { return "No deadline" }
+    let days =
+      store.calendar.dateComponents([.day], from: store.today, to: store.day(0, from: date)).day
+      ?? 0
+    let label = project.isExam ? "Exam on " : "Due "
+    let count = "\(abs(days)) day" + (abs(days) == 1 ? "" : "s")
+    return label + date.formatted(.dateTime.locale(Locale(identifier: "en_GB")).day().month(.wide))
+      + (days == 0 ? ", today" : days < 0 ? ", \(count) ago" : ", in \(count)")
+  }
+  var header: some View {
+    VStack(spacing: 12) {
+      HStack(alignment: .top, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(project.name).font(.system(size: 29, weight: .light)).lineLimit(1).help(project.name)
+          Text(deadline).font(.system(size: 14)).foregroundStyle(KP.secondary).lineLimit(1).help(
+            deadline)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+          .onTapGesture(count: 2) { edit(.project(project)) }
+        Button {
+          searching.toggle()
+          query = ""
+          searchFocus = searching
+        } label: {
+          control("magnifyingglass")
+        }.buttonStyle(.plain).help("Search project").keyboardShortcut("f")
+        Menu {
+          Button("Edit project…") { edit(.project(project)) }
+          Button("New group…") { edit(.group(nil)) }
+          Button("New note…") { edit(.note) }
+          Button("Expand all") { folded.removeAll() }
+          Button("Collapse all") { folded = Set(project.groups.map(\.id) + tasks.map(\.id)) }
+          Button("Undo delete") { restore() }.disabled(!store.canUndo)
+        } label: {
+          Image(systemName: "ellipsis")
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(
+          width: 40, height: 32
+        ).background(KP.raised, in: Capsule()).help("Project options")
+        PillButton(title: "New task", icon: "plus", fill: KP.focus, ink: .black) {
+          edit(.new(project.groups.first?.id, nil))
+        }.fixedSize()
+      }
+      if searching {
+        TextField("Search tasks and groups", text: $query).focused($searchFocus)
+          .onAppear { searchFocus = true }
+          .onSubmit { searchFocus = false }
+      }
+    }
+  }
+  func control(_ icon: String) -> some View {
+    Image(systemName: icon).font(.system(size: 14, weight: .semibold)).frame(width: 40, height: 32)
+      .background(KP.raised, in: Capsule())
+  }
+  var progress: some View {
+    let summary = store.progress(project)
+    let minutes = Int(summary.invested / 60)
+    let segments = min(40, summary.total)
+    return HStack(spacing: 32) {
+      VStack(spacing: 7) {
+        HStack {
+          Text("Tasks done")
+          Spacer()
+          Text("\(summary.done) of \(summary.total)").foregroundStyle(KP.secondary)
+        }
+        SegmentedBar(
+          count: segments, value: Double(segments * summary.done) / Double(max(1, summary.total)),
+          color: project.color.ink)
+      }
+      VStack(spacing: 7) {
+        HStack {
+          Text("Time invested")
+          Spacer(minLength: 4)
+          Text(
+            KP.duration(minutes) + " of about "
+              + KP.duration(
+                summary.estimate >= 300 ? ((summary.estimate + 30) / 60) * 60 : summary.estimate)
+          ).foregroundStyle(KP.secondary)
+        }
+        SegmentedBar(count: 1, value: Double(minutes) / Double(max(1, summary.estimate)))
+      }
+    }.font(.system(size: 14)).lineLimit(1).minimumScaleFactor(0.75)
+  }
+}
+
+extension Project {
+  var isExam: Bool { name.lowercased().split(separator: " ").last == "exam" }
+}
+
+#if os(macOS)
+  private struct ProjectKeys: NSViewRepresentable {
+    let handle: (NSEvent) -> Bool
+    class KeyView: NSView {
+      var monitor: Any?
+      var handle: ((NSEvent) -> Bool)?
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor {
+          NSEvent.removeMonitor(monitor)
+          self.monitor = nil
+        }
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+          guard let self, let window = self.window, window.isKeyWindow, window === event.window,
+            !(window.firstResponder is NSText), self.handle?(event) == true
+          else { return event }
+          return nil
+        }
+      }
+    }
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+    func updateNSView(_ view: KeyView, context: Context) { view.handle = handle }
+  }
+#endif
