@@ -265,7 +265,7 @@ private struct DayColumn: View {
       draft.length = selection.length
       draft.estimate = String(selection.length)
       draft.scheduled = true
-      editor.open(draft, at: .slot, in: store)
+      editor.open(draft, at: .slot(date), in: store)
     }
   }
   private func time(_ minute: Int) -> Date {
@@ -275,18 +275,29 @@ private struct DayColumn: View {
 
   /// Shows the range while dragging, then the unsaved task while its popover is open.
   @ViewBuilder private func ghost(_ width: CGFloat) -> some View {
+    if editor.anchor == .slot(date), let draft = editor.draft {
+      // The popover has its own fixed spot, so it stays open when the task gets another day or
+      // loses its time.
+      let parts = store.calendar.dateComponents([.hour, .minute], from: draft.start)
+      let top = hour * (CGFloat(parts.hour ?? 0) + CGFloat(parts.minute ?? 0) / 60)
+      Color.clear.frame(
+        width: max(1, width),
+        height: max(14, min(CGFloat(draft.length) / 60 * hour, 24 * hour - top))
+      )
+      .allowsHitTesting(false).taskPopover(.slot(date)).offset(x: 3, y: top)
+    }
     if let selection {
       shape(
         "New task", from: time(selection.start),
         to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: .blue,
         width: width)
-    } else if editor.anchor == .slot, let draft = editor.draft, draft.scheduled,
+    } else if case .slot = editor.anchor, let draft = editor.draft, draft.scheduled,
       store.calendar.isDate(draft.start, inSameDayAs: date)
     {
       shape(
         draft.name.isEmpty ? "New task" : draft.name, from: draft.start, to: draft.end,
         hue: store.project(draft.projectID)?.color ?? .blue, width: width
-      ).taskPopover(.slot)
+      )
     }
   }
   private func shape(_ title: String, from: Date, to: Date, hue: Hue, width: CGFloat) -> some View {
@@ -299,7 +310,7 @@ private struct DayColumn: View {
       .frame(width: max(1, width), height: height, alignment: .topLeading)
       .background(hue.tint, in: RoundedRectangle(cornerRadius: 7))
       .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(hue.ink, lineWidth: 1.5) }
-      .padding(.leading, 3).padding(.top, top + 1)
+      .offset(x: 3, y: top + 1)
   }
 
   private func y(_ time: Date) -> CGFloat {
@@ -389,7 +400,7 @@ private struct DayColumn: View {
         var draft = TaskDraft(latest, store: store)
         draft.start = result.start
         draft.length = result.length
-        draft.save(in: store)
+        draft.save(in: store, as: result.length == latest.minutes ? "Move" : "Resize")
       }
   }
 }

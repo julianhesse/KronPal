@@ -153,7 +153,7 @@ import XCTest
     s.rename(b, "Changed")
     s.delete(a)
     XCTAssertTrue(s.data.tasks.isEmpty)
-    s.undoDelete()
+    s.undo()
     XCTAssertEqual(s.task(b.id)?.title, "Changed")
     XCTAssertEqual(s.children(a.id).count, 2)
   }

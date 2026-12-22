@@ -48,7 +48,10 @@ struct TaskDraft: Equatable {
     length = gap == 0 ? 1440 : gap
   }
 
-  @discardableResult func save(in store: Store) -> WorkItem? {
+  @discardableResult func save(in store: Store, as action: String? = nil) -> WorkItem? {
+    store.undoable(action ?? (taskID == nil ? "New Task" : "Edit")) { write(to: store) }
+  }
+  private func write(to store: Store) -> WorkItem? {
     let old = store.task(taskID)
     // A task deleted while its popover was open must not come back.
     if taskID != nil && old == nil { return nil }
@@ -88,7 +91,9 @@ extension Store {
     case panel(UUID)
     case row(UUID)
     case group(UUID)
-    case slot, button
+    /// A new task, attached to the day it was started on.
+    case slot(Date)
+    case button
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?

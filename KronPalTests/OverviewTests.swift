@@ -99,7 +99,7 @@ import XCTest
     let store = Store.demo()
     let editor = TaskEditor()
     let count = store.data.tasks.count
-    editor.open(TaskDraft(start: store.now), at: .slot, in: store)
+    editor.open(TaskDraft(start: store.now), at: .slot(store.today), in: store)
     editor.close(in: store)
     XCTAssertEqual(store.data.tasks.count, count, "An untitled new task is discarded")
     let task = try XCTUnwrap(store.data.tasks.first)
@@ -130,6 +130,53 @@ import XCTest
     XCTAssertEqual(try result(.bottom, 0, -500), [1380, 15], "Never shorter than 15 minutes")
     XCTAssertEqual(try result(.top, 0, -30), [1350, 90])
     XCTAssertEqual(try result(.top, 0, 500), [1425, 15])
+  }
+
+  func testUndoAndRedo() throws {
+    let store = Store.demo()
+    let tasks = store.data.tasks
+    let task = try XCTUnwrap(tasks.first { $0.title == "Practice problems, set 3" })
+    var draft = TaskDraft(task, store: store)
+    draft.start = store.day(2)
+    draft.save(in: store, as: "Move")
+    XCTAssertEqual(store.undoTitle, "Undo Move")
+    var new = TaskDraft(start: store.now)
+    new.title = "New"
+    let added = try XCTUnwrap(new.save(in: store))
+    store.delete(try XCTUnwrap(store.current))
+    XCTAssertEqual(store.undoTitle, "Undo Delete")
+    store.undo()
+    store.undo()
+    XCTAssertEqual(store.redoTitle, "Redo New Task")
+    XCTAssertNil(store.task(added.id))
+    XCTAssertEqual(store.task(task.id)?.start, store.day(2))
+    store.undo()
+    XCTAssertEqual(store.data.tasks, tasks, "Everything is back, in the same order")
+    XCTAssertFalse(store.canUndo)
+    store.redo()
+    store.redo()
+    XCTAssertEqual(store.task(added.id)?.title, "New")
+    store.addNote("Notes do not end up in the history")
+    XCTAssertEqual(store.undoTitle, "Undo New Task")
+    // An unchanged edit leaves no step behind.
+    TaskDraft(try XCTUnwrap(store.task(task.id)), store: store).save(in: store)
+    XCTAssertEqual(store.undoTitle, "Undo New Task")
+  }
+
+  func testUndoCompletionReopensReminderAndKeepsTime() async throws {
+    let fake = FakeCalendarService()
+    var time = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    let store = Store(clock: AppClock(read: { time }), service: fake)
+    fake.reminders = [WorkItem(title: "Test", touched: time, reminderID: "test")]
+    await store.connect()
+    store.start(store.data.tasks[0])
+    time += 300
+    store.complete()
+    XCTAssertEqual(fake.completions["test"], true)
+    store.undo()
+    XCTAssertEqual(fake.completions["test"], false)
+    XCTAssertFalse(store.data.tasks[0].done)
+    XCTAssertEqual(store.invested(store.data.tasks[0].id), 300, accuracy: 0.01)
   }
 
   func testTimeRangePadsMinutes() throws {

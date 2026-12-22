@@ -17,7 +17,7 @@ struct TaskGroup: Codable, Identifiable {
   var id = UUID()
   var name: String
 }
-struct WorkItem: Codable, Identifiable {
+struct WorkItem: Codable, Identifiable, Equatable {
   var id = UUID()
   var title: String
   var projectID: UUID?
@@ -105,8 +105,7 @@ struct AppClock {
   var service: any CalendarService
   var connected: Bool { data.syncEnabled }
   var lastCompleted: WorkItem?
-  private var removed: [(Int, WorkItem)] = []
-  var canUndo: Bool { !removed.isEmpty }
+  var history = UndoHistory()
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, service: any CalendarService
@@ -273,9 +272,11 @@ struct AppClock {
       data.session = nil
       lastCompleted = item
     }
-    update(item.id) {
-      $0.done.toggle()
-      $0.touched = now
+    undoable(item.done ? "Reopen" : "Complete") {
+      update(item.id) {
+        $0.done.toggle()
+        $0.touched = now
+      }
     }
     if connected, let id = item.reminderID {
       do { try service.setCompleted(id, !item.done) } catch {
@@ -303,7 +304,9 @@ struct AppClock {
     data.tasks.append(item)
     return item
   }
-  func rename(_ item: WorkItem, _ title: String) { update(item.id) { $0.title = title } }
+  func rename(_ item: WorkItem, _ title: String) {
+    undoable("Rename") { update(item.id) { $0.title = title } }
+  }
   /// Moves a task with its subtasks to another project or group. It becomes a top-level task there.
   func assign(_ item: WorkItem, projectID: UUID?, groupID: UUID?) {
     var ids: Set<UUID> = [item.id]
@@ -331,18 +334,13 @@ struct AppClock {
       checkpoint()
       data.session = nil
     }
-    removed = data.tasks.enumerated().filter { ids.contains($0.element.id) }.map {
-      ($0.offset, $0.element)
+    undoable("Delete") {
+      var copy = data
+      copy.hiddenReminders.formUnion(
+        copy.tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))
+      copy.tasks.removeAll { ids.contains($0.id) }
+      data = copy
     }
-    var copy = data
-    copy.tasks.removeAll { ids.contains($0.id) }
-    copy.hiddenReminders.formUnion(removed.compactMap(\.1.reminderID))
-    data = copy
-  }
-  func undoDelete() {
-    data.hiddenReminders.subtract(removed.compactMap(\.1.reminderID))
-    for (i, t) in removed { data.tasks.insert(t, at: min(i, data.tasks.count)) }
-    removed = []
   }
   func indent(_ item: WorkItem) {
     guard let t = task(item.id),
@@ -350,7 +348,7 @@ struct AppClock {
         $0.groupID == t.groupID && $0.parentID == t.parentID && $0.projectID == t.projectID
       })
     else { return }
-    update(t.id) { $0.parentID = previous.id }
+    undoable("Indent") { update(t.id) { $0.parentID = previous.id } }
   }
   func outdent(_ item: WorkItem) {
     guard let parent = task(task(item.id)?.parentID),
@@ -361,7 +359,7 @@ struct AppClock {
     t.parentID = parent.parentID
     t.touched = clock.read()
     tasks.insert(t, at: tasks.firstIndex { $0.id == parent.id }! + 1)
-    data.tasks = tasks
+    undoable("Outdent") { data.tasks = tasks }
   }
   /// Removes the project with its tasks and notes. A running session on it is ended first.
   func deleteProject(_ id: UUID) {
@@ -370,7 +368,8 @@ struct AppClock {
       data.session = nil
     }
     if let last = lastCompleted, last.projectID == id { lastCompleted = nil }
-    removed.removeAll { $0.1.projectID == id }
+    // Its tasks cannot come back without it.
+    history = UndoHistory()
     var copy = data
     let gone = Set(copy.tasks.filter { $0.projectID == id }.map(\.id))
     copy.hiddenReminders.formUnion(

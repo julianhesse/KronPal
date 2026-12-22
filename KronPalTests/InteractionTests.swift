@@ -148,6 +148,54 @@
       XCTAssertEqual(task.start, store.day(3).addingTimeInterval(11 * 3600))
       XCTAssertEqual(task.minutes, 60)
     }
+    func testNewTaskPopoverSitsNextToTheTask() async throws {
+      for y in [380.0, 660] {
+        await click(600, y)
+        let frame = try XCTUnwrap(popover).frame
+        // The block runs from x 535 to 648 in the Friday column.
+        XCTAssertEqual(frame.minX - window.frame.minX, 648, accuracy: 25)
+        XCTAssertTrue((frame.minY...frame.maxY).contains(window.frame.maxY - y))
+        XCTAssertEqual(frame.midY, window.frame.maxY - y, accuracy: 120)
+        await type("\u{1b}")
+      }
+    }
+    /// Uses the app's own window and menu, with the empty in-memory store tests run on.
+    func testUndoShortcutsInTheAppMenu() async throws {
+      let own = window!
+      defer { window = own }
+      window = try XCTUnwrap(NSApp.windows.first { $0.title == "KronPal" })
+      window.setContentSize(NSSize(width: 1440, height: 900))
+      await settle(1)
+      func press(_ flags: CGEventFlags) async {
+        // Z sits on a different key on QWERTY and QWERTZ keyboards.
+        for code in [6, 16] as [CGKeyCode] {
+          let raw = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
+          raw.flags = flags
+          let event = NSEvent(cgEvent: raw)!
+          guard event.charactersIgnoringModifiers?.lowercased() == "z" else { continue }
+          XCTAssertTrue(NSApp.mainMenu!.performKeyEquivalent(with: event))
+        }
+        await settle()
+      }
+      /// Menus refresh their titles when they open.
+      func titles() async -> [String] {
+        let menus = NSApp.mainMenu!.items.compactMap(\.submenu)
+        for menu in menus { menu.delegate?.menuNeedsUpdate?(menu) }
+        await settle()
+        return menus.flatMap(\.items).map(\.title)
+      }
+      await click(832, 380)
+      await type("Undo me\r")
+      var names = await titles()
+      XCTAssertTrue(names.contains("Undo New Task"))
+      await press(.maskCommand)
+      names = await titles()
+      XCTAssertTrue(names.contains("Redo New Task"))
+      await press([.maskCommand, .maskShift])
+      names = await titles()
+      XCTAssertTrue(names.contains("Undo New Task"))
+      await press(.maskCommand)
+    }
     func testDragSetsLength() async throws {
       mouse(.leftMouseDown, 600, 380)
       for y in stride(from: 390, through: 470, by: 10) {

@@ -40,7 +40,8 @@ import SwiftUI
 
       }
       .defaultLaunchBehavior(.presented).windowStyle(.hiddenTitleBar).defaultSize(
-        width: 1440, height: 900)
+        width: 1440, height: 900
+      ).commands { UndoCommands(store: store) }
       Settings { Preferences().environment(store).preferredColorScheme(.dark) }
       MenuBarExtra {
         MenuActions().environment(store)

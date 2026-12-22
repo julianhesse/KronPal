@@ -148,7 +148,9 @@ extension Store {
     }
     return nil
   }
-  func move(_ suggestion: Move) { update(suggestion.task.id) { $0.start = suggestion.target } }
+  func move(_ suggestion: Move) {
+    undoable("Move") { update(suggestion.task.id) { $0.start = suggestion.target } }
+  }
   func keep(_ date: Date) { data.dismissed.insert(day(0, from: date)) }
   func overdue(_ t: WorkItem) -> Bool { !t.done && (t.deadline ?? .distantFuture) < today }
   var attention: [WorkItem] {

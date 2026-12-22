@@ -28,7 +28,7 @@ import XCTest
     await s.connect()
     s.delete(try XCTUnwrap(s.data.tasks.first))
     await s.refreshConnection()
-    s.undoDelete()
+    s.undo()
     XCTAssertEqual(s.data.tasks.filter { $0.reminderID == "test" }.count, 1)
   }
 
@@ -41,7 +41,7 @@ import XCTest
     await s.refreshConnection()
     XCTAssertTrue(s.data.tasks.isEmpty)
     XCTAssertTrue(fake.completions.isEmpty)
-    s.undoDelete()
+    s.undo()
     await s.refreshConnection()
     XCTAssertEqual(s.data.tasks.count, 1)
   }

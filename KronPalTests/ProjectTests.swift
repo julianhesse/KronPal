@@ -65,7 +65,7 @@ import XCTest
     store.indent(parent)
     store.delete(root)
     XCTAssertNil(store.task(parent.id))
-    store.undoDelete()
+    store.undo()
     XCTAssertNotNil(store.task(parent.id))
     XCTAssertEqual(store.progress(p).total, 12)
   }

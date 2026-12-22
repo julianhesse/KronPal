@@ -59,10 +59,6 @@ struct ProjectDetail: View {
         ProjectKeys { event in
           guard editor == nil, taskEditor.draft == nil, !searchFocus else { return false }
           let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-          if flags == .command && event.charactersIgnoringModifiers == "z" && store.canUndo {
-            restore()
-            return true
-          }
           if [125, 126].contains(event.keyCode), flags.isEmpty || flags == .init([]) {
             select(event.keyCode == 125 ? 1 : -1)
             return true
@@ -95,15 +91,7 @@ struct ProjectDetail: View {
     taskEditor.open(draft, at: place, in: store)
   }
   func restore() {
-    let existing = Set(store.data.tasks.map(\.id))
-    store.undoDelete()
-    // A group can be removed between deleting a task and undoing it.
-    for task in store.data.tasks where !existing.contains(task.id) {
-      guard let owner = store.project(task.projectID), let first = owner.groups.first,
-        !owner.groups.contains(where: { $0.id == task.groupID })
-      else { continue }
-      store.update(task.id) { $0.groupID = first.id }
-    }
+    store.undo()
     folded.removeAll()
     query = ""
   }
@@ -139,7 +127,7 @@ struct ProjectDetail: View {
           Button("New note…") { edit(.note) }
           Button("Expand all") { folded.removeAll() }
           Button("Collapse all") { folded = Set(project.groups.map(\.id) + tasks.map(\.id)) }
-          Button("Undo delete") { restore() }.disabled(!store.canUndo)
+          Button(store.undoTitle) { restore() }.disabled(!store.canUndo)
         } label: {
           Image(systemName: "ellipsis")
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().frame(
