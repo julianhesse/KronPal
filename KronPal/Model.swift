@@ -5,7 +5,9 @@ enum Screen: Hashable {
   case overview, focus
   case project(UUID)
 }
-enum Hue: String, Codable, CaseIterable { case blue, orange, green, purple }
+enum Hue: String, Codable, CaseIterable {
+  case blue, orange, green, purple, red, pink, yellow, teal
+}
 struct Project: Codable, Identifiable {
   var id = UUID()
   var name: String
@@ -23,13 +25,16 @@ struct WorkItem: Codable, Identifiable, Equatable {
   var projectID: UUID?
   var groupID: UUID?
   var parentID: UUID?
-  var estimate: Int = 30
+  static let defaultEstimate = 30
+  var estimate = defaultEstimate
   var start: Date?
   var duration: Int?
   var deadline: Date?
   var done = false
   var touched: Date
   var reminderID: String?
+  /// The Apple Reminders list it came from.
+  var listID: String?
   var minutes: Int { duration ?? estimate }
 }
 struct Appointment: Codable, Identifiable {
@@ -41,6 +46,7 @@ struct Appointment: Codable, Identifiable {
   var kind: Kind = .event
   var allDay = false
   var externalID: String?
+  var calendarID: String?
   var end: Date { start.addingTimeInterval(Double(duration) * 60) }
 }
 struct Note: Codable, Identifiable {
@@ -74,10 +80,37 @@ struct Journal: Codable {
   var session: Session?
   var openMinute = 510
   var closeMinute = 1110
+  /// Multiplies how fast a list scrolls while something is dragged near its edge.
+  var dragScrollSpeed = 1.0
   var dismissed: Set<Date> = []
-  var syncEnabled = false
+  var sync = SyncSettings()
   /// Reminders deleted here only. They stay in Apple Reminders but are not imported again.
   var hiddenReminders: Set<String> = []
+}
+extension Journal {
+  private enum OldKeys: String, CodingKey { case syncEnabled }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    projects = try c.decode([Project].self, forKey: .projects)
+    tasks = try c.decode([WorkItem].self, forKey: .tasks)
+    events = try c.decode([Appointment].self, forKey: .events)
+    notes = try c.decode([Note].self, forKey: .notes)
+    log = try c.decode([Entry].self, forKey: .log)
+    session = try c.decodeIfPresent(Session.self, forKey: .session)
+    openMinute = try c.decode(Int.self, forKey: .openMinute)
+    closeMinute = try c.decode(Int.self, forKey: .closeMinute)
+    dragScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .dragScrollSpeed) ?? 1
+    dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
+    hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
+    if let saved = try c.decodeIfPresent(SyncSettings.self, forKey: .sync) {
+      sync = saved
+    } else if try decoder.container(keyedBy: OldKeys.self)
+      .decodeIfPresent(Bool.self, forKey: .syncEnabled) == true
+    {
+      // Older versions had one switch for both apps.
+      sync.enabled = Set(SyncKind.allCases)
+    }
+  }
 }
 struct AppClock {
   var read: () -> Date = { Date() }
@@ -105,7 +138,6 @@ struct AppClock {
   private let file: URL?
   var errorMessage: String?
   var service: any CalendarService
-  var connected: Bool { data.syncEnabled }
   var lastCompleted: WorkItem?
   var history = UndoHistory()
   init(
@@ -181,7 +213,6 @@ struct AppClock {
   func task(_ id: UUID?) -> WorkItem? { data.tasks.first { $0.id == id } }
   func project(_ id: UUID?) -> Project? { data.projects.first { $0.id == id } }
   func children(_ id: UUID) -> [WorkItem] { data.tasks.filter { $0.parentID == id } }
-  func color(_ item: WorkItem) -> Hue { project(item.projectID)?.color ?? .blue }
   var current: WorkItem? { task(data.session?.taskID) }
   var running: Bool { data.session?.since != nil }
   var live: Double { data.session?.since.map { max(0, now.timeIntervalSince($0)) } ?? 0 }
@@ -280,11 +311,7 @@ struct AppClock {
         $0.touched = now
       }
     }
-    if connected, let id = item.reminderID {
-      do { try service.setCompleted(id, !item.done) } catch {
-        errorMessage = error.localizedDescription
-      }
-    }
+    if let changed = task(item.id) { syncCompletion(changed) }
   }
   func update(_ id: UUID, _ change: (inout WorkItem) -> Void) {
     guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return }
@@ -348,6 +375,7 @@ struct AppClock {
     guard let t = task(item.id),
       let previous = data.tasks.prefix(while: { $0.id != t.id }).last(where: {
         $0.groupID == t.groupID && $0.parentID == t.parentID && $0.projectID == t.projectID
+          && settled($0) == settled(t)
       })
     else { return }
     undoable("Indent") { update(t.id) { $0.parentID = previous.id } }
@@ -385,6 +413,13 @@ struct AppClock {
   }
   func addNote(_ text: String, projectID: UUID? = nil) {
     data.notes.append(Note(text: text, projectID: projectID))
+  }
+  func editNote(_ note: Note, _ text: String) {
+    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, clean != note.text,
+      let i = data.notes.firstIndex(where: { $0.id == note.id })
+    else { return }
+    data.notes[i].text = clean
   }
   func deleteNote(_ note: Note) { data.notes.removeAll { $0.id == note.id } }
 }

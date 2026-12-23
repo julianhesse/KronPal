@@ -97,6 +97,9 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
+  /// resized, until something else is clicked.
+  private(set) var selected: UUID?
   @ObservationIgnored private var closedAt: TimeInterval = 0
   /// The click that dismisses a popover must not also create a task.
   var justClosed: Bool { ProcessInfo.processInfo.systemUptime - closedAt < 0.3 }
@@ -105,9 +108,12 @@ extension Store {
   func noteClosed() { closedAt = ProcessInfo.processInfo.systemUptime }
   func open(_ new: TaskDraft, at place: Anchor, in store: Store) {
     close(in: store)
+    deselect()
     draft = new
     anchor = place
+    if case .block(let id, _) = place { selected = id }
   }
+  func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
     guard let old = draft else { return }
     draft = nil
@@ -145,7 +151,7 @@ struct TaskPopover: View {
   @State var draft: TaskDraft
   @FocusState private var titleFocused: Bool
 
-  private var hue: Hue { store.project(draft.projectID)?.color ?? .blue }
+  private var hue: Tone { store.color(draft) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -287,7 +293,7 @@ struct EventPopover: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
-        Capsule().fill(Hue.purple.ink).frame(width: 4)
+        Capsule().fill(store.color(event).ink).frame(width: 4)
         Text(event.title).font(.system(size: 17, weight: .semibold)).textSelection(.enabled)
           .padding(.vertical, 10)
         Spacer(minLength: 0)
@@ -302,7 +308,10 @@ struct EventPopover: View {
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
         .modifier(PopoverCard())
       if event.externalID != nil {
-        Text("From Apple Calendar. Change it there and it updates here.")
+        Text(
+          "From \(store.source(event.calendarID).map { "“\($0.title)” in " } ?? "")Apple Calendar. "
+            + "Change it there and it updates here."
+        )
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
     }.font(.system(size: 13)).padding(14).frame(width: 300)

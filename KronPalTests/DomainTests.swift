@@ -169,14 +169,14 @@ import XCTest
   func testFakeCalendar() async {
     let fake = FakeCalendarService()
     let s = Store(service: fake)
-    fake.denied = true
-    await s.connect()
+    fake.denied = [.reminders]
+    await s.connect(.reminders)
     XCTAssertNotNil(s.errorMessage)
-    XCTAssertFalse(s.connected)
-    fake.denied = false
+    XCTAssertFalse(s.connected(.reminders))
+    fake.denied = []
     fake.reminders = [WorkItem(title: "Reminder", touched: instant, reminderID: "id")]
-    await s.connect()
-    await s.connect()
+    await s.connect(.reminders)
+    await s.connect(.reminders)
     XCTAssertEqual(s.data.tasks.count, 1)
     s.toggleDone(s.data.tasks[0])
     XCTAssertEqual(fake.completions["id"], true)
@@ -190,11 +190,11 @@ import XCTest
       open, WorkItem(title: "Old", done: true, touched: Date(), reminderID: "old"),
     ]
     let store = Store(file: url, service: service)
-    await store.connect()
+    await store.connect(.reminders)
     XCTAssertEqual(store.data.tasks.map(\.title), ["Open"])
     // Connection survives a relaunch, so completing still writes back.
     let again = Store(file: url, service: service)
-    XCTAssertTrue(again.connected)
+    XCTAssertTrue(again.connected(.reminders))
     again.toggleDone(again.data.tasks[0])
     XCTAssertEqual(service.completions["open"], true)
     // Deleted in Reminders: untouched items disappear, scheduled ones stay as local tasks.

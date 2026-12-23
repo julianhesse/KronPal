@@ -1,0 +1,240 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum OutlineItem: Hashable {
+  case task(UUID), group(UUID)
+}
+/// Where a dragged item would land. Without an edge it goes inside the item.
+struct DropMark: Equatable {
+  var item: OutlineItem
+  var edge: VerticalEdge?
+}
+
+extension Store {
+  /// Done, with nothing left to do below it.
+  func settled(_ task: WorkItem) -> Bool {
+    task.done && children(task.id).allSatisfy(settled)
+  }
+  /// The task itself or one of its subtasks at any depth.
+  func contains(_ id: UUID, in root: UUID) -> Bool {
+    var next: UUID? = id
+    var seen = Set<UUID>()
+    while let id = next, seen.insert(id).inserted {
+      if id == root { return true }
+      next = task(id)?.parentID
+    }
+    return false
+  }
+  /// Moves a task with its subtasks next to or into another task, or to the end of a group.
+  @discardableResult func place(_ id: UUID, at mark: DropMark) -> Bool {
+    guard var item = task(id) else { return false }
+    let old = item
+    var target: WorkItem?
+    switch mark.item {
+    case .group(let group):
+      guard let owner = data.projects.first(where: { $0.groups.contains { $0.id == group } })
+      else { return false }
+      item.projectID = owner.id
+      item.groupID = group
+      item.parentID = nil
+    case .task(let other):
+      guard let found = task(other), !contains(other, in: id) else { return false }
+      item.projectID = found.projectID
+      item.groupID = found.groupID
+      item.parentID = mark.edge == nil ? found.id : found.parentID
+      if mark.edge != nil { target = found }
+    }
+    func siblings(_ tasks: [WorkItem]) -> [UUID] {
+      tasks.filter {
+        $0.projectID == item.projectID && $0.groupID == item.groupID && $0.parentID == item.parentID
+      }.map(\.id)
+    }
+    var tasks = data.tasks
+    tasks.removeAll { $0.id == id }
+    let index = target.flatMap { t in tasks.firstIndex { $0.id == t.id } }
+    // Undo only records tasks that changed, so a pure change of order has to count as one.
+    item.touched = clock.read()
+    tasks.insert(item, at: index.map { mark.edge == .bottom ? $0 + 1 : $0 } ?? tasks.count)
+    guard siblings(tasks) != siblings(data.tasks) else { return false }
+    if old.groupID != item.groupID || old.projectID != item.projectID {
+      for i in tasks.indices where contains(tasks[i].id, in: id) {
+        tasks[i].projectID = item.projectID
+        tasks[i].groupID = item.groupID
+      }
+    }
+    undoable("Move") { data.tasks = tasks }
+    return true
+  }
+  /// Moves a group to the position another group of the same project has now.
+  func moveGroup(_ id: UUID, to target: UUID) {
+    guard
+      let p = data.projects.firstIndex(where: { $0.groups.contains { $0.id == id } }),
+      let from = data.projects[p].groups.firstIndex(where: { $0.id == id }),
+      let to = data.projects[p].groups.firstIndex(where: { $0.id == target }), from != to
+    else { return }
+    var groups = data.projects[p].groups
+    groups.insert(groups.remove(at: from), at: to)
+    data.projects[p].groups = groups
+  }
+}
+
+extension ProjectDetail {
+  func drag(_ item: OutlineItem) -> NSItemProvider {
+    dragging = item
+    dragCount += 1
+    let count = dragCount
+    autoscroll.begin(factor: store.data.dragScrollSpeed) {
+      // The drop itself can arrive slightly after the button is released.
+      Task { @MainActor in
+        try? await Task.sleep(for: .milliseconds(500))
+        guard dragCount == count else { return }
+        dragging = nil
+        dropMark = nil
+      }
+    }
+    return .outlineItem
+  }
+  /// The result of dropping at a height, given as a fraction of the row. Nil when not possible.
+  func mark(over item: OutlineItem?, group: UUID, at fraction: CGFloat) -> DropMark? {
+    switch dragging {
+    case nil: return nil
+    case .group(let id):
+      // The whole group is the target, so the dragged one takes its place.
+      guard let from = project.groups.firstIndex(where: { $0.id == id }),
+        let to = project.groups.firstIndex(where: { $0.id == group }), from != to
+      else { return nil }
+      return DropMark(item: .group(group), edge: from < to ? .bottom : .top)
+    case .task(let id):
+      guard let item, let moved = store.task(id) else { return nil }
+      guard case .task(let other) = item else { return DropMark(item: item, edge: nil) }
+      // Open tasks cannot go among the finished ones, they would show up elsewhere.
+      guard let target = store.task(other), !store.contains(other, in: id),
+        !store.settled(target) || store.settled(moved)
+      else { return nil }
+      // With both neighbours, the space between two tasks is three times as tall as the middle.
+      if fraction < 0.375 { return DropMark(item: item, edge: .top) }
+      if fraction <= 0.625 { return DropMark(item: item, edge: nil) }
+      // Below an unfolded task comes its first subtask, not its next sibling.
+      if !folded.contains(other) || !query.isEmpty,
+        let first = split(store.children(other)).rest.first(where: { $0.id != id })
+      {
+        return DropMark(item: .task(first.id), edge: .top)
+      }
+      return DropMark(item: item, edge: .bottom)
+    }
+  }
+  func drop(_ mark: DropMark) {
+    switch (dragging, mark.item) {
+    case (.group(let id), .group(let target)): store.moveGroup(id, to: target)
+    case (.task(let id), _):
+      store.place(id, at: mark)
+      if mark.edge == nil, case .task(let parent) = mark.item { folded.remove(parent) }
+      selected = id
+    default: break
+    }
+  }
+}
+
+extension NSItemProvider {
+  /// Carries no data. The view that starts the drag remembers what is dragged.
+  static var outlineItem: NSItemProvider {
+    let provider = NSItemProvider()
+    provider.registerDataRepresentation(
+      forTypeIdentifier: UTType.outlineItem.identifier, visibility: .ownProcess
+    ) { done in
+      done(Data(), nil)
+      return nil
+    }
+    return provider
+  }
+}
+extension UTType {
+  /// Only used inside the app, so nothing dragged in from elsewhere matches it.
+  static let outlineItem = UTType(
+    exportedAs: "com.julianhesse.kronpal.outline-item", conformingTo: .data)
+}
+
+/// Fills the gap between two rows, where the dragged item will go.
+struct DropLine: View {
+  let edge: VerticalEdge?
+  /// How far the circle sticks out to the left.
+  var overhang: CGFloat = 7
+  @Binding var position: CGFloat
+  var body: some View {
+    Capsule().fill(KP.focus).frame(height: 4)
+      .overlay(alignment: .leading) {
+        Circle().fill(KP.canvas).stroke(KP.focus, lineWidth: 3).frame(width: 11, height: 11)
+          .offset(x: -overhang)
+      }
+      // Centered on the boundary, so it looks the same from the row above and the row below.
+      .onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .named("outline")).midY
+      } action: {
+        position = $0
+      }
+      .offset(y: edge == .bottom ? 2 : -2).allowsHitTesting(false)
+  }
+}
+/// Surrounds the task or group the dragged item will go into.
+struct DropFrame: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: 10).fill(KP.focus.opacity(0.2))
+      .strokeBorder(KP.focus, lineWidth: 2).allowsHitTesting(false)
+  }
+}
+
+extension View {
+  /// Slides rows apart around the drop line. Only the drawing moves: if the drop areas moved too,
+  /// the row under the pointer would change and the gap would flicker.
+  func makesRoom(at line: CGFloat?) -> some View {
+    visualEffect { content, geometry in
+      let middle = geometry.frame(in: .named("outline")).midY
+      return content.offset(y: line.map { middle < $0 ? -8 : 8 } ?? 0)
+    }.animation(.smooth(duration: 0.28), value: line)
+  }
+  func dropTarget(_ detail: ProjectDetail, _ item: OutlineItem?, group: UUID) -> some View {
+    modifier(OutlineDropTarget(detail: detail, item: item, group: group))
+  }
+}
+private struct OutlineDropTarget: ViewModifier {
+  let detail: ProjectDetail
+  let item: OutlineItem?
+  let group: UUID
+  @State private var height: CGFloat = 1
+  func body(content: Content) -> some View {
+    content.contentShape(Rectangle())
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.height
+      } action: {
+        height = $0
+      }
+      .onDrop(
+        of: [.outlineItem],
+        delegate: OutlineDrop(detail: detail, item: item, group: group, height: height))
+  }
+}
+private struct OutlineDrop: DropDelegate {
+  let detail: ProjectDetail
+  let item: OutlineItem?
+  let group: UUID
+  let height: CGFloat
+  private func mark(_ info: DropInfo) -> DropMark? {
+    detail.mark(over: item, group: group, at: info.location.y / max(1, height))
+  }
+  func dropUpdated(info: DropInfo) -> DropProposal? {
+    let next = mark(info)
+    if detail.dropMark != next { detail.dropMark = next }
+    return DropProposal(operation: next == nil ? .forbidden : .move)
+  }
+  /// The row entered next sets its own mark again on its first update.
+  func dropExited(info: DropInfo) { detail.dropMark = nil }
+  func performDrop(info: DropInfo) -> Bool {
+    defer {
+      detail.dropMark = nil
+      detail.dragging = nil
+    }
+    guard let mark = mark(info) else { return false }
+    detail.drop(mark)
+    return true
+  }
+}

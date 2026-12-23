@@ -150,11 +150,13 @@
     }
 
     private var nextRow: some View {
-      let soon = store.pipRow == .leave
+      // Set only while it is nearly time to leave.
+      let alert = store.pipRow == .leave ? store.next.map { store.color($0) } : nil
+      let soon = alert != nil
       return HStack(spacing: 8) {
         if let next = store.next {
-          let (title, hue) = describe(next)
-          Circle().fill(hue.ink).frame(width: 8, height: 8)
+          let title = title(next)
+          Circle().fill(store.color(next).ink).frame(width: 8, height: 8)
           if !soon { Text("Next").foregroundStyle(KP.secondary) }
           Text(title).fontWeight(.medium).lineLimit(1).help(title)
           Spacer(minLength: 4)
@@ -167,15 +169,15 @@
             }.accessibilityLabel("Start " + task.title).padding(.trailing, -6)
           } else {
             Text(store.pipDetail(next)).fontWeight(soon ? .semibold : .regular)
-              .foregroundStyle(soon ? Hue.purple.ink : KP.secondary).fixedSize()
+              .foregroundStyle(alert?.ink ?? KP.secondary).fixedSize()
           }
         } else {
           Text("Nothing else scheduled").foregroundStyle(KP.secondary)
           Spacer(minLength: 0)
         }
       }.font(.system(size: 13)).padding(.horizontal, 12).frame(maxHeight: .infinity)
-        .foregroundStyle(soon ? Hue.purple.ink : .white)
-        .background(soon ? Hue.purple.tint : KP.raised, in: RoundedRectangle(cornerRadius: 10))
+        .foregroundStyle(alert?.ink ?? .white)
+        .background(alert?.tint ?? KP.raised, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var awayRow: some View {
@@ -286,10 +288,10 @@
       }.help(label).accessibilityLabel(label)
     }
 
-    private func describe(_ item: AgendaItem) -> (String, Hue) {
+    private func title(_ item: AgendaItem) -> String {
       switch item {
-      case .task(let task): (task.title, store.color(task))
-      case .event(let event): (event.title, .purple)
+      case .task(let task): task.title
+      case .event(let event): event.title
       }
     }
 

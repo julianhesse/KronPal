@@ -100,8 +100,8 @@ struct FocusPanel: View {
       if let leave = store.leaveText(event) {
         Text(leave).font(.system(size: 13)).fixedSize()
       }
-    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(Hue.purple.ink)
-      .background(Hue.purple.tint, in: RoundedRectangle(cornerRadius: 10))
+    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(store.color(event).ink)
+      .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
       .help(event.title + " · " + event.focusTime(store))
   }
 }

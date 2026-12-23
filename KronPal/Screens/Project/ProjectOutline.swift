@@ -3,18 +3,19 @@ import SwiftUI
 extension ProjectDetail {
   /// Rows in the order they are shown, for keyboard selection.
   var visibleRows: [UUID] {
-    func walk(_ items: [WorkItem], _ all: Bool) -> [UUID] {
-      items.flatMap { task -> [UUID] in
+    func walk(_ items: [WorkItem], in owner: UUID, _ all: Bool) -> [UUID] {
+      let (done, rest) = split(items)
+      return ((doneShown.contains(owner) ? done : []) + rest).flatMap { task -> [UUID] in
         let show = all || task.title.localizedCaseInsensitiveContains(query)
         guard show || matches(task) else { return [] }
         let open = !folded.contains(task.id) || !query.isEmpty
-        return [task.id] + (open ? walk(store.children(task.id), show) : [])
+        return [task.id] + (open ? walk(store.children(task.id), in: task.id, show) : [])
       }
     }
     return project.groups.flatMap { group -> [UUID] in
       guard !folded.contains(group.id) || !query.isEmpty else { return [] }
       return walk(
-        tasks.filter { $0.groupID == group.id && $0.parentID == nil },
+        tasks.filter { $0.groupID == group.id && $0.parentID == nil }, in: group.id,
         query.isEmpty || group.name.localizedCaseInsensitiveContains(query))
     }
   }
@@ -38,10 +39,21 @@ extension ProjectDetail {
     if !folded.insert(id).inserted { folded.remove(id) }
     selected = nil
   }
+  /// Separates the finished tasks, which hide behind one line. A search looks through all of them.
+  func split(_ items: [WorkItem]) -> (done: [WorkItem], rest: [WorkItem]) {
+    guard query.isEmpty else { return ([], items) }
+    let done = items.filter { task in
+      store.settled(task) && lingering.map { store.contains($0.id, in: task.id) } != true
+    }
+    let ids = Set(done.map(\.id))
+    return (done, items.filter { !ids.contains($0.id) })
+  }
   func matches(_ task: WorkItem) -> Bool {
     query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
       || store.children(task.id).contains(where: matches)
   }
+  /// Where the rows open up, nil unless something would land between them.
+  private var gap: CGFloat? { dropMark?.edge == nil ? nil : dropLineY }
   var outline: some View {
     ScrollView {
       VStack(spacing: 0) {
@@ -49,13 +61,22 @@ extension ProjectDetail {
           let roots = tasks.filter { $0.groupID == group.id && $0.parentID == nil }
           let all = query.isEmpty || group.name.localizedCaseInsensitiveContains(query)
           if all || roots.contains(where: matches) {
-            groupHeader(group, roots: roots).padding(
-              .top, group.id == project.groups.first?.id ? 0 : 3)
-            if !folded.contains(group.id) || !query.isEmpty {
-              if roots.isEmpty {
-                Button("Add a task") { add(group: group.id, at: .group(group.id)) }.padding(8)
-              } else {
-                branch(roots, depth: 0, all: all)
+            VStack(spacing: 0) {
+              groupHeader(group, roots: roots).padding(
+                .top, group.id == project.groups.first?.id ? 0 : 3
+              ).makesRoom(at: openGap).dropTarget(self, .group(group.id), group: group.id)
+              if !folded.contains(group.id) || !query.isEmpty {
+                if roots.isEmpty {
+                  Button("Add a task") { add(group: group.id, at: .group(group.id)) }.padding(8)
+                    .frame(maxWidth: .infinity).makesRoom(at: openGap)
+                    .dropTarget(self, .group(group.id), group: group.id)
+                } else {
+                  branch(roots, owner: group.id, group: group.id, depth: 0, all: all)
+                }
+              }
+            }.overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
+              if dropMark?.item == .group(group.id), dropMark?.edge != nil {
+                DropLine(edge: dropMark?.edge, overhang: 0, position: $dropLineY)
               }
             }
           }
@@ -66,8 +87,17 @@ extension ProjectDetail {
         {
           Text("No matching tasks or groups").foregroundStyle(KP.secondary).padding()
         }
-      }.padding(.bottom, 40)
-    }
+      }.padding(.top, 6).padding(.bottom, 40).coordinateSpace(.named("outline"))
+        #if os(macOS)
+          .background(OutlineScrollAnchor(scroll: autoscroll))
+        #endif
+    }.overlay { OutlineScrollHints(scroll: autoscroll) }
+      .task(id: gap) {
+        // Passing over rows quickly should not move them. After a drop they close right away.
+        if dragging != nil { try? await Task.sleep(for: .milliseconds(120)) }
+        guard !Task.isCancelled else { return }
+        openGap = gap
+      }
   }
   func groupHeader(_ group: TaskGroup, roots: [WorkItem]) -> some View {
     let minutes = Int(
@@ -77,22 +107,22 @@ extension ProjectDetail {
       ? KP.duration(minutes) + " invested"
       : KP.duration(roots.reduce(0) { $0 + $1.estimate }) + " planned"
     return HStack(spacing: 8) {
-      Button {
-        toggle(group.id)
-      } label: {
-        HStack(spacing: 8) {
-          Image(
-            systemName: folded.contains(group.id) && query.isEmpty
-              ? "chevron.right" : "chevron.down"
-          )
-          .font(.system(size: 13, weight: .semibold)).foregroundStyle(KP.secondary).frame(width: 16)
-          Text(group.name).font(.system(size: 16, weight: .regular)).help(group.name)
-          Spacer(minLength: 4)
-          Text("\(roots.filter(\.done).count) of \(roots.count) done, " + time).font(
-            .system(size: 13)
-          ).foregroundStyle(KP.secondary)
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      // Not a button, because a button would swallow the drag.
+      HStack(spacing: 8) {
+        Image(
+          systemName: folded.contains(group.id) && query.isEmpty
+            ? "chevron.right" : "chevron.down"
+        )
+        .font(.system(size: 13, weight: .semibold)).foregroundStyle(KP.secondary).frame(width: 16)
+        Text(group.name).font(.system(size: 16, weight: .regular)).help(group.name)
+        Spacer(minLength: 4)
+        Text("\(roots.filter(\.done).count) of \(roots.count) done, " + time).font(
+          .system(size: 13)
+        ).foregroundStyle(KP.secondary)
+      }.contentShape(Rectangle()).onTapGesture { toggle(group.id) }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        .accessibilityAction { toggle(group.id) }
+        .onDrag { drag(.group(group.id)) }
       if hovering == group.id {
         Menu {
           groupActions(group)
@@ -100,7 +130,12 @@ extension ProjectDetail {
           Image(systemName: "ellipsis")
         }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Group options")
       }
-    }.lineLimit(1).padding(.leading, 10).frame(height: 40).onHover { hover(group.id, $0) }
+    }.lineLimit(1).padding(.leading, 10).frame(height: 40)
+      .background {
+        if dropMark == DropMark(item: .group(group.id), edge: nil) {
+          DropFrame()
+        }
+      }.onHover { hover(group.id, $0) }
       .contextMenu { groupActions(group) }.taskPopover(.group(group.id), edge: .bottom)
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
@@ -110,18 +145,53 @@ extension ProjectDetail {
   }
   func hover(_ id: UUID, _ inside: Bool) {
     if inside { hovering = id } else if hovering == id { hovering = nil }
+    if !inside, lingering?.id == id { withAnimation(.easeOut(duration: 0.2)) { lingering = nil } }
   }
-  func branch(_ items: [WorkItem], depth: Int, all: Bool) -> AnyView {
+  /// Rows with the drop line come to the front, or the next row would cover half of it.
+  func marked(in root: UUID) -> Bool {
+    guard case .task(let id) = dropMark?.item else { return false }
+    return store.contains(id, in: root)
+  }
+  func doneRow(_ owner: UUID, count: Int) -> some View {
+    let open = doneShown.contains(owner)
+    return Button {
+      if !doneShown.insert(owner).inserted { doneShown.remove(owner) }
+      selected = nil
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: open ? "chevron.down" : "chevron.right")
+          .font(.system(size: 11, weight: .semibold)).frame(width: 16)
+        Text("\(count) done").font(.system(size: 13))
+        Spacer(minLength: 0)
+      }.foregroundStyle(KP.secondary).padding(.horizontal, 11).frame(height: 28)
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain).help(open ? "Hide done tasks" : "Show done tasks")
+  }
+  func branch(_ items: [WorkItem], owner: UUID, group: UUID, depth: Int, all: Bool) -> AnyView {
     let inset: CGFloat = depth < 5 ? 38 : 8
+    let (done, rest) = split(items)
     return AnyView(
-      VStack(spacing: 5) {
-        ForEach(items) { task in
+      // Rows carry the gap themselves, so a drag never falls between two of them.
+      VStack(spacing: 0) {
+        if !done.isEmpty {
+          doneRow(owner, count: done.count).makesRoom(at: openGap).dropTarget(self, nil, group: group)
+        }
+        ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
           let children = store.children(task.id)
           let showAll = all || task.title.localizedCaseInsensitiveContains(query)
           if showAll || matches(task) {
-            row(task, expandable: !children.isEmpty)
+            row(task, expandable: !children.isEmpty).makesRoom(at: openGap).padding(.vertical, 2.5)
+              .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
+                if dropMark?.item == .task(task.id), dropMark?.edge != nil {
+                  DropLine(edge: dropMark?.edge, position: $dropLineY)
+                }
+              }
+              .dropTarget(self, .task(task.id), group: group)
+              .zIndex(marked(in: task.id) ? 1 : 0)
             if !children.isEmpty && (!folded.contains(task.id) || !query.isEmpty) {
-              branch(children, depth: depth + 1, all: showAll)
+              branch(
+                children, owner: task.id, group: group, depth: depth + 1, all: showAll
+              ).zIndex(marked(in: task.id) ? 1 : 0)
             }
           }
         }
@@ -140,7 +210,14 @@ extension ProjectDetail {
       ? KP.duration(spent > 0 ? spent : task.estimate)
       : spent > 0 || task.id == store.current?.id
         ? KP.duration(abs(left)) + (left < 0 ? " over" : " left") : KP.duration(task.minutes)
-    return TaskRow(task: task, subtitle: subtitle(task), trailing: trailing)
+    // The old subtitle keeps the height, so the checkbox stays under the pointer.
+    let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : subtitle(task)
+    return TaskRow(
+      task: task, subtitle: detail, trailing: trailing,
+      willToggle: {
+        lingering = task.done || hovering != task.id ? nil : (task.id, subtitle(task))
+      }
+    )
       .contentShape(Rectangle()).onTapGesture(count: 2) { edit(task) }
       .onTapGesture {
         selected = task.id
@@ -177,11 +254,13 @@ extension ProjectDetail {
         }
       }.buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
-        if active {
+        if dropMark == DropMark(item: .task(task.id), edge: nil) {
+          DropFrame()
+        } else if active {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }
       }
-      .reorderable(task)
+      .onDrag { drag(.task(task.id)) }
       .contextMenu { actions(task) }.taskPopover(.row(task.id), edge: .bottom)
   }
   func focus(_ task: WorkItem) {

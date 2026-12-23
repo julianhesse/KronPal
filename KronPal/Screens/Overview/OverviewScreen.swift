@@ -142,9 +142,7 @@ private struct MonthGrid: View {
                     day == store.today ? KP.focus : .white)
                   LoadBar(date: day).padding(.vertical, 3)
                   ForEach(items.prefix(items.count > slots ? slots - 1 : slots)) { item in
-                    Text(item.label).foregroundStyle(
-                      store.task(item.id).map { store.color($0).ink } ?? Hue.purple.ink
-                    ).lineLimit(1)
+                    Text(item.label).foregroundStyle(store.color(item).ink).lineLimit(1)
                   }
                   if items.count > slots {
                     Text("+\(items.count-slots+1) more").foregroundStyle(KP.secondary)

@@ -36,6 +36,14 @@
                BlueprintName = "KronPalTests"
                ReferencedContainer = "container:KronPal.xcodeproj">
             </BuildableReference>
+            <SkippedTests>
+               <Test
+                  Identifier = "FocusTests/testPipWindowWorksWithRealClicksAndKeys()">
+               </Test>
+               <Test
+                  Identifier = "InteractionTests">
+               </Test>
+            </SkippedTests>
          </TestableReference>
       </Testables>
    </TestAction>

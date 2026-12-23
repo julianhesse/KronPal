@@ -17,6 +17,18 @@ struct ProjectDetail: View {
   @State var taskEditor = TaskEditor()
   @State var selected: UUID?
   @State var folded = Set<UUID>()
+  /// Groups and parent tasks whose done tasks are shown.
+  @State var doneShown = Set<UUID>()
+  @State var dragging: OutlineItem?
+  @State var dragCount = 0
+  @State var dropMark: DropMark?
+  /// Height of the drop line inside the outline.
+  @State var dropLineY: CGFloat = 0
+  /// Where the rows are open. Follows the drop line with a short delay.
+  @State var openGap: CGFloat?
+  @State var autoscroll = OutlineScroll()
+  /// A task just ticked off. It keeps its place until the pointer leaves, so it is easy to undo.
+  @State var lingering: (id: UUID, subtitle: String?)?
   @State var searching = false
   @State var query = ""
   @FocusState var searchFocus: Bool
@@ -63,7 +75,8 @@ struct ProjectDetail: View {
             select(event.keyCode == 125 ? 1 : -1)
             return true
           }
-          guard let task = store.task(selected), task.projectID == project.id else { return false }
+          // A selected row can be hidden by now, for example because it was completed.
+          guard let task = store.task(selected), visibleRows.contains(task.id) else { return false }
           if [125, 126].contains(event.keyCode), flags == .option {
             store.shift(task, event.keyCode == 125 ? 1 : -1)
             return true
@@ -128,8 +141,14 @@ struct ProjectDetail: View {
           Button("Edit project…") { edit(.project(project)) }
           Button("New group…") { edit(.group(nil)) }
           Button("New note…") { edit(.note) }
-          Button("Expand all") { folded.removeAll() }
-          Button("Collapse all") { folded = Set(project.groups.map(\.id) + tasks.map(\.id)) }
+          Button("Expand all") {
+            folded.removeAll()
+            doneShown = Set(project.groups.map(\.id) + tasks.map(\.id))
+          }
+          Button("Collapse all") {
+            folded = Set(project.groups.map(\.id) + tasks.map(\.id))
+            doneShown.removeAll()
+          }
           Button(store.undoTitle) { restore() }.disabled(!store.canUndo)
         } label: {
           Image(systemName: "ellipsis")

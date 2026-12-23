@@ -55,8 +55,10 @@ extension Store {
       $0.parentID == item.parentID && $0.groupID == item.groupID && $0.projectID == item.projectID
     }
   }
+  /// The next task up or down. Finished and open ones are listed apart, so they do not mix.
   func neighbor(_ item: WorkItem, _ step: Int) -> WorkItem? {
-    let all = siblings(item)
+    let done = settled(item)
+    let all = siblings(item).filter { settled($0) == done }
     guard let i = all.firstIndex(where: { $0.id == item.id }), all.indices.contains(i + step)
     else { return nil }
     return all[i + step]
@@ -65,18 +67,12 @@ extension Store {
     if let target = neighbor(item, step) { reorder(item.id, to: target.id) }
   }
   /// Puts a task in the place of a sibling. Moving down lands after it, moving up before it.
-  func reorder(_ id: UUID, to targetID: UUID) {
-    guard id != targetID, let item = task(id),
-      siblings(item).contains(where: { $0.id == targetID }),
-      let from = data.tasks.firstIndex(where: { $0.id == id }),
-      let to = data.tasks.firstIndex(where: { $0.id == targetID })
+  func reorder(_ id: UUID, to target: UUID) {
+    guard let item = task(id) else { return }
+    let all = siblings(item).map(\.id)
+    guard let from = all.firstIndex(of: id), let to = all.firstIndex(of: target), from != to
     else { return }
-    var tasks = data.tasks
-    var moved = tasks.remove(at: from)
-    moved.touched = clock.read()
-    // Removing shifts later rows up by one, so the old index is already the right one.
-    tasks.insert(moved, at: to)
-    undoable("Move") { data.tasks = tasks }
+    place(id, at: DropMark(item: .task(target), edge: from < to ? .bottom : .top))
   }
 }
 
@@ -92,22 +88,25 @@ private struct Reorderable: ViewModifier {
     content
       .overlay(alignment: landsBelow ? .bottom : .top) {
         if targeted {
-          Capsule().fill(.white).frame(height: 2).offset(y: landsBelow ? 3.5 : -3.5)
+          Capsule().fill(KP.focus).frame(height: 2).offset(y: landsBelow ? 3.5 : -3.5)
             .allowsHitTesting(false)
         }
       }
       .onDrag {
         Self.dragged = task.id
-        return NSItemProvider(object: task.id.uuidString as NSString)
+        return .outlineItem
       }
       .onDrop(
-        of: [.plainText],
+        of: [.outlineItem],
         delegate: Drop(
           accepts: {
             guard let id = Self.dragged, id != task.id else { return false }
             return store.siblings(task).contains { $0.id == id }
           }, targeted: $targeted,
-          perform: { id in store.reorder(id, to: task.id) }))
+          perform: {
+            if let id = Self.dragged { store.reorder(id, to: task.id) }
+            Self.dragged = nil
+          }))
   }
 
   private var landsBelow: Bool {
@@ -121,21 +120,15 @@ private struct Reorderable: ViewModifier {
   private struct Drop: DropDelegate {
     let accepts: () -> Bool
     @Binding var targeted: Bool
-    let perform: (UUID) -> Void
+    let perform: () -> Void
     func validateDrop(info: DropInfo) -> Bool { accepts() }
     func dropEntered(info: DropInfo) { targeted = accepts() }
     func dropExited(info: DropInfo) { targeted = false }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
     func performDrop(info: DropInfo) -> Bool {
       targeted = false
-      guard accepts(), let provider = info.itemProviders(for: [.plainText]).first else {
-        return false
-      }
-      // Read the task from the drop itself, so text dragged in from elsewhere moves nothing.
-      _ = provider.loadObject(ofClass: NSString.self) { text, _ in
-        guard let id = (text as? String).flatMap(UUID.init(uuidString:)) else { return }
-        Task { @MainActor in perform(id) }
-      }
+      guard accepts() else { return false }
+      perform()
       return true
     }
   }

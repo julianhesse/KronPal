@@ -25,6 +25,10 @@ extension Hue {
     case .orange: KP.rgb(0xee9a3a)
     case .green: KP.rgb(0x86d352)
     case .purple: KP.rgb(0xc39bff)
+    case .red: KP.rgb(0xff7b72)
+    case .pink: KP.rgb(0xf78fc8)
+    case .yellow: KP.rgb(0xe8cf4a)
+    case .teal: KP.rgb(0x4fd0c8)
     }
   }
   var tint: Color {
@@ -33,7 +37,59 @@ extension Hue {
     case .orange: KP.rgb(0x4e310c)
     case .green: KP.rgb(0x28451a)
     case .purple: KP.rgb(0x38205c)
+    case .red: KP.rgb(0x4d2522)
+    case .pink: KP.rgb(0x4a2b3c)
+    case .yellow: KP.rgb(0x463e16)
+    case .teal: KP.rgb(0x183e3c)
     }
+  }
+  var tone: Tone { Tone(ink: ink, tint: tint) }
+}
+/// A readable text color with its matching dark background.
+struct Tone {
+  let ink: Color, tint: Color
+}
+extension Tone {
+  /// Fits any color, such as one from Apple Calendar, to the dark interface. Dark colors are
+  /// lightened until they can be read on their own background.
+  init(rgb: Int) {
+    let (r, g, b) = Self.readable(rgb)
+    ink = Color(red: r, green: g, blue: b)
+    tint = Color(red: r * 0.3, green: g * 0.3, blue: b * 0.3)
+  }
+  static func readable(_ rgb: Int) -> (Double, Double, Double) {
+    var c = [16, 8, 0].map { Double((rgb >> $0) & 255) / 255 }
+    while luminance(c) < 0.35 { c = c.map { $0 + (1 - $0) * 0.08 } }
+    return (c[0], c[1], c[2])
+  }
+  static func luminance(_ c: [Double]) -> Double {
+    let l = c.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+  }
+}
+extension Store {
+  func tone(_ source: SyncSource) -> Tone {
+    data.sync.colors[source.id]?.tone ?? Tone(rgb: source.color)
+  }
+  /// The project decides. Reminders without a project use the color of their list.
+  func color(_ item: WorkItem) -> Tone {
+    project(item.projectID)?.color.tone ?? source(item.listID).map(tone) ?? Hue.blue.tone
+  }
+  func color(_ event: Appointment) -> Tone {
+    source(event.calendarID).map(tone) ?? Hue.purple.tone
+  }
+  func color(_ item: AgendaItem) -> Tone {
+    switch item {
+    case .task(let task): color(task)
+    case .event(let event): color(event)
+    }
+  }
+  func color(_ draft: TaskDraft) -> Tone {
+    guard var item = task(draft.taskID) else {
+      return project(draft.projectID)?.color.tone ?? Hue.blue.tone
+    }
+    item.projectID = draft.projectID
+    return color(item)
   }
 }
 struct PillButton: View {
@@ -58,10 +114,12 @@ struct TaskRow: View {
   var subtitle: String? = nil
   var trailing: String? = nil
   var title: String? = nil
+  var willToggle: () -> Void = {}
   var body: some View {
     let hue = store.color(task)
     HStack(spacing: 10) {
       Button {
+        willToggle()
         store.toggleDone(task)
       } label: {
         Image(systemName: task.done ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
@@ -87,12 +145,31 @@ struct NoteRow: View {
   @Environment(Store.self) var store
   var note: Note
   @State private var hover = false
+  /// The text being edited, nil while the note is only shown.
+  @State private var draft: String?
+  @FocusState private var writing: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
-      Image(systemName: "pencil").foregroundStyle(KP.secondary)
-      Text(note.text).fixedSize(horizontal: false, vertical: true)
+      Button(action: edit) {
+        Image(systemName: "pencil").foregroundStyle(draft == nil ? KP.secondary : KP.focus)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).help("Edit note").accessibilityLabel("Edit note")
+      if draft != nil {
+        TextField(
+          "Note", text: Binding(get: { draft ?? "" }, set: { if draft != nil { draft = $0 } }),
+          axis: .vertical
+        ).textFieldStyle(.plain).focused($writing).onAppear { writing = true }
+          .onSubmit(save)
+          .onChange(of: writing) { if !writing { save() } }
+          #if os(macOS)
+            .onExitCommand { draft = nil }
+          #endif
+      } else {
+        Text(note.text).fixedSize(horizontal: false, vertical: true)
+          .onTapGesture(count: 2, perform: edit)
+      }
       Spacer(minLength: 0)
-      if hover {
+      if hover && draft == nil {
         Button {
           store.deleteNote(note)
         } label: {
@@ -101,7 +178,19 @@ struct NoteRow: View {
       }
     }.font(.system(size: 14)).padding(11).background(
       KP.raised, in: RoundedRectangle(cornerRadius: 10)
-    ).onHover { hover = $0 }.contextMenu { Button("Delete") { store.deleteNote(note) } }
+    ).overlay {
+      if draft != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(KP.focus) }
+    }.onHover { hover = $0 }.contextMenu {
+      Button("Edit", action: edit)
+      Button("Delete") { store.deleteNote(note) }
+    }
+  }
+  private func edit() { if draft == nil { draft = note.text } }
+  /// Runs on Return and when the field loses focus. An emptied note keeps its old text.
+  private func save() {
+    guard let draft else { return }
+    self.draft = nil
+    store.editNote(note, draft)
   }
 }
 struct SegmentedBar: View {
@@ -214,7 +303,7 @@ struct CalendarBlock: View {
   var title: String? = nil
   var body: some View {
     let task = store.task(item.id)
-    let hue = task.map { store.color($0) } ?? .purple
+    let hue = store.color(item)
     let buffer: Bool = {
       if case .event(let event) = item { return event.kind != .event }
       return false
