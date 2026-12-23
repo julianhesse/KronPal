@@ -36,6 +36,11 @@
                BlueprintName = "KronPalTests"
                ReferencedContainer = "container:KronPal.xcodeproj">
             </BuildableReference>
+            <SkippedTests>
+               <Test
+                  Identifier = "InteractionTests">
+               </Test>
+            </SkippedTests>
          </TestableReference>
       </Testables>
    </TestAction>

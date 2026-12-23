@@ -52,6 +52,8 @@ extension ProjectDetail {
     query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
       || store.children(task.id).contains(where: matches)
   }
+  /// Where the rows open up, nil unless something would land between them.
+  private var gap: CGFloat? { dropMark?.edge == nil ? nil : dropLineY }
   var outline: some View {
     ScrollView {
       VStack(spacing: 0) {
@@ -62,18 +64,20 @@ extension ProjectDetail {
             VStack(spacing: 0) {
               groupHeader(group, roots: roots).padding(
                 .top, group.id == project.groups.first?.id ? 0 : 3
-              ).dropTarget(self, .group(group.id), group: group.id)
+              ).makesRoom(at: openGap).dropTarget(self, .group(group.id), group: group.id)
               if !folded.contains(group.id) || !query.isEmpty {
                 if roots.isEmpty {
                   Button("Add a task") { add(group: group.id, at: .group(group.id)) }.padding(8)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity).makesRoom(at: openGap)
                     .dropTarget(self, .group(group.id), group: group.id)
                 } else {
                   branch(roots, owner: group.id, group: group.id, depth: 0, all: all)
                 }
               }
             }.overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
-              if dropMark?.item == .group(group.id), dropMark?.edge != nil { DropLine() }
+              if dropMark?.item == .group(group.id), dropMark?.edge != nil {
+                DropLine(edge: dropMark?.edge, overhang: 0, position: $dropLineY)
+              }
             }
           }
         }
@@ -83,11 +87,17 @@ extension ProjectDetail {
         {
           Text("No matching tasks or groups").foregroundStyle(KP.secondary).padding()
         }
-      }.padding(.bottom, 40)
+      }.padding(.top, 6).padding(.bottom, 40).coordinateSpace(.named("outline"))
         #if os(macOS)
           .background(OutlineScrollAnchor(scroll: autoscroll))
         #endif
     }.overlay { OutlineScrollHints(scroll: autoscroll) }
+      .task(id: gap) {
+        // Passing over rows quickly should not move them. After a drop they close right away.
+        if dragging != nil { try? await Task.sleep(for: .milliseconds(120)) }
+        guard !Task.isCancelled else { return }
+        openGap = gap
+      }
   }
   func groupHeader(_ group: TaskGroup, roots: [WorkItem]) -> some View {
     let minutes = Int(
@@ -123,7 +133,7 @@ extension ProjectDetail {
     }.lineLimit(1).padding(.leading, 10).frame(height: 40)
       .background {
         if dropMark == DropMark(item: .group(group.id), edge: nil) {
-          RoundedRectangle(cornerRadius: 10).fill(KP.raised)
+          DropFrame()
         }
       }.onHover { hover(group.id, $0) }
       .contextMenu { groupActions(group) }.taskPopover(.group(group.id), edge: .bottom)
@@ -136,6 +146,11 @@ extension ProjectDetail {
   func hover(_ id: UUID, _ inside: Bool) {
     if inside { hovering = id } else if hovering == id { hovering = nil }
     if !inside, lingering?.id == id { withAnimation(.easeOut(duration: 0.2)) { lingering = nil } }
+  }
+  /// Rows with the drop line come to the front, or the next row would cover half of it.
+  func marked(in root: UUID) -> Bool {
+    guard case .task(let id) = dropMark?.item else { return false }
+    return store.contains(id, in: root)
   }
   func doneRow(_ owner: UUID, count: Int) -> some View {
     let open = doneShown.contains(owner)
@@ -159,20 +174,24 @@ extension ProjectDetail {
       // Rows carry the gap themselves, so a drag never falls between two of them.
       VStack(spacing: 0) {
         if !done.isEmpty {
-          doneRow(owner, count: done.count).dropTarget(self, nil, group: group)
+          doneRow(owner, count: done.count).makesRoom(at: openGap).dropTarget(self, nil, group: group)
         }
         ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
           let children = store.children(task.id)
           let showAll = all || task.title.localizedCaseInsensitiveContains(query)
           if showAll || matches(task) {
-            row(task, expandable: !children.isEmpty).padding(.vertical, 2.5)
+            row(task, expandable: !children.isEmpty).makesRoom(at: openGap).padding(.vertical, 2.5)
               .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
-                if dropMark?.item == .task(task.id), dropMark?.edge != nil { DropLine() }
+                if dropMark?.item == .task(task.id), dropMark?.edge != nil {
+                  DropLine(edge: dropMark?.edge, position: $dropLineY)
+                }
               }
               .dropTarget(self, .task(task.id), group: group)
+              .zIndex(marked(in: task.id) ? 1 : 0)
             if !children.isEmpty && (!folded.contains(task.id) || !query.isEmpty) {
               branch(
-                children, owner: task.id, group: group, depth: depth + 1, all: showAll)
+                children, owner: task.id, group: group, depth: depth + 1, all: showAll
+              ).zIndex(marked(in: task.id) ? 1 : 0)
             }
           }
         }
@@ -235,7 +254,9 @@ extension ProjectDetail {
         }
       }.buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
-        if active || dropMark == DropMark(item: .task(task.id), edge: nil) {
+        if dropMark == DropMark(item: .task(task.id), edge: nil) {
+          DropFrame()
+        } else if active {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }
       }
