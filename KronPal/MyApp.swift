@@ -78,35 +78,4 @@ import SwiftUI
       }
     }
   }
-  struct Preferences: View {
-    @Environment(Store.self) var store
-    func time(_ open: Bool) -> Binding<Date> {
-      Binding(
-        get: {
-          store.calendar.date(
-            bySettingHour: (open ? store.data.openMinute : store.data.closeMinute) / 60,
-            minute: (open ? store.data.openMinute : store.data.closeMinute) % 60, second: 0,
-            of: store.today)!
-        },
-        set: { date in
-          let n =
-            store.calendar.component(.hour, from: date) * 60
-            + store.calendar.component(.minute, from: date)
-          if open && n < store.data.closeMinute { store.data.openMinute = n }
-          if !open && n > store.data.openMinute { store.data.closeMinute = n }
-        })
-    }
-    var body: some View {
-      Form {
-        Section("Working hours") {
-          DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
-          DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
-        }
-        Button(
-          store.connected ? "Refresh Calendar and Reminders" : "Connect Calendar and Reminders"
-        ) { Task { await store.connect() } }
-        if let error = store.errorMessage { Text(error).foregroundStyle(KP.urgent) }
-      }.formStyle(.grouped).frame(width: 440, height: 310)
-    }
-  }
 #endif

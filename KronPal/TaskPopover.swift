@@ -145,7 +145,7 @@ struct TaskPopover: View {
   @State var draft: TaskDraft
   @FocusState private var titleFocused: Bool
 
-  private var hue: Hue { store.project(draft.projectID)?.color ?? .blue }
+  private var hue: Tone { store.color(draft) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -287,7 +287,7 @@ struct EventPopover: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
-        Capsule().fill(Hue.purple.ink).frame(width: 4)
+        Capsule().fill(store.color(event).ink).frame(width: 4)
         Text(event.title).font(.system(size: 17, weight: .semibold)).textSelection(.enabled)
           .padding(.vertical, 10)
         Spacer(minLength: 0)
@@ -302,7 +302,10 @@ struct EventPopover: View {
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
         .modifier(PopoverCard())
       if event.externalID != nil {
-        Text("From Apple Calendar. Change it there and it updates here.")
+        Text(
+          "From \(store.source(event.calendarID).map { "“\($0.title)” in " } ?? "")Apple Calendar. "
+            + "Change it there and it updates here."
+        )
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
     }.font(.system(size: 13)).padding(14).frame(width: 300)

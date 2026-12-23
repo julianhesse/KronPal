@@ -168,7 +168,7 @@ import XCTest
     var time = Date(timeIntervalSinceReferenceDate: 800_000_000)
     let store = Store(clock: AppClock(read: { time }), service: fake)
     fake.reminders = [WorkItem(title: "Test", touched: time, reminderID: "test")]
-    await store.connect()
+    await store.connect(.reminders)
     store.start(store.data.tasks[0])
     time += 300
     store.complete()
