@@ -97,6 +97,9 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
+  /// resized, until something else is clicked.
+  private(set) var selected: UUID?
   @ObservationIgnored private var closedAt: TimeInterval = 0
   /// The click that dismisses a popover must not also create a task.
   var justClosed: Bool { ProcessInfo.processInfo.systemUptime - closedAt < 0.3 }
@@ -105,9 +108,12 @@ extension Store {
   func noteClosed() { closedAt = ProcessInfo.processInfo.systemUptime }
   func open(_ new: TaskDraft, at place: Anchor, in store: Store) {
     close(in: store)
+    deselect()
     draft = new
     anchor = place
+    if case .block(let id, _) = place { selected = id }
   }
+  func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
     guard let old = draft else { return }
     draft = nil

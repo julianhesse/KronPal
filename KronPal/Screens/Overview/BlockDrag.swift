@@ -10,6 +10,9 @@ import SwiftUI
     var end: Date { start.addingTimeInterval(Double(length) * 60) }
   }
   var preview: Preview?
+  /// The selected task was pressed while its popover was open. `ResizeArea` handles that press,
+  /// so the gesture of the task must not.
+  @ObservationIgnored var followed = false
 
   /// The new time after dragging by whole days and minutes, on quarter hours.
   static func result(
@@ -46,3 +49,108 @@ import SwiftUI
     }
   }
 }
+
+#if os(macOS)
+  /// Lies over a task and lets clicks through. While the task is selected, it shows the resize pointer at the
+  /// edges, and makes dragging work while the popover of the task is open.
+  struct ResizeArea: NSViewRepresentable {
+    let active: Bool
+    let edge: CGFloat
+    /// Whether the edges belong to the task, and not to midnight.
+    let top: Bool
+    let bottom: Bool
+    /// Called for every press on the selected task. Closes the open popover, or returns false
+    /// when there is none.
+    let dismiss: () -> Bool
+    /// A drag that began while the popover was open: from, to, and whether it ended.
+    let drag: (CGPoint, CGPoint, Bool) -> Void
+
+    final class Area: NSView {
+      var area: ResizeArea? {
+        didSet { if area?.active != true { reset() } }
+      }
+      private var monitor: Any?
+      private var pressed: CGPoint?
+      private var resizing = false
+
+      override var isFlipped: Bool { true }
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(
+          matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+        ) { [weak self] event in
+          if let self, event.window === self.window { follow(event) }
+          return event
+        }
+      }
+      /// SwiftUI ignores a press that closes a popover, so this follows the mouse from there.
+      private func follow(_ event: NSEvent) {
+        let location = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseDown {
+          pressed = nil
+          if let area, area.active, visibleRect.contains(location), area.dismiss() {
+            pressed = location
+          }
+        } else if let pressed {
+          let ended = event.type == .leftMouseUp
+          if ended { self.pressed = nil }
+          area?.drag(pressed, location, ended)
+        }
+      }
+      func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        pressed = nil
+        reset()
+      }
+
+      override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        // The popover is the key window while it is open, so the active app has to be enough.
+        addTrackingArea(
+          NSTrackingArea(
+            rect: .zero,
+            options: [
+              .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp,
+              .inVisibleRect,
+            ], owner: self))
+      }
+      override func mouseEntered(with event: NSEvent) { point(event) }
+      override func mouseMoved(with event: NSEvent) { point(event) }
+      override func cursorUpdate(with event: NSEvent) { point(event) }
+      override func mouseExited(with event: NSEvent) { reset() }
+
+      private func point(_ event: NSEvent) {
+        guard let area, area.active else { return }
+        let y = convert(event.locationInWindow, from: nil).y
+        if area.top && y < area.edge {
+          show(.top)
+        } else if area.bottom && bounds.height - y < area.edge {
+          show(.bottom)
+        } else {
+          reset()
+        }
+      }
+      private func show(_ position: NSCursor.FrameResizePosition) {
+        resizing = true
+        NSCursor.frameResize(position: position, directions: .all).set()
+      }
+      private func reset() {
+        if resizing { NSCursor.arrow.set() }
+        resizing = false
+      }
+    }
+    func makeNSView(context: Context) -> Area {
+      let view = Area()
+      view.area = self
+      return view
+    }
+    func updateNSView(_ view: Area, context: Context) { view.area = self }
+    static func dismantleNSView(_ view: Area, coordinator: ()) { view.stop() }
+  }
+#endif
