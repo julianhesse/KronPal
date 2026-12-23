@@ -22,6 +22,10 @@ struct ProjectDetail: View {
   @State var dragging: OutlineItem?
   @State var dragCount = 0
   @State var dropMark: DropMark?
+  /// Height of the drop line inside the outline.
+  @State var dropLineY: CGFloat = 0
+  /// Where the rows are open. Follows the drop line with a short delay.
+  @State var openGap: CGFloat?
   @State var autoscroll = OutlineScroll()
   /// A task just ticked off. It keeps its place until the pointer leaves, so it is easy to undo.
   @State var lingering: (id: UUID, subtitle: String?)?

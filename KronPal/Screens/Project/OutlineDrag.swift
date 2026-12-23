@@ -118,8 +118,9 @@ extension ProjectDetail {
       guard let target = store.task(other), !store.contains(other, in: id),
         !store.settled(target) || store.settled(moved)
       else { return nil }
-      if fraction < 0.3 { return DropMark(item: item, edge: .top) }
-      if fraction <= 0.7 { return DropMark(item: item, edge: nil) }
+      // With both neighbours, the space between two tasks is three times as tall as the middle.
+      if fraction < 0.375 { return DropMark(item: item, edge: .top) }
+      if fraction <= 0.625 { return DropMark(item: item, edge: nil) }
       // Below an unfolded task comes its first subtask, not its next sibling.
       if !folded.contains(other) || !query.isEmpty,
         let first = split(store.children(other)).rest.first(where: { $0.id != id })
@@ -147,13 +148,44 @@ extension UTType {
     exportedAs: "com.julianhesse.kronpal.outline-item", conformingTo: .data)
 }
 
+/// Fills the gap between two rows, where the dragged item will go.
 struct DropLine: View {
+  let edge: VerticalEdge?
+  /// How far the circle sticks out to the left.
+  var overhang: CGFloat = 7
+  @Binding var position: CGFloat
   var body: some View {
-    Capsule().fill(KP.focus).frame(height: 2).allowsHitTesting(false)
+    Capsule().fill(KP.focus).frame(height: 4)
+      .overlay(alignment: .leading) {
+        Circle().fill(KP.canvas).stroke(KP.focus, lineWidth: 3).frame(width: 11, height: 11)
+          .offset(x: -overhang)
+      }
+      // Centered on the boundary, so it looks the same from the row above and the row below.
+      .onGeometryChange(for: CGFloat.self) {
+        $0.frame(in: .named("outline")).midY
+      } action: {
+        position = $0
+      }
+      .offset(y: edge == .bottom ? 2 : -2).allowsHitTesting(false)
+  }
+}
+/// Surrounds the task or group the dragged item will go into.
+struct DropFrame: View {
+  var body: some View {
+    RoundedRectangle(cornerRadius: 10).fill(KP.focus.opacity(0.2))
+      .strokeBorder(KP.focus, lineWidth: 2).allowsHitTesting(false)
   }
 }
 
 extension View {
+  /// Slides rows apart around the drop line. Only the drawing moves: if the drop areas moved too,
+  /// the row under the pointer would change and the gap would flicker.
+  func makesRoom(at line: CGFloat?) -> some View {
+    visualEffect { content, geometry in
+      let middle = geometry.frame(in: .named("outline")).midY
+      return content.offset(y: line.map { middle < $0 ? -8 : 8 } ?? 0)
+    }.animation(.smooth(duration: 0.28), value: line)
+  }
   func dropTarget(_ detail: ProjectDetail, _ item: OutlineItem?, group: UUID) -> some View {
     modifier(OutlineDropTarget(detail: detail, item: item, group: group))
   }
