@@ -343,6 +343,16 @@
       XCTAssertNil(popover, "A drag is not a click")
       XCTAssertEqual(store.task(id)?.start, time(12, 3))
       XCTAssertEqual(store.task(id)?.minutes, 90)
+      // An unselected task moves even when it is grabbed at its edge.
+      await drag(CGPoint(x: 587, y: 521), CGPoint(x: 587, y: 585), name: "move-edge")
+      XCTAssertEqual(store.task(id)?.start, time(13, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 90)
+      await drag(CGPoint(x: 587, y: 495), CGPoint(x: 587, y: 431), name: "move-edge-top")
+      XCTAssertEqual(store.task(id)?.start, time(12, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 90)
+      // A click selects it. Its popover is still open when the resizing starts.
+      await click(587, 470)
+      XCTAssertNotNil(popover)
       // Pull the bottom edge from 13:30 to 15:00. 12:00 is at y 428, one hour is 64 points.
       await drag(CGPoint(x: 587, y: 521), CGPoint(x: 587, y: 617), name: "stretch")
       XCTAssertEqual(store.task(id)?.start, time(12, 3))
@@ -353,6 +363,52 @@
       XCTAssertEqual(store.task(id)?.minutes, 120)
       await click(587, 560)
       XCTAssertNotNil(popover, "A click still opens the popover")
+      // The whole task can be dragged while its popover is open, too. One day left and back.
+      await drag(CGPoint(x: 587, y: 560), CGPoint(x: 468, y: 560), name: "move-open")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.task(id)?.start, time(13, 2))
+      XCTAssertEqual(store.task(id)?.minutes, 120)
+      await drag(CGPoint(x: 468, y: 560), CGPoint(x: 587, y: 560), name: "move-back")
+      // Clicking an empty spot deselects, so the edge moves the task again.
+      await click(587, 700)
+      await type("\u{1b}")
+      XCTAssertNil(popover)
+      await drag(CGPoint(x: 587, y: 617), CGPoint(x: 587, y: 681), name: "deselected")
+      XCTAssertEqual(store.task(id)?.start, time(14, 3))
+      XCTAssertEqual(store.task(id)?.minutes, 120)
+    }
+    private func resizeArea(in view: NSView) -> ResizeArea.Area? {
+      if let view = view as? ResizeArea.Area, view.area?.active == true { return view }
+      return view.subviews.lazy.compactMap { self.resizeArea(in: $0) }.first
+    }
+    func testResizePointerOnlyOnSelectedTask() async throws {
+      // The system does not track the pointer for an inactive app, so tell the view directly.
+      func cursor(_ area: ResizeArea.Area, _ y: CGFloat) -> NSCursor {
+        area.mouseMoved(
+          with: NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: 230, y: 900 - y), modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0,
+            clickCount: 0, pressure: 0)!)
+        return NSCursor.current
+      }
+      let content = try XCTUnwrap(window.contentView)
+      XCTAssertNil(resizeArea(in: content))
+      // Today 13:00 to 14:30.
+      await click(230, 530)
+      XCTAssertNotNil(popover)
+      let area = try XCTUnwrap(resizeArea(in: content))
+      XCTAssertEqual(area.convert(area.bounds, to: nil).height, 94, accuracy: 1)
+      NSCursor.arrow.set()
+      XCTAssertEqual(cursor(area, 530), .arrow)
+      XCTAssertNotEqual(cursor(area, 584), .arrow)
+      XCTAssertEqual(cursor(area, 530), .arrow)
+      XCTAssertNotEqual(cursor(area, 495), .arrow)
+      await click(230, 530)
+      XCTAssertNil(popover, "Clicking the task again closes its popover")
+      XCTAssertNotNil(resizeArea(in: content), "It stays selected")
+      await click(600, 700)
+      XCTAssertNil(resizeArea(in: content))
+      XCTAssertEqual(NSCursor.current, .arrow, "Deselecting takes the pointer back")
     }
     func testCalendarEventsCannotBeDragged() async {
       let before = store.data.events.map(\.start)
