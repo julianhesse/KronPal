@@ -3,6 +3,9 @@ import SwiftUI
 struct FocusScreen: View {
   @Environment(Store.self) private var store
   @FocusState private var timerFocused: Bool
+  #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+  #endif
 
   var body: some View {
     GeometryReader { geo in
@@ -10,7 +13,10 @@ struct FocusScreen: View {
       let scale = min(1, geo.size.height / 900, (geo.size.width - panel) / 600)
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          Text("Focus").font(.system(size: 28)).frame(height: 36)
+          Text("Focus").font(.system(size: 28)).frame(maxWidth: .infinity).frame(height: 36)
+            #if os(macOS)
+              .overlay(alignment: .trailing) { pipButton.padding(.trailing, 20) }
+            #endif
             .padding(.top, 19 * scale)
           DayStrip().padding(.horizontal, 48 * scale).padding(.top, 29 * scale)
           if let task = store.current {
@@ -39,6 +45,22 @@ struct FocusScreen: View {
       }
     }.background(KP.canvas)
   }
+
+  #if os(macOS)
+    @ViewBuilder private var pipButton: some View {
+      let pip = FocusPip.shared
+      if store.current != nil {
+        let label = pip.isOpen ? "Close Picture in Picture" : "Picture in Picture"
+        Button {
+          pip.toggle(store) { openWindow(id: "main") }
+        } label: {
+          Image(systemName: pip.isOpen ? "pip.exit" : "pip.enter").font(.system(size: 16))
+            .frame(width: 36, height: 36).background(KP.raised, in: Circle())
+            .contentShape(Circle())
+        }.buttonStyle(.plain).help(label).accessibilityLabel(label)
+      }
+    }
+  #endif
 
   private var status: String {
     if store.remaining < 0 { return "You’ve gone past your plan. Take your time." }

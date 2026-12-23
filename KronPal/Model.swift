@@ -68,6 +68,8 @@ struct Session: Codable {
   var seen: Date?
   /// Start of a gap (sleep, quit or crash) the user has not yet confirmed as work.
   var awaySince: Date?
+  /// Subtask picked by hand. Without one, the first open subtask is next.
+  var stepID: UUID?
 }
 struct Journal: Codable {
   var projects: [Project] = []

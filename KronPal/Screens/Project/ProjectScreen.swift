@@ -76,9 +76,12 @@ struct ProjectDetail: View {
             return true
           }
           // A selected row can be hidden by now, for example because it was completed.
-          guard let task = store.task(selected), visibleRows.contains(task.id),
-            flags.isEmpty || flags == .shift
-          else { return false }
+          guard let task = store.task(selected), visibleRows.contains(task.id) else { return false }
+          if [125, 126].contains(event.keyCode), flags == .option {
+            store.shift(task, event.keyCode == 125 ? 1 : -1)
+            return true
+          }
+          guard flags.isEmpty || flags == .shift else { return false }
           switch event.keyCode {
           case 48: move(task, out: flags == .shift)
           case 51, 117: remove(task)

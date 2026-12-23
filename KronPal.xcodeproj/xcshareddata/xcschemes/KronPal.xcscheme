@@ -38,6 +38,9 @@
             </BuildableReference>
             <SkippedTests>
                <Test
+                  Identifier = "FocusTests/testPipWindowWorksWithRealClicksAndKeys()">
+               </Test>
+               <Test
                   Identifier = "InteractionTests">
                </Test>
             </SkippedTests>

@@ -92,14 +92,7 @@ extension ProjectDetail {
         dropMark = nil
       }
     }
-    let provider = NSItemProvider()
-    provider.registerDataRepresentation(
-      forTypeIdentifier: UTType.outlineItem.identifier, visibility: .ownProcess
-    ) { done in
-      done(Data(), nil)
-      return nil
-    }
-    return provider
+    return .outlineItem
   }
   /// The result of dropping at a height, given as a fraction of the row. Nil when not possible.
   func mark(over item: OutlineItem?, group: UUID, at fraction: CGFloat) -> DropMark? {
@@ -142,9 +135,22 @@ extension ProjectDetail {
   }
 }
 
+extension NSItemProvider {
+  /// Carries no data. The view that starts the drag remembers what is dragged.
+  static var outlineItem: NSItemProvider {
+    let provider = NSItemProvider()
+    provider.registerDataRepresentation(
+      forTypeIdentifier: UTType.outlineItem.identifier, visibility: .ownProcess
+    ) { done in
+      done(Data(), nil)
+      return nil
+    }
+    return provider
+  }
+}
 extension UTType {
   /// Only used inside the app, so nothing dragged in from elsewhere matches it.
-  fileprivate static let outlineItem = UTType(
+  static let outlineItem = UTType(
     exportedAs: "com.julianhesse.kronpal.outline-item", conformingTo: .data)
 }
 

@@ -90,22 +90,15 @@ struct FocusPanel: View {
   }
 
   private func eventRow(_ event: Appointment) -> some View {
-    let leave = store.leaveTime(event)
-    let minutes = Int(ceil(leave.timeIntervalSince(store.now) / 60))
-    return HStack(spacing: 10) {
+    HStack(spacing: 10) {
       Image(systemName: "circle").font(.system(size: 16))
       VStack(alignment: .leading, spacing: 0) {
         Text(event.title).font(.system(size: 14))
         Text(focusRange(event.start, event.end, store)).font(.system(size: 12))
       }
       Spacer(minLength: 0)
-      if leave < event.start {
-        Text(
-          minutes <= 0
-            ? "Leave now"
-            : minutes < 60 ? "Leave in \(minutes)m" : "Leave at " + focusClockTime(leave)
-        )
-        .font(.system(size: 13)).fixedSize()
+      if let leave = store.leaveText(event) {
+        Text(leave).font(.system(size: 13)).fixedSize()
       }
     }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(store.color(event).ink)
       .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
@@ -120,7 +113,8 @@ private struct FocusChildren: View {
   var body: some View {
     VStack(spacing: 5) {
       ForEach(store.children(parent)) { child in
-        TaskRow(task: child).help(child.title)
+        TaskRow(task: child).help(child.title).reorderable(child)
+          .contextMenu { MoveButtons(task: child).environment(store) }
         if !store.children(child.id).isEmpty {
           FocusChildren(parent: child.id, depth: depth + 1).padding(.leading, depth < 3 ? 14 : 0)
         }
