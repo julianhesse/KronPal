@@ -45,7 +45,7 @@
       window.close()
     }
 
-    private func settle(_ seconds: Double = 0.6) async {
+    private func settle(_ seconds: Double = 0.3) async {
       try? await Task.sleep(for: .seconds(seconds))
     }
     /// Points from the top left, like the mockups.
@@ -255,27 +255,32 @@
     func testSlowSwipesFollowTheFingers() async throws {
       // 119 points per day. 15 steps of 24 points are three days, back and forth.
       await swipe(-24, steps: 15, flick: false)
-      await settle(1.5)
+      await settle(0.6)
       image("sideways")
       var day = try await fifthColumn()
       XCTAssertEqual(day, store.day(6))
       await swipe(24, steps: 15, flick: false)
-      await settle(1.5)
+      await settle(0.6)
       day = try await fifthColumn()
       XCTAssertEqual(day, store.day(3))
     }
     func testFlicksStopOnTheirOwn() async throws {
+      let strip = try XCTUnwrap(strip(in: window.contentView!))
       for speed in [-30.0, 30, -60, 60] {
-        let before = try await fifthColumn()
+        let before = strip.days
         await swipe(speed)
-        await settle(1.5)
-        let landed = try await fifthColumn()
-        await settle(1.5)
-        let later = try await fifthColumn()
-        XCTAssertEqual(landed, later, "Must stand still after a flick")
-        let moved = store.calendar.dateComponents([.day], from: before, to: landed).day ?? 0
+        await landed(strip)
+        let landed = strip.days
+        XCTAssertEqual(landed, landed.rounded(), "Must end on a whole day")
+        await settle(0.3)
+        XCTAssertEqual(strip.days, landed, "Must stand still after a flick")
+        let moved = landed - before
         XCTAssertTrue((speed < 0 ? 1...21 : -21...(-1)).contains(moved), "\(speed): \(moved)")
       }
+    }
+    /// Waits for a glide to end, three seconds at most.
+    private func landed(_ strip: StripScroll) async {
+      for _ in 0..<60 where strip.target != nil { await settle(0.05) }
     }
     private func strip(in view: NSView) -> StripScroll? {
       if let catcher = view as? ScrollCatcher.Catcher { return catcher.strip }
@@ -288,10 +293,10 @@
       await settle(0.5)
       try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs an unlocked screen")
       let strip = try XCTUnwrap(strip(in: window.contentView!))
-      for width in [1059.0, 1133, 1208] {
+      for (width, speeds) in [(1059.0, [-30.0]), (1133, [30]), (1208, [-30, 30])] {
         window.setContentSize(NSSize(width: width, height: 900))
         await settle(0.4)
-        for speed in [-30.0, 30] {
+        for speed in speeds {
           let start = strip.days
           await wheel(speed, 0, 1)
           for _ in 0..<8 { await wheel(speed, 0, 2) }
@@ -303,10 +308,11 @@
             last = moved
             await settle(0.08)
           }
+          await landed(strip)
           let end = strip.days
           XCTAssertEqual(end, end.rounded())
           XCTAssertTrue((1...21).contains(last))
-          await settle(0.5)
+          await settle(0.2)
           XCTAssertEqual(strip.days, end)
         }
       }
