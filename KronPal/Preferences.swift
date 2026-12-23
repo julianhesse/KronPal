@@ -29,10 +29,30 @@ import SwiftUI
         })
     }
     var body: some View {
+      @Bindable var store = store
       Form {
         Section("Working hours") {
           DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
+        }
+        Section {
+          LabeledContent("Scroll speed while dragging") {
+            HStack {
+              Slider(value: $store.data.dragScrollSpeed, in: 0.25...2.5, step: 0.25) {
+                Text("Scroll speed while dragging")
+              }.labelsHidden()
+              Text(store.data.dragScrollSpeed.formatted() + "×").monospacedDigit()
+                .foregroundStyle(.secondary).frame(width: 44, alignment: .trailing)
+            }
+          }
+          if store.data.dragScrollSpeed != 1 {
+            Button("Reset to default") { store.data.dragScrollSpeed = 1 }
+          }
+        } header: {
+          Text("Projects")
+        } footer: {
+          Text("How fast the list moves when you drag a task or group near its top or bottom edge.")
+            .foregroundStyle(.secondary)
         }
       }.formStyle(.grouped)
     }

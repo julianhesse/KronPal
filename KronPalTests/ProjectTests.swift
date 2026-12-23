@@ -53,6 +53,79 @@ import XCTest
     XCTAssertNil(result.duration)
     XCTAssertNil(result.deadline)
   }
+  func testNotesCanBeEdited() {
+    let store = Store(service: FakeCalendarService())
+    store.addNote("Old")
+    store.editNote(store.data.notes[0], "  New ")
+    XCTAssertEqual(store.data.notes.map(\.text), ["New"])
+    store.editNote(store.data.notes[0], " \n")
+    XCTAssertEqual(store.data.notes.map(\.text), ["New"])
+  }
+  func testPlacingTasks() throws {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(
+      name: "P", color: .blue, groups: [TaskGroup(name: "One"), TaskGroup(name: "Two")])
+    store.data.projects = [project]
+    let (one, two) = (project.groups[0].id, project.groups[1].id)
+    let a = store.addTask("A", projectID: project.id)
+    let b = store.addTask("B", projectID: project.id)
+    let c = store.addTask("C", projectID: project.id)
+    let child = store.addTask("Child", parentID: a.id)
+    func roots(_ group: UUID) -> [String] {
+      store.data.tasks.filter { $0.groupID == group && $0.parentID == nil }.map(\.title)
+    }
+    // A change of order alone can be undone.
+    store.place(c.id, at: DropMark(item: .task(a.id), edge: .top))
+    XCTAssertEqual(roots(one), ["C", "A", "B"])
+    store.undo()
+    XCTAssertEqual(roots(one), ["A", "B", "C"])
+    store.place(a.id, at: DropMark(item: .task(b.id), edge: .bottom))
+    XCTAssertEqual(roots(one), ["B", "A", "C"])
+    // Subtasks follow into the other group and back.
+    store.place(a.id, at: DropMark(item: .group(two), edge: nil))
+    XCTAssertEqual(roots(two), ["A"])
+    XCTAssertEqual(store.task(child.id)?.groupID, two)
+    XCTAssertEqual(store.task(child.id)?.parentID, a.id)
+    store.undo()
+    XCTAssertEqual(roots(one), ["B", "A", "C"])
+    XCTAssertEqual(store.task(child.id)?.groupID, one)
+    // Into a task, but never into its own subtasks. Dropping in place changes nothing.
+    let steps = store.history.undo.count
+    XCTAssertFalse(store.place(a.id, at: DropMark(item: .task(child.id), edge: nil)))
+    XCTAssertFalse(store.place(a.id, at: DropMark(item: .task(a.id), edge: .top)))
+    XCTAssertFalse(store.place(a.id, at: DropMark(item: .task(b.id), edge: .bottom)))
+    XCTAssertEqual(store.history.undo.count, steps)
+    store.place(b.id, at: DropMark(item: .task(a.id), edge: nil))
+    XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "B"])
+  }
+  func testScrollSpeedIsSavedAndDefaultsForOlderFiles() throws {
+    var journal = Journal()
+    journal.dragScrollSpeed = 1.75
+    let data = try JSONEncoder().encode(journal)
+    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: data).dragScrollSpeed, 1.75)
+    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    old["dragScrollSpeed"] = nil
+    let file = try JSONSerialization.data(withJSONObject: old)
+    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: file).dragScrollSpeed, 1)
+  }
+  func testMovingGroups() {
+    let store = Store(service: FakeCalendarService())
+    let groups = ["1", "2", "3"].map { TaskGroup(name: $0) }
+    store.data.projects = [Project(name: "P", color: .blue, groups: groups)]
+    store.moveGroup(groups[0].id, to: groups[2].id)
+    XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["2", "3", "1"])
+    store.moveGroup(groups[2].id, to: groups[1].id)
+    XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["3", "2", "1"])
+  }
+  func testDoneTasksWithOpenSubtasksStayVisible() {
+    let store = Store(service: FakeCalendarService())
+    let parent = store.addTask("Parent")
+    let child = store.addTask("Child", parentID: parent.id)
+    store.toggleDone(parent)
+    XCTAssertFalse(store.settled(store.task(parent.id)!))
+    store.toggleDone(child)
+    XCTAssertTrue(store.settled(store.task(parent.id)!))
+  }
   func testFiveLevelsAndUndo() throws {
     let store = Store.demo()
     let p = store.data.projects[0]
@@ -73,6 +146,54 @@ import XCTest
 
 #if os(macOS)
   extension ProjectTests {
+    func testDragScrollsNearTheEdgesOnly() throws {
+      XCTAssertEqual(OutlineScroll.speed(at: 200, height: 400), 0)
+      XCTAssertGreaterThan(
+        OutlineScroll.speed(at: 395, height: 400), OutlineScroll.speed(at: 350, height: 400))
+      XCTAssertLessThan(OutlineScroll.speed(at: 5, height: 400), 0)
+      let scroll = OutlineScroll()
+      func window(_ height: CGFloat) -> NSWindow {
+        let window = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: 300, height: 400), styleMask: [.borderless],
+          backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(
+          rootView: ScrollView {
+            Color.red.frame(height: height).background(OutlineScrollAnchor(scroll: scroll))
+          })
+        window.contentView?.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        return window
+      }
+      let long = window(1000)
+      let clip = try XCTUnwrap(scroll.view?.enclosingScrollView?.contentView)
+      let (top, middle, bottom) = (
+        NSPoint(x: 150, y: 395), NSPoint(x: 150, y: 200), NSPoint(x: 150, y: 5)
+      )
+      scroll.advance(0.1, pointer: middle)
+      XCTAssertEqual(clip.bounds.minY, 0)
+      XCTAssertFalse(scroll.up)
+      XCTAssertTrue(scroll.down)
+      scroll.advance(0.1, pointer: bottom)
+      XCTAssertGreaterThan(clip.bounds.minY, 40)
+      XCTAssertTrue(scroll.up)
+      let normal = clip.bounds.minY
+      clip.scroll(to: .zero)
+      scroll.advance(0.1, pointer: middle)
+      scroll.factor = 2
+      scroll.advance(0.1, pointer: bottom)
+      XCTAssertEqual(clip.bounds.minY, normal * 2, accuracy: 1)
+      for _ in 0..<20 { scroll.advance(0.1, pointer: bottom) }
+      XCTAssertEqual(clip.bounds.minY, 600, accuracy: 1)
+      XCTAssertFalse(scroll.down)
+      for _ in 0..<20 { scroll.advance(0.1, pointer: top) }
+      XCTAssertEqual(clip.bounds.minY, 0, accuracy: 1)
+      long.close()
+      let short = window(300)
+      scroll.advance(0.1, pointer: bottom)
+      XCTAssertFalse(scroll.up || scroll.down)
+      short.close()
+    }
     func testMinimumLayoutWithEmptyAndDeepProjects() {
       let store = Store(service: FakeCalendarService())
       let title = String(repeating: "A lengthy project title ", count: 40)

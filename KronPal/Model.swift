@@ -78,6 +78,8 @@ struct Journal: Codable {
   var session: Session?
   var openMinute = 510
   var closeMinute = 1110
+  /// Multiplies how fast a list scrolls while something is dragged near its edge.
+  var dragScrollSpeed = 1.0
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   /// Reminders deleted here only. They stay in Apple Reminders but are not imported again.
@@ -95,6 +97,7 @@ extension Journal {
     session = try c.decodeIfPresent(Session.self, forKey: .session)
     openMinute = try c.decode(Int.self, forKey: .openMinute)
     closeMinute = try c.decode(Int.self, forKey: .closeMinute)
+    dragScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .dragScrollSpeed) ?? 1
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
     if let saved = try c.decodeIfPresent(SyncSettings.self, forKey: .sync) {
@@ -370,6 +373,7 @@ struct AppClock {
     guard let t = task(item.id),
       let previous = data.tasks.prefix(while: { $0.id != t.id }).last(where: {
         $0.groupID == t.groupID && $0.parentID == t.parentID && $0.projectID == t.projectID
+          && settled($0) == settled(t)
       })
     else { return }
     undoable("Indent") { update(t.id) { $0.parentID = previous.id } }
@@ -407,6 +411,13 @@ struct AppClock {
   }
   func addNote(_ text: String, projectID: UUID? = nil) {
     data.notes.append(Note(text: text, projectID: projectID))
+  }
+  func editNote(_ note: Note, _ text: String) {
+    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !clean.isEmpty, clean != note.text,
+      let i = data.notes.firstIndex(where: { $0.id == note.id })
+    else { return }
+    data.notes[i].text = clean
   }
   func deleteNote(_ note: Note) { data.notes.removeAll { $0.id == note.id } }
 }
