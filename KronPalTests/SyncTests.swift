@@ -1,0 +1,126 @@
+import XCTest
+
+@testable import KronPal
+
+@MainActor final class SyncTests: XCTestCase {
+  private let work = SyncSource(
+    id: "work", kind: .calendar, title: "Work", account: "iCloud", color: 0x0000ff)
+  private let home = SyncSource(
+    id: "home", kind: .calendar, title: "Home", account: "iCloud", color: 0xff9500)
+  private let errands = SyncSource(
+    id: "errands", kind: .reminders, title: "Errands", account: "iCloud", color: 0x34c759)
+
+  private func make() -> (Store, FakeCalendarService) {
+    let fake = FakeCalendarService()
+    let store = Store(service: fake)
+    fake.sources = [work, home, errands]
+    fake.events = ["work", "home"].map {
+      Appointment(
+        title: $0, start: store.now, duration: 30, externalID: "event-" + $0, calendarID: $0)
+    }
+    fake.reminders = ["Milk", "Bread"].map {
+      WorkItem(title: $0, touched: store.now, reminderID: $0, listID: "errands")
+    }
+    return (store, fake)
+  }
+
+  func testCalendarAndRemindersConnectSeparately() async {
+    let (store, fake) = make()
+    fake.denied = [.reminders]
+    await store.connect(.calendar)
+    XCTAssertNil(store.errorMessage)
+    XCTAssertEqual(store.data.events.count, 2)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    await store.connect(.reminders)
+    XCTAssertNotNil(store.errorMessage)
+    XCTAssertFalse(store.connected(.reminders))
+    XCTAssertTrue(store.connected(.calendar))
+    fake.denied = []
+    await store.connect(.reminders)
+    store.disconnect(.calendar)
+    await store.refreshConnection()
+    XCTAssertTrue(store.data.events.isEmpty)
+    XCTAssertEqual(store.data.tasks.count, 2)
+  }
+
+  func testExcludedCalendarStaysOut() async {
+    let (store, fake) = make()
+    store.data.events = [Appointment(title: "Local", start: store.now, duration: 30)]
+    await store.connect(.calendar)
+    store.setSynced(work, false)
+    XCTAssertEqual(store.data.events.map(\.title), ["Local", "home"])
+    // Calendars added later sync by default.
+    fake.events.append(
+      Appointment(
+        title: "new", start: store.now, duration: 30, externalID: "new", calendarID: "new"))
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.events.map(\.title), ["Local", "home", "new"])
+    store.setSynced(work, true)
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.events.count, 4)
+  }
+
+  func testExcludedListKeepsPlannedRemindersLinked() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let milk = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    store.update(milk.id) { $0.start = store.now }
+    store.setSynced(errands, false)
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.tasks.map(\.id), [milk.id])
+    // Nothing is written to or read from a list that is off.
+    store.toggleDone(milk)
+    store.undo()
+    fake.reminders[0].title = "Oat milk"
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertEqual(store.task(milk.id)?.title, "Milk")
+    store.setSynced(errands, true)
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.tasks.map(\.title), ["Oat milk", "Bread"])
+    XCTAssertEqual(store.data.tasks[0].id, milk.id)
+    XCTAssertNotNil(store.data.tasks[0].start)
+  }
+
+  func testColorsFollowAppleUntilPicked() async throws {
+    let (store, _) = make()
+    await store.connect(.calendar)
+    await store.connect(.reminders)
+    XCTAssertEqual(store.color(store.data.events[1]).ink, Tone(rgb: home.color).ink)
+    XCTAssertEqual(store.color(store.data.tasks[0]).ink, Tone(rgb: errands.color).ink)
+    store.data.sync.colors = ["home": .teal, "errands": .pink]
+    await store.refreshConnection()
+    XCTAssertEqual(store.color(store.data.events[1]).ink, Hue.teal.ink)
+    XCTAssertEqual(store.color(store.data.tasks[0]).ink, Hue.pink.ink)
+    let project = Project(name: "House", color: .orange)
+    store.data.projects = [project]
+    store.assign(store.data.tasks[0], projectID: project.id, groupID: nil)
+    XCTAssertEqual(store.color(store.data.tasks[0]).ink, Hue.orange.ink)
+  }
+
+  func testDarkColorsBecomeReadable() {
+    for rgb in [0x000000, 0x0000ff, 0x5e2d00, 0x007aff, 0xffffff] {
+      let (r, g, b) = Tone.readable(rgb)
+      let ink = Tone.luminance([r, g, b])
+      let tint = Tone.luminance([r * 0.3, g * 0.3, b * 0.3])
+      XCTAssertGreaterThan((ink + 0.05) / (tint + 0.05), 4.5)
+    }
+  }
+
+  func testJournalFromOlderVersionKeepsSyncing() throws {
+    var journal = Journal()
+    journal.tasks = [WorkItem(title: "Kept", touched: Date())]
+    let data = try JSONEncoder().encode(journal)
+    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    old["sync"] = nil
+    old["syncEnabled"] = true
+    let loaded = try JSONDecoder().decode(
+      Journal.self, from: JSONSerialization.data(withJSONObject: old))
+    XCTAssertEqual(loaded.tasks, journal.tasks)
+    XCTAssertEqual(loaded.sync.enabled, [.calendar, .reminders])
+    journal.sync.excluded = ["work"]
+    journal.sync.colors = ["home": .red]
+    let again = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal))
+    XCTAssertEqual(again.sync, journal.sync)
+  }
+}

@@ -93,14 +93,9 @@ extension Store {
     }
     data = copy
     if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
-    guard connected else { return }
     for slot in slots {
-      guard let item = slot.item, let reminder = item.reminderID, let was = old[item.id],
-        was.done != item.done
-      else { continue }
-      do { try service.setCompleted(reminder, item.done) } catch {
-        errorMessage = error.localizedDescription
-      }
+      guard let item = slot.item, let was = old[item.id], was.done != item.done else { continue }
+      syncCompletion(item)
     }
   }
 }

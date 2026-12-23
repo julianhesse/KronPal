@@ -47,7 +47,7 @@ struct DayStrip: View {
     case .task(let task): store.color(task).ink
     case .event(let event):
       event.allDay || event.kind == .rest
-        ? nil : event.kind == .travel ? KP.control : Hue.purple.ink
+        ? nil : event.kind == .travel ? KP.control : store.color(event).ink
     }
   }
 }

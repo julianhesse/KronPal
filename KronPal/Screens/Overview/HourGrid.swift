@@ -293,18 +293,18 @@ private struct DayColumn: View {
     if let selection {
       shape(
         "New task", from: time(selection.start),
-        to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: .blue,
+        to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: Hue.blue.tone,
         width: width)
     } else if case .slot = editor.anchor, let draft = editor.draft, draft.scheduled,
       store.calendar.isDate(draft.start, inSameDayAs: date)
     {
       shape(
         draft.name.isEmpty ? "New task" : draft.name, from: draft.start, to: draft.end,
-        hue: store.project(draft.projectID)?.color ?? .blue, width: width
+        hue: store.color(draft), width: width
       )
     }
   }
-  private func shape(_ title: String, from: Date, to: Date, hue: Hue, width: CGFloat) -> some View {
+  private func shape(_ title: String, from: Date, to: Date, hue: Tone, width: CGFloat) -> some View {
     let top = y(from)
     let height = max(14, y(to) - top - 2)
     return VStack(alignment: .leading, spacing: 1) {
@@ -482,7 +482,7 @@ private struct GridLabel: View {
 
   var body: some View {
     let task = store.task(item.id)
-    let hue = task.map { store.color($0) } ?? .purple
+    let hue = store.color(item)
     let done = task?.done == true
     let tiny = height < 16
     let narrow = width < 82

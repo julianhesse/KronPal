@@ -14,7 +14,7 @@ import XCTest
     let fake = FakeCalendarService()
     let s = Store(service: fake)
     fake.reminders = [WorkItem(title: "Test", touched: s.now, reminderID: "test")]
-    await s.connect()
+    await s.connect(.reminders)
     s.start(s.data.tasks[0])
     fake.reminders[0].done = true
     await s.refreshConnection()
@@ -25,7 +25,7 @@ import XCTest
     let fake = FakeCalendarService()
     let s = Store(service: fake)
     fake.reminders = [WorkItem(title: "Test", touched: s.now, reminderID: "test")]
-    await s.connect()
+    await s.connect(.reminders)
     s.delete(try XCTUnwrap(s.data.tasks.first))
     await s.refreshConnection()
     s.undo()
@@ -36,7 +36,7 @@ import XCTest
     let fake = FakeCalendarService()
     let s = Store(service: fake)
     fake.reminders = [WorkItem(title: "Test", touched: s.now, reminderID: "test")]
-    await s.connect()
+    await s.connect(.reminders)
     s.delete(try XCTUnwrap(s.data.tasks.first))
     await s.refreshConnection()
     XCTAssertTrue(s.data.tasks.isEmpty)
@@ -51,7 +51,7 @@ import XCTest
     let fake = FakeCalendarService()
     let s = Store(clock: AppClock(read: { time }), service: fake)
     fake.reminders = [WorkItem(title: "Test", touched: time, reminderID: "test")]
-    await s.connect()
+    await s.connect(.reminders)
     s.start(s.data.tasks[0])
     time += 600
     fake.reminders[0].done = true
