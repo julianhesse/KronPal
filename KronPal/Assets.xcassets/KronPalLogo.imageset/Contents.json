@@ -3,6 +3,16 @@
     {
       "filename" : "KronPal-Logo.png",
       "idiom" : "universal"
+    },
+    {
+      "appearances" : [
+        {
+          "appearance" : "luminosity",
+          "value" : "dark"
+        }
+      ],
+      "filename" : "KronPal-Logo-Dark.png",
+      "idiom" : "universal"
     }
   ],
   "info" : {
