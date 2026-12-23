@@ -63,9 +63,12 @@ struct ProjectDetail: View {
             select(event.keyCode == 125 ? 1 : -1)
             return true
           }
-          guard let task = store.task(selected), task.projectID == project.id,
-            flags.isEmpty || flags == .shift
-          else { return false }
+          guard let task = store.task(selected), task.projectID == project.id else { return false }
+          if [125, 126].contains(event.keyCode), flags == .option {
+            store.shift(task, event.keyCode == 125 ? 1 : -1)
+            return true
+          }
+          guard flags.isEmpty || flags == .shift else { return false }
           switch event.keyCode {
           case 48: move(task, out: flags == .shift)
           case 51, 117: remove(task)

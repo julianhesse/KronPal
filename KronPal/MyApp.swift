@@ -41,7 +41,10 @@ import SwiftUI
       }
       .defaultLaunchBehavior(.presented).windowStyle(.hiddenTitleBar).defaultSize(
         width: 1440, height: 900
-      ).commands { UndoCommands(store: store) }
+      ).commands {
+        UndoCommands(store: store)
+        PipCommands(store: store)
+      }
       Settings { Preferences().environment(store).preferredColorScheme(.dark) }
       MenuBarExtra {
         MenuActions().environment(store)
@@ -66,6 +69,7 @@ import SwiftUI
         }
         Button(store.running ? "Pause" : "Resume") { store.toggleTimer() }
         Button("Complete") { store.complete() }
+        PipMenuButton()
       }
       Button("Open KronPal") {
         openWindow(id: "main")
