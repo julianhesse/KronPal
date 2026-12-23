@@ -114,10 +114,12 @@ struct TaskRow: View {
   var subtitle: String? = nil
   var trailing: String? = nil
   var title: String? = nil
+  var willToggle: () -> Void = {}
   var body: some View {
     let hue = store.color(task)
     HStack(spacing: 10) {
       Button {
+        willToggle()
         store.toggleDone(task)
       } label: {
         Image(systemName: task.done ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
@@ -143,12 +145,31 @@ struct NoteRow: View {
   @Environment(Store.self) var store
   var note: Note
   @State private var hover = false
+  /// The text being edited, nil while the note is only shown.
+  @State private var draft: String?
+  @FocusState private var writing: Bool
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
-      Image(systemName: "pencil").foregroundStyle(KP.secondary)
-      Text(note.text).fixedSize(horizontal: false, vertical: true)
+      Button(action: edit) {
+        Image(systemName: "pencil").foregroundStyle(draft == nil ? KP.secondary : KP.focus)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).help("Edit note").accessibilityLabel("Edit note")
+      if draft != nil {
+        TextField(
+          "Note", text: Binding(get: { draft ?? "" }, set: { if draft != nil { draft = $0 } }),
+          axis: .vertical
+        ).textFieldStyle(.plain).focused($writing).onAppear { writing = true }
+          .onSubmit(save)
+          .onChange(of: writing) { if !writing { save() } }
+          #if os(macOS)
+            .onExitCommand { draft = nil }
+          #endif
+      } else {
+        Text(note.text).fixedSize(horizontal: false, vertical: true)
+          .onTapGesture(count: 2, perform: edit)
+      }
       Spacer(minLength: 0)
-      if hover {
+      if hover && draft == nil {
         Button {
           store.deleteNote(note)
         } label: {
@@ -157,7 +178,19 @@ struct NoteRow: View {
       }
     }.font(.system(size: 14)).padding(11).background(
       KP.raised, in: RoundedRectangle(cornerRadius: 10)
-    ).onHover { hover = $0 }.contextMenu { Button("Delete") { store.deleteNote(note) } }
+    ).overlay {
+      if draft != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(KP.focus) }
+    }.onHover { hover = $0 }.contextMenu {
+      Button("Edit", action: edit)
+      Button("Delete") { store.deleteNote(note) }
+    }
+  }
+  private func edit() { if draft == nil { draft = note.text } }
+  /// Runs on Return and when the field loses focus. An emptied note keeps its old text.
+  private func save() {
+    guard let draft else { return }
+    self.draft = nil
+    store.editNote(note, draft)
   }
 }
 struct SegmentedBar: View {
