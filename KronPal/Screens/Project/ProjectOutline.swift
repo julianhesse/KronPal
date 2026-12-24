@@ -115,6 +115,12 @@ extension ProjectDetail {
         )
         .font(.system(size: 13, weight: .semibold)).foregroundStyle(KP.secondary).frame(width: 16)
         Text(group.name).font(.system(size: 16, weight: .regular)).help(group.name)
+        let finished = !roots.isEmpty && roots.allSatisfy(\.done)
+        Image(systemName: "checkmark.circle.fill").font(.system(size: 14))
+          .foregroundStyle(project.color.ink).scaleEffect(finished ? 1 : 0.2)
+          .opacity(finished ? 1 : 0).burst(project.color.ink, on: finished ? 1 : 0)
+          .animation(KP.motion(.spring(duration: 0.35, bounce: 0.5)), value: finished)
+          .accessibilityHidden(true)
         Spacer(minLength: 4)
         Text("\(roots.filter(\.done).count) of \(roots.count) done, " + time).font(
           .system(size: 13)

@@ -92,6 +92,7 @@ extension Store {
       copy.tasks.insert(item, at: min(slot.index, copy.tasks.count))
     }
     data = copy
+    celebration = nil
     if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
     for slot in slots {
       guard let item = slot.item, let was = old[item.id], was.done != item.done else { continue }

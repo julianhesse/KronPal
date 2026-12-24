@@ -16,7 +16,11 @@ import SwiftUI
     let initial = Store.launch()
     _store = State(initialValue: initial)
     initial.onComplete = { [weak initial] in
-      Feedback.completed($0, sound: initial?.data.sounds ?? false)
+      guard let data = initial?.data else { return }
+      Feedback.completed($0, finished: $1?.milestone, style: data.sounds ? data.soundStyle : nil)
+    }
+    initial.onReminder = { [weak initial] in
+      if let sound = initial?.data.reminderSound { Feedback.play(sound) }
     }
     ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { _ in
       initial.tick()

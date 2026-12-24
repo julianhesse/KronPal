@@ -59,6 +59,7 @@ struct ContentView: View {
       } message: { _ in
         Text(store.awayMessage)
       }
+      .overlay { CelebrationOverlay() }
       .overlay(alignment: .top) {
         if let message = store.errorMessage {
           HStack(spacing: 12) {

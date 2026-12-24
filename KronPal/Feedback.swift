@@ -21,25 +21,41 @@ enum Feedback {
 
   private static var streak = 0
   private static var last = Date.distantPast
-  /// Several completions in a row climb up the scale.
-  static func completed(_ item: WorkItem, sound: Bool) {
+  /// Several completions in a row climb up the scale. Without a style it stays silent.
+  static func completed(
+    _ item: WorkItem, finished: Celebration.Milestone?, style: SoundStyle?
+  ) {
     tap(.levelChange)
     let now = Date()
     streak = now.timeIntervalSince(last) < 5 ? streak + 1 : 0
     last = now
-    guard sound else { return }
+    guard let style else { return }
+    let step = min(streak, Chime.scale.count - 1)
+    switch finished {
+    case .project: play(style, .project)
+    case .group: play(style, .group)
+    case nil: play(style, item.parentID == nil ? .task(step) : .subtask(step))
+    }
+  }
+  static func play(_ style: SoundStyle, _ cue: SoundCue) {
     #if os(macOS)
-      let step = Chime.scale[min(streak, Chime.scale.count - 1)]
-      // A subtask is one note, a whole task gets a second one on top.
-      playing?.stop()
-      playing = NSSound(data: Chime.wav(item.parentID == nil ? [step, step + 7] : [step]))
-      playing?.play()
+      play(style.sound(cue))
+    #endif
+  }
+  static func play(_ reminder: ReminderSound) {
+    #if os(macOS)
+      play(reminder.sound)
     #endif
   }
 
   #if os(macOS)
     /// Sounds stop when nothing holds on to them.
     private static var playing: NSSound?
+    private static func play(_ sound: NSSound?) {
+      playing?.stop()
+      playing = sound
+      playing?.play()
+    }
     private static func tap(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
       NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
@@ -49,15 +65,91 @@ enum Feedback {
   #endif
 }
 
+/// What a sound is for. Steps climb the scale.
+enum SoundCue {
+  case subtask(Int), task(Int), group, project
+}
+
+/// The sets to pick from in Settings. All but the marimba are files in the Sounds folder, made by
+/// Tools/make-sounds.py.
+enum SoundStyle: String, Codable, CaseIterable {
+  case marimba, felt, cedar, dew, porcelain, velvet
+
+  var name: String {
+    switch self {
+    case .marimba: "Marimba"
+    case .felt: "Felt Piano"
+    case .cedar: "Cedar"
+    case .dew: "Dew"
+    case .porcelain: "Porcelain"
+    case .velvet: "Velvet"
+    }
+  }
+  func file(_ cue: SoundCue) -> URL? {
+    let name =
+      switch cue {
+      case .subtask(let step): "subtask-\(step)"
+      case .task(let step): "task-\(step)"
+      case .group: "group"
+      case .project: "project"
+      }
+    return Bundle.main.url(forResource: "\(rawValue)-\(name)", withExtension: "m4a")
+  }
+  #if os(macOS)
+    func sound(_ cue: SoundCue) -> NSSound? {
+      guard self == .marimba else {
+        return file(cue).flatMap { NSSound(contentsOf: $0, byReference: false) }
+      }
+      return NSSound(data: Chime.wav(cue))
+    }
+  #endif
+}
+
+/// Calm chimes that say the timer still runs. Files in the Sounds folder, like the sets above.
+enum ReminderSound: String, Codable, CaseIterable {
+  case bowl, clock, mist, willow, bronze
+  static let standard = Self.bowl
+  /// Minutes to pick from in Settings.
+  static let intervals = [5, 10, 15, 20, 25, 30, 45, 60]
+
+  var name: String {
+    switch self {
+    case .bowl: "Singing Bowl"
+    case .clock: "Distant Clock"
+    case .mist: "Mist"
+    case .willow: "Willow"
+    case .bronze: "Bronze Bell"
+    }
+  }
+  #if os(macOS)
+    var sound: NSSound? {
+      Bundle.main.url(forResource: "reminder-\(rawValue)", withExtension: "m4a")
+        .flatMap { NSSound(contentsOf: $0, byReference: false) }
+    }
+  #endif
+}
+
 /// Short, soft notes, like a small marimba.
 enum Chime {
+  static func wav(_ cue: SoundCue) -> Data {
+    switch cue {
+    case .subtask(let step): wav([scale[step]])
+    // A whole task gets a second note on top.
+    case .task(let step): wav([scale[step], scale[step] + 7])
+    case .group: wav([0, 4, 7, 12], gap: 0.09, tail: 0.9, decay: 6)
+    case .project: wav([-12, -5, 0, 4, 7, 12, 16], gap: 0.12, tail: 1.6, decay: 3.5)
+    }
+  }
+
   /// Semitones of a pentatonic scale. Any of them sound good after each other.
   static let scale = [0, 2, 4, 7, 9, 12]
 
   /// A mono 16-bit WAV file with the notes shortly after each other.
-  static func wav(_ semitones: [Int], rate: Int = 44_100) -> Data {
-    let gap = 0.075
-    let length = 0.5 + gap * Double(semitones.count - 1)
+  static func wav(
+    _ semitones: [Int], gap: Double = 0.075, tail: Double = 0.5, decay: Double = 11,
+    rate: Int = 44_100
+  ) -> Data {
+    let length = tail + gap * Double(semitones.count - 1)
     var samples = [Double](repeating: 0, count: Int(length * Double(rate)))
     for (i, semitone) in semitones.enumerated() {
       let pitch = 2 * Double.pi * 587.33 * pow(2, Double(semitone) / 12)
@@ -66,7 +158,7 @@ enum Chime {
         // A short attack and a fade at the very end, so nothing clicks.
         let edge = min(1, max(0, t) / 0.004) * min(1, Double(samples.count - n) / 1_000)
         samples[n] +=
-          0.14 * edge * (sin(pitch * t) * exp(-t * 11) + 0.25 * sin(pitch * 4 * t) * exp(-t * 45))
+          0.14 * edge * (sin(pitch * t) * exp(-t * decay) + 0.25 * sin(pitch * 4 * t) * exp(-t * 45))
       }
     }
     var data = Data()
