@@ -5,6 +5,7 @@ struct ProjectPanel: View {
   let add: () -> Void
   @Environment(Store.self) private var store
   @State private var hovering = false
+  @State private var linger = DoneLinger()
   var sessions: [WorkItem] {
     store.upcoming.compactMap { item in
       if case .task(let task) = item, task.projectID == project.id { return task }
@@ -21,12 +22,16 @@ struct ProjectPanel: View {
         }
         VStack(alignment: .leading, spacing: 8) {
           Text("Next sessions")
-          if sessions.isEmpty { hint("No upcoming sessions") }
-          ForEach(sessions.prefix(2)) { task in
+          let rows = linger.rows(sessions, store: store) { $0 }.prefix(2)
+          if rows.isEmpty { hint("No upcoming sessions") }
+          ForEach(rows) { task in
             TaskRow(
               task: task, subtitle: task.start.map(store.sessionLabel),
               title: task.title.replacingOccurrences(
-                of: "Practice problems, set", with: "Practice, set"))
+                of: "Practice problems, set", with: "Practice, set"),
+              willToggle: {
+                linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
+              })
           }
         }
         VStack(alignment: .leading, spacing: 8) {

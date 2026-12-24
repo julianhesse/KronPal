@@ -233,6 +233,23 @@
       XCTAssertNil(popover)
       XCTAssertEqual(store.task(id)?.title, "New name")
     }
+    func testCircleInTheCalendarCompletes() async throws {
+      let id = try XCTUnwrap(
+        store.data.tasks.first { $0.title == "Practice problems, set 3" }?.id)
+      // Today 13:00 to 14:30.
+      await click(191, 506)
+      image("circle")
+      XCTAssertEqual(store.task(id)?.done, true)
+      XCTAssertNil(popover)
+      await click(191, 506)
+      XCTAssertEqual(store.task(id)?.done, false)
+      await drag(CGPoint(x: 191, y: 506), CGPoint(x: 191, y: 570), name: "circle-drag")
+      XCTAssertEqual(store.task(id)?.done, false, "Dragging by the circle moves the task")
+      XCTAssertEqual(store.task(id)?.start, store.day(0).addingTimeInterval(14 * 3600))
+      await click(230, 594)
+      XCTAssertNotNil(popover, "The rest of the block still opens the task")
+      XCTAssertEqual(store.task(id)?.done, false)
+    }
     func testEventAndSidePanelOpenPopovers() async {
       await click(230, 390)
       image("event")

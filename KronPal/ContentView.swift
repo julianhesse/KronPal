@@ -16,28 +16,36 @@ struct ContentView: View {
     }.foregroundStyle(.white).background(.black).ignoresSafeArea()
       .frame(minWidth: 1080, minHeight: 680)
       .overlay(alignment: .bottom) {
-        if store.screen != .focus, store.lastCompleted != nil, let next = store.next {
-          HStack(spacing: 14) {
-            switch next {
-            case .task(let task):
-              Text("Next: " + task.title)
-              PillButton(title: "Start", fill: KP.focus, ink: .black) {
-                store.start(task)
-                store.screen = .focus
+        // The stack stays, so that what it holds can move in and out.
+        ZStack {
+          if store.screen != .focus, store.lastCompleted != nil, let next = store.next {
+            HStack(spacing: 14) {
+              switch next {
+              case .task(let task):
+                Text("Next: " + task.title)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) {
+                  store.start(task)
+                  store.screen = .focus
+                }
+              case .event(let event):
+                Text("Next: " + event.title + " at " + KP.time(event.start))
+                if store.leaveTime(event) < event.start {
+                  Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
+                }
               }
-            case .event(let event):
-              Text("Next: " + event.title + " at " + KP.time(event.start))
-              if store.leaveTime(event) < event.start {
-                Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
-              }
-            }
-            Button {
-              store.lastCompleted = nil
-            } label: {
-              Image(systemName: "xmark")
-            }.buttonStyle(.plain).help("Dismiss")
-          }.padding(14).background(KP.raised, in: RoundedRectangle(cornerRadius: 14)).padding(20)
-        }
+              Button {
+                store.lastCompleted = nil
+              } label: {
+                Image(systemName: "xmark")
+              }.buttonStyle(.plain).help("Dismiss")
+            }.padding(14).background(KP.raised, in: RoundedRectangle(cornerRadius: 14)).padding(20)
+              .transition(
+                KP.motion(.default) == nil
+                  ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+          }
+        }.animation(
+          .spring(duration: 0.4, bounce: 0.25),
+          value: store.screen != .focus && store.lastCompleted != nil && store.next != nil)
       }
       .alert(
         "Were you still working?",
@@ -107,7 +115,9 @@ struct Sidebar: View {
         if let project {
           let progress = store.progress(project)
           Text("\(progress.total-progress.done)").font(.system(size: 12)).foregroundStyle(
-            KP.secondary)
+            KP.secondary
+          ).contentTransition(.numericText(value: Double(progress.total - progress.done)))
+            .animation(KP.motion(.snappy), value: progress.total - progress.done)
         }
       }.padding(.horizontal, 9).frame(height: 32).background(
         store.screen == screen ? KP.control : .clear, in: RoundedRectangle(cornerRadius: 8)
@@ -161,6 +171,7 @@ struct Sidebar: View {
           GeometryReader { g in
             Capsule().fill(KP.control).overlay(alignment: .leading) {
               Capsule().fill(KP.focus).frame(width: g.size.width * (1 - store.fraction))
+                .animation(KP.motion(.smooth(duration: 0.4)), value: store.planned)
             }
           }.frame(height: 4)
         }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture

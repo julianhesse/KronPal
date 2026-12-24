@@ -83,7 +83,8 @@
             store.completeStep()
           } label: {
             Image(systemName: steps.next == nil ? "checkmark.circle.fill" : "circle")
-              .font(.system(size: 16)).frame(width: 22, height: 30).contentShape(Rectangle())
+              .font(.system(size: 16)).burst(hue.ink, on: steps.done)
+              .frame(width: 22, height: 30).contentShape(Rectangle())
           }.disabled(steps.next == nil).help("Complete subtask")
             .accessibilityLabel(steps.next.map { "Complete " + $0.title } ?? "All subtasks done")
           Menu {
@@ -97,6 +98,8 @@
               }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).clipped()
                 .animation(.easeOut(duration: 0.2), value: steps.next?.id)
               Text("\(steps.done) of \(steps.total)").monospacedDigit().fixedSize()
+                .contentTransition(.numericText(value: Double(steps.done)))
+                .animation(KP.motion(.snappy), value: steps.done)
               Image(systemName: "chevron.up.chevron.down").font(
                 .system(size: 10, weight: .semibold))
             }.contentShape(Rectangle())
@@ -241,13 +244,16 @@
         Circle().inset(by: line / 2).trim(from: 0, to: store.fraction)
           .stroke(store.running ? KP.focus : KP.warning, lineWidth: line)
           .rotationEffect(.degrees(-90))
+          .animation(KP.motion(.smooth(duration: 0.5)), value: store.planned)
         Button {
           store.toggleTimer()
         } label: {
           Image(systemName: store.running ? "pause.fill" : "play.fill").font(.system(size: icon))
+            .contentTransition(.symbolEffect(.replace))
+            .animation(KP.motion(.snappy(duration: 0.25)), value: store.running)
             .foregroundStyle(.black).frame(width: button, height: button)
             .background(KP.focus, in: Circle()).contentShape(Circle())
-        }.help(store.running ? "Pause" : "Resume")
+        }.buttonStyle(PressStyle()).help(store.running ? "Pause" : "Resume")
           .accessibilityLabel(store.running ? "Pause" : "Resume")
       }.frame(width: side, height: side)
     }
@@ -255,7 +261,7 @@
     private func finishedMark(_ side: CGFloat, icon: CGFloat) -> some View {
       Image(systemName: "checkmark").font(.system(size: icon, weight: .semibold))
         .foregroundStyle(.black).frame(width: side, height: side)
-        .background(KP.focus, in: Circle()).accessibilityHidden(true)
+        .background(KP.focus, in: Circle()).popIn(KP.focus).accessibilityHidden(true)
     }
 
     private var doneKey: some View {
@@ -277,7 +283,7 @@
           .frame(width: width).frame(maxWidth: width == nil ? .infinity : nil, maxHeight: .infinity)
           .background(fill, in: RoundedRectangle(cornerRadius: 10))
           .contentShape(RoundedRectangle(cornerRadius: 10))
-      }.help(label).accessibilityLabel(label)
+      }.buttonStyle(PressStyle()).help(label).accessibilityLabel(label)
     }
 
     private func corner(_ icon: String, _ label: String, action: @escaping () -> Void) -> some View

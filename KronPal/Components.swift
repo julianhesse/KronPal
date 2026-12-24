@@ -78,7 +78,7 @@ struct PillButton: View {
         if !title.isEmpty { Text(title) }
       }.font(.system(size: 14, weight: .medium)).padding(.horizontal, 14).frame(height: 32)
         .foregroundStyle(ink).background(fill, in: Capsule())
-    }.buttonStyle(.plain)
+    }.buttonStyle(PressStyle())
   }
 }
 struct TaskRow: View {
@@ -95,9 +95,8 @@ struct TaskRow: View {
         willToggle()
         store.toggleDone(task)
       } label: {
-        Image(systemName: task.done ? "checkmark.circle.fill" : "circle").font(.system(size: 16))
-          .foregroundStyle(hue.ink)
-      }.buttonStyle(.plain).help(task.done ? "Reopen" : "Complete")
+        DoneMark(done: task.done, color: hue.ink)
+      }.buttonStyle(PressStyle()).help(task.done ? "Reopen" : "Complete")
         .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 0) {
         Text(title ?? task.title).lineLimit(1)
@@ -111,7 +110,8 @@ struct TaskRow: View {
       Text(trailing ?? KP.duration(task.minutes)).lineLimit(1)
     }.font(.system(size: 14)).padding(.horizontal, 11).frame(height: subtitle == nil ? 32 : 47)
       .foregroundStyle(task.done ? KP.secondary : hue.ink).background(
-        task.done ? KP.surface : hue.tint, in: RoundedRectangle(cornerRadius: 10))
+        task.done ? KP.surface : hue.tint, in: RoundedRectangle(cornerRadius: 10)
+      ).animation(.easeOut(duration: 0.3), value: task.done)
   }
 }
 struct NoteRow: View {
@@ -144,7 +144,7 @@ struct NoteRow: View {
       Spacer(minLength: 0)
       if hover && draft == nil {
         Button {
-          store.deleteNote(note)
+          delete()
         } label: {
           Image(systemName: "trash")
         }.buttonStyle(.plain).help("Delete note")
@@ -155,8 +155,11 @@ struct NoteRow: View {
       if draft != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(KP.focus) }
     }.onHover { hover = $0 }.contextMenu {
       Button("Edit", action: edit)
-      Button("Delete") { store.deleteNote(note) }
+      Button("Delete") { delete() }
     }
+  }
+  private func delete() {
+    withAnimation(KP.motion(.smooth(duration: 0.25))) { store.deleteNote(note) }
   }
   private func edit() { if draft == nil { draft = note.text } }
   /// Runs on Return and when the field loses focus. An emptied note keeps its old text.
@@ -179,33 +182,41 @@ struct SegmentedBar: View {
           }.clipShape(RoundedRectangle(cornerRadius: 2))
         }
       }
-    }.frame(height: 10)
+    }.frame(height: 10).animation(KP.motion(.smooth(duration: 0.5)), value: value)
   }
 }
 struct TimerControls: View {
   @Environment(Store.self) var store
   var body: some View {
     HStack(spacing: 16) {
-      Button("-5m") { store.adjust(-5) }.frame(width: 48, height: 48).background(
-        KP.raised, in: Circle()
-      ).accessibilityLabel("Remove 5 minutes")
+      Button {
+        store.adjust(-5)
+      } label: {
+        round(Text("-5m"))
+      }.accessibilityLabel("Remove 5 minutes")
       Button {
         store.toggleTimer()
       } label: {
-        Image(systemName: store.running ? "pause.fill" : "play.fill").font(.title2).foregroundStyle(
-          .black
-        ).frame(width: 64, height: 64).background(KP.focus, in: Circle())
+        Image(systemName: store.running ? "pause.fill" : "play.fill").font(.title2)
+          .contentTransition(.symbolEffect(.replace))
+          .animation(KP.motion(.snappy(duration: 0.25)), value: store.running)
+          .foregroundStyle(.black).frame(width: 64, height: 64).background(KP.focus, in: Circle())
       }.accessibilityLabel(store.running ? "Pause" : "Resume")
-      Button("+5m") { store.adjust(5) }.frame(width: 48, height: 48).background(
-        KP.raised, in: Circle()
-      ).accessibilityLabel("Add 5 minutes")
+      Button {
+        store.adjust(5)
+      } label: {
+        round(Text("+5m"))
+      }.accessibilityLabel("Add 5 minutes")
       Button {
         store.complete()
       } label: {
-        Image(systemName: "checkmark").frame(width: 48, height: 48).background(
-          KP.raised, in: Circle())
+        round(Image(systemName: "checkmark"))
       }.help("Complete").accessibilityLabel("Complete task")
-    }.buttonStyle(.plain).font(.system(size: 14, weight: .medium)).disabled(store.current == nil)
+    }.buttonStyle(PressStyle()).font(.system(size: 14, weight: .medium))
+      .disabled(store.current == nil)
+  }
+  private func round(_ label: some View) -> some View {
+    label.frame(width: 48, height: 48).background(KP.raised, in: Circle()).contentShape(Circle())
   }
 }
 struct CapacityView: View {
@@ -244,7 +255,7 @@ struct CapacityView: View {
             }.clipShape(RoundedRectangle(cornerRadius: 2))
           }
         }
-      }.frame(height: 10)
+      }.frame(height: 10).animation(KP.motion(.smooth(duration: 0.4)), value: c.minutes)
       if !c.over {
         Text("The last " + KP.duration(total - c.limit) + " stays open as buffer").font(
           .system(size: 12)

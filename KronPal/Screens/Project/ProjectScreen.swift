@@ -180,6 +180,8 @@ struct ProjectDetail: View {
           Text("Tasks done")
           Spacer()
           Text("\(summary.done) of \(summary.total)").foregroundStyle(KP.secondary)
+            .contentTransition(.numericText(value: Double(summary.done)))
+            .animation(KP.motion(.snappy), value: summary.done)
         }
         SegmentedBar(
           count: segments, value: Double(segments * summary.done) / Double(max(1, summary.total)),

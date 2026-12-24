@@ -74,9 +74,13 @@ struct FocusScreen: View {
       Circle().inset(by: width / 2).trim(from: 0, to: store.fraction)
         .stroke(store.running ? KP.focus : KP.warning, lineWidth: width)
         .rotationEffect(.degrees(-90))
+        .animation(KP.motion(.smooth(duration: 0.5)), value: store.planned)
+        .animation(.easeOut(duration: 0.25), value: store.running)
       VStack(spacing: 5 * scale) {
         Text(store.timerText).font(.system(size: 92 * scale, weight: .bold))
           .monospacedDigit().tracking(scale).lineLimit(1).minimumScaleFactor(0.45)
+          .contentTransition(.numericText())
+          .animation(KP.motion(.snappy(duration: 0.3)), value: store.planned)
         Text(store.focusCaption)
           .font(.system(size: 18 * scale, weight: store.running ? .regular : .semibold))
           .foregroundStyle(store.running ? KP.secondary : KP.warning)
@@ -87,19 +91,12 @@ struct FocusScreen: View {
 
 private struct FocusChooser: View {
   @Environment(Store.self) var store
-  @Environment(\.accessibilityReduceMotion) var reduceMotion
-  @State private var appeared = false
 
   var body: some View {
     VStack(spacing: 16) {
       if let finished = store.lastCompleted {
         Image(systemName: "checkmark.circle.fill").font(.system(size: 72)).foregroundStyle(KP.focus)
-          .scaleEffect(appeared || reduceMotion ? 1 : 0.55)
-          .onAppear {
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.45, bounce: 0.35)) {
-              appeared = true
-            }
-          }
+          .popIn(KP.focus)
         Text("Completed").font(.title)
         Text(finished.title).lineLimit(2).help(finished.title)
         if let next = store.next {

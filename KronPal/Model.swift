@@ -79,6 +79,8 @@ struct Journal: Codable {
   var closeMinute = 1110
   /// Multiplies how fast a list scrolls while something is dragged near its edge.
   var dragScrollSpeed = 1.0
+  /// Plays a note when a task is completed.
+  var sounds = true
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   /// Reminders deleted here only. They stay in Apple Reminders but are not imported again.
@@ -97,6 +99,7 @@ extension Journal {
     openMinute = try c.decode(Int.self, forKey: .openMinute)
     closeMinute = try c.decode(Int.self, forKey: .closeMinute)
     dragScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .dragScrollSpeed) ?? 1
+    sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? true
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
     if let saved = try c.decodeIfPresent(SyncSettings.self, forKey: .sync) {
@@ -137,6 +140,8 @@ struct AppClock {
   var service: any CalendarService
   var lastCompleted: WorkItem?
   var history = UndoHistory()
+  /// Runs when the user completes a task, wherever they did it.
+  @ObservationIgnored var onComplete: (WorkItem) -> Void = { _ in }
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, service: any CalendarService
@@ -308,7 +313,10 @@ struct AppClock {
         $0.touched = now
       }
     }
-    if let changed = task(item.id) { syncCompletion(changed) }
+    if let changed = task(item.id) {
+      if changed.done { onComplete(changed) }
+      syncCompletion(changed)
+    }
   }
   func update(_ id: UUID, _ change: (inout WorkItem) -> Void) {
     guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return }

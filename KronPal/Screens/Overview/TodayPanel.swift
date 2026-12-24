@@ -3,6 +3,7 @@ import SwiftUI
 struct TodayPanel: View {
   @Environment(Store.self) var store
   @Environment(TaskEditor.self) var editor
+  @State private var linger = DoneLinger()
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 23) {
@@ -41,17 +42,24 @@ struct TodayPanel: View {
   func section(_ title: String, _ tasks: [WorkItem], empty: String, subtitle: (WorkItem) -> String)
     -> some View
   {
-    VStack(alignment: .leading, spacing: 8) {
+    let rows = linger.rows(tasks, in: title, store: store) { $0 }
+    return VStack(alignment: .leading, spacing: 8) {
       Text(title).padding(.bottom, 2)
-      if tasks.isEmpty { Text(empty).font(.system(size: 13)).foregroundStyle(KP.secondary) }
-      ForEach(tasks.map { ($0, subtitle($0)) }, id: \.0.id) { task, detail in
+      if rows.isEmpty { Text(empty).font(.system(size: 13)).foregroundStyle(KP.secondary) }
+      ForEach(rows.map { ($0, linger.detail($0.id) ?? subtitle($0)) }, id: \.0.id) { task, detail in
         let remaining = max(0, task.minutes - Int(store.invested(task.id) / 60))
         TaskRow(
           task: task, subtitle: detail, trailing: KP.duration(remaining),
           title: task.title.replacingOccurrences(
-            of: "Practice problems, set", with: "Practice, set")
+            of: "Practice problems, set", with: "Practice, set"),
+          willToggle: {
+            linger.willToggle(
+              task, in: title, at: rows.firstIndex { $0.id == task.id } ?? 0, detail: detail)
+          }
         )
         .fontWeight(.regular).contentShape(Rectangle()).onTapGesture {
+          // A task just ticked off is about to leave and would take the popover with it.
+          guard !task.done else { return }
           editor.open(TaskDraft(task, store: store), at: .panel(task.id), in: store)
         }.help(task.title).taskPopover(.panel(task.id), edge: .leading)
       }

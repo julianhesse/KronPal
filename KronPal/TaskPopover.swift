@@ -238,7 +238,7 @@ struct TaskPopover: View {
           Spacer()
           Button(task.done ? "Reopen" : "Complete") {
             editor.close(in: store)
-            store.toggleDone(task)
+            withAnimation(KP.motion(.smooth(duration: 0.35))) { store.toggleDone(task) }
           }
           if !task.done {
             Button("Start focus") {

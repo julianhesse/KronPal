@@ -55,7 +55,7 @@ struct HourGrid: View {
         ScrollView {
           HStack(spacing: 0) {
             gutter
-            row(columns, width: width) { DayColumn(date: $0, days: count) }
+            row(columns, width: width) { DayColumn(date: $0, days: count, strip: strip) }
               .coordinateSpace(.named(Self.space))
           }.frame(height: Self.hour * 24)
         }.scrollPosition($vertical)
@@ -212,6 +212,8 @@ private struct DayColumn: View {
   let date: Date
   /// Number of visible days, the limit for dragging sideways.
   let days: Int
+  /// Only read when a task is pressed, so scrolling does not redraw the column.
+  let strip: StripScroll
   @State private var selection: SlotSelection?
   @State private var ignoring = false
   private var hour: CGFloat { HourGrid.hour }
@@ -229,7 +231,10 @@ private struct DayColumn: View {
           let top = y(p.item.start)
           let height = max(1, y(p.item.end) - top - 2)
           let width = g.size.width / CGFloat(p.columns)
-          block(p.item, top: top, height: height, width: width - 6, column: g.size.width)
+          block(
+            p.item, left: CGFloat(p.column) * width + 3, top: top, height: height,
+            width: width - 6, column: g.size.width
+          )
             .frame(width: max(1, width - 6), height: height)
             .offset(x: CGFloat(p.column) * width + 3, y: top + 1)
         }
@@ -258,7 +263,9 @@ private struct DayColumn: View {
         ignoring = editor.justClosed || editor.draft != nil
       }
       guard !ignoring else { return }
-      selection = SlotSelection(from: value.startLocation.y, to: value.location.y, hour: hour)
+      let next = SlotSelection(from: value.startLocation.y, to: value.location.y, hour: hour)
+      if selection != nil, selection != next { Feedback.snap() }
+      selection = next
     }.onEnded { _ in
       defer {
         selection = nil
@@ -327,7 +334,8 @@ private struct DayColumn: View {
   }
 
   @ViewBuilder private func block(
-    _ item: AgendaItem, top: CGFloat, height: CGFloat, width: CGFloat, column: CGFloat
+    _ item: AgendaItem, left: CGFloat, top: CGFloat, height: CGFloat, width: CGFloat,
+    column: CGFloat
   ) -> some View {
     let range = store.timeRange(item)
     let label = GridLabel(item: item, height: height, width: width, range: range)
@@ -336,6 +344,11 @@ private struct DayColumn: View {
     case .task(let task):
       let place = TaskEditor.Anchor.block(task.id, date)
       let open = { editor.open(TaskDraft(task, store: store), at: place, in: store) }
+      let mark = MarkLayout(width: width, height: height).target.offsetBy(dx: left, dy: top + 1)
+      let toggle = {
+        editor.close(in: store)
+        store.toggleDone(task)
+      }
       let selected = editor.selected == task.id
       let edge = min(7, height / 4)
       label.overlay {
@@ -373,9 +386,17 @@ private struct DayColumn: View {
           }.allowsHitTesting(false)
         }
       #endif
-      .gesture(change(task, top: top, height: height, edge: edge, column: column, open: open))
+      .gesture(
+        change(task, top: top, height: height, edge: edge, column: column) { point in
+          // The place inside the day, also when the days were still gliding under the pointer.
+          let place = Double(point.x / column) + drag.pressedDays
+          let x = CGFloat(place - floor(place)) * column
+          if mark.contains(CGPoint(x: x, y: point.y)) { toggle() } else { open() }
+        }
+      )
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
       .accessibilityAction(.default, open)
+      .accessibilityAction(named: task.done ? "Reopen" : "Complete", toggle)
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
       EventButton(event: event) { label }.help(item.label + " · " + range)
@@ -396,7 +417,7 @@ private struct DayColumn: View {
 
   private func change(
     _ task: WorkItem, top: CGFloat, height: CGFloat, edge: CGFloat, column: CGFloat,
-    open: @escaping () -> Void
+    click: @escaping (CGPoint) -> Void
   ) -> some Gesture {
     func next(_ value: DragGesture.Value) -> BlockDrag.Preview? {
       preview(
@@ -406,6 +427,7 @@ private struct DayColumn: View {
     var followed: Bool { drag.followed && editor.selected == task.id }
     return DragGesture(minimumDistance: 0, coordinateSpace: .named(HourGrid.space))
       .onChanged { value in
+        if value.translation == .zero { drag.pressedDays = strip.days }
         let distance = hypot(value.translation.width, value.translation.height)
         guard !followed, drag.preview != nil || distance >= 4 else { return }
         if drag.preview == nil {
@@ -415,7 +437,7 @@ private struct DayColumn: View {
         show(next(value))
       }.onEnded { value in
         guard !followed else { return }
-        guard drag.preview != nil else { return open() }
+        guard drag.preview != nil else { return click(value.startLocation) }
         drop(task, at: next(value))
       }
   }
@@ -439,7 +461,9 @@ private struct DayColumn: View {
       minutes: Double((y - from.y) / hour * 60), calendar: store.calendar)
   }
   private func show(_ next: BlockDrag.Preview?) {
-    if drag.preview != next { drag.preview = next }
+    guard drag.preview != next else { return }
+    if drag.preview != nil { Feedback.snap() }
+    drag.preview = next
   }
   private func drop(_ task: WorkItem, at result: BlockDrag.Preview?) {
     guard drag.preview != nil else { return }
@@ -464,6 +488,23 @@ extension Store {
   }
 }
 
+/// Where the circle of a task sits in its block, for drawing it and for clicks on it.
+private struct MarkLayout {
+  let tiny: Bool, narrow: Bool
+  let size: CGFloat, inset: CGFloat, top: CGFloat
+  /// Reaches the corner of the block, but leaves at least half of its width for opening the task.
+  let target: CGRect
+  init(width: CGFloat, height: CGFloat) {
+    tiny = height < 16
+    narrow = width < 82
+    size = tiny || narrow ? 8 : 11
+    inset = tiny || narrow ? 3 : 7
+    top = min(7, max(0, (height - 15) / 2))
+    target = CGRect(
+      x: 0, y: 0, width: min(width / 2, inset + size + 5), height: min(height, top + size + 6))
+  }
+}
+
 private struct GridLabel: View {
   @Environment(Store.self) var store
   let item: AgendaItem
@@ -484,9 +525,8 @@ private struct GridLabel: View {
     let task = store.task(item.id)
     let hue = store.color(item)
     let done = task?.done == true
-    let tiny = height < 16
-    let narrow = width < 82
-    let inset: CGFloat = narrow || tiny ? 3 : 7
+    let layout = MarkLayout(width: width, height: height)
+    let (tiny, narrow, inset) = (layout.tiny, layout.narrow, layout.inset)
     let shape = RoundedRectangle(cornerRadius: 7)
     if case .event(let event) = item, event.kind != .event {
       Text(item.label).font(.system(size: tiny ? 9 : 12)).lineLimit(1)
@@ -496,8 +536,7 @@ private struct GridLabel: View {
     } else {
       HStack(alignment: .top, spacing: narrow ? 2 : 5) {
         if task != nil {
-          Image(systemName: done ? "circle.fill" : "circle")
-            .font(.system(size: tiny || narrow ? 8 : 11, weight: .medium)).foregroundStyle(hue.ink)
+          DoneMark(done: done, color: hue.ink, size: layout.size, weight: .medium)
         } else {
           Capsule().fill(hue.ink).frame(width: 3)
         }
@@ -508,9 +547,10 @@ private struct GridLabel: View {
             Text(range).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8)
           }
         }.foregroundStyle(done ? KP.secondary : hue.ink)
-      }.padding(.horizontal, inset).padding(.vertical, min(7, max(0, (height - 15) / 2)))
+      }.padding(.horizontal, inset).padding(.vertical, layout.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(done ? KP.raised : hue.tint, in: shape)
+        .animation(KP.motion(.smooth(duration: 0.3)), value: done)
     }
   }
 }
