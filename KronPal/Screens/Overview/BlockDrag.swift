@@ -13,6 +13,8 @@ import SwiftUI
   /// The selected task was pressed while its popover was open. `ResizeArea` handles that press,
   /// so the gesture of the task must not.
   @ObservationIgnored var followed = false
+  /// How far the days were scrolled when a task was pressed.
+  @ObservationIgnored var pressedDays = 0.0
 
   /// The new time after dragging by whole days and minutes, on quarter hours.
   static func result(

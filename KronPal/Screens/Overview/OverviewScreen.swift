@@ -25,6 +25,7 @@ struct OverviewScreen: View {
   @State private var anchor: Date?
   @State private var span = CalendarSpan.week
   @State private var editor = TaskEditor()
+  @Namespace private var picker
   private var first: Date { anchor ?? start(of: span, for: store.today) }
   /// The day that decides which month is named: the middle of a visible week.
   private var date: Date { span == .week ? store.day(3, from: first) : first }
@@ -84,11 +85,16 @@ struct OverviewScreen: View {
             Text(s.rawValue)
               .frame(width: compact ? 47 : 61, height: 26)
               .foregroundStyle(span == s ? .white : KP.secondary)
-              .background(span == s ? KP.control : Color.clear, in: Capsule())
+              .background {
+                if span == s {
+                  Capsule().fill(KP.control).matchedGeometryEffect(id: "span", in: picker)
+                }
+              }
               .contentShape(Capsule())
           }
         }
-      }.padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
+      }.animation(KP.motion(.snappy(duration: 0.25)), value: span)
+        .padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
         .font(.system(size: 13, weight: .medium))
       PillButton(title: "", icon: "chevron.left") { step(-1) }.help("Previous")
       PillButton(title: "Today") { anchor = start(of: span, for: store.today) }
@@ -110,6 +116,7 @@ struct LoadBar: View {
       GeometryReader { g in
         Capsule().fill(c.over ? KP.warning : KP.focus)
           .frame(width: g.size.width * min(1, CGFloat(c.minutes) / CGFloat(max(1, c.limit))))
+          .animation(KP.motion(.smooth(duration: 0.4)), value: c.minutes)
       }
     }.help(KP.duration(c.minutes) + " planned")
   }

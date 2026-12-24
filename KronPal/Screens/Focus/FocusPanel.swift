@@ -23,6 +23,7 @@ private func focusRange(_ start: Date, _ end: Date, _ store: Store) -> String {
 struct FocusPanel: View {
   @Environment(Store.self) var store
   @State private var draft = ""
+  @State private var linger = DoneLinger()
   @FocusState private var writing: Bool
 
   var body: some View {
@@ -46,12 +47,20 @@ struct FocusPanel: View {
           }
           VStack(alignment: .leading, spacing: 8) {
             Text("Next")
-            if store.next == nil { Text("Nothing else scheduled").foregroundStyle(KP.secondary) }
-            ForEach(store.upcoming.prefix(3)) { item in
+            let rows = linger.rows(store.upcoming, store: store, make: AgendaItem.task).prefix(3)
+            if rows.isEmpty { Text("Nothing else scheduled").foregroundStyle(KP.secondary) }
+            ForEach(rows) { item in
               switch item {
               case .task(let task):
-                TaskRow(task: task, subtitle: focusRange(item.start, item.end, store))
-                  .help(task.title).contextMenu { Button("Start focus") { store.start(task) } }
+                TaskRow(
+                  task: task, subtitle: focusRange(item.start, item.end, store),
+                  willToggle: {
+                    linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
+                  }
+                )
+                .help(task.title).contextMenu {
+                  if !task.done { Button("Start focus") { store.start(task) } }
+                }
               case .event(let event): eventRow(event)
               }
             }
@@ -70,7 +79,9 @@ struct FocusPanel: View {
               .textFieldStyle(.plain).focused($writing)
               .onSubmit {
                 let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { store.addNote(text) }
+                if !text.isEmpty {
+                  withAnimation(KP.motion(.smooth(duration: 0.25))) { store.addNote(text) }
+                }
                 draft = ""
                 writing = true
                 Task { @MainActor in

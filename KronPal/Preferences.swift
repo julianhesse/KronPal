@@ -35,6 +35,9 @@ import SwiftUI
           DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
         }
+        Section("Tasks") {
+          Toggle("Play a sound when you complete a task", isOn: $store.data.sounds)
+        }
         Section {
           LabeledContent("Scroll speed while dragging") {
             HStack {
