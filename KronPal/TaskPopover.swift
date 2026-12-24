@@ -271,15 +271,7 @@ struct TaskPopover: View {
   private var projectMenu: some View {
     Menu {
       Button("Inbox") { assign(nil, nil) }
-      ForEach(store.data.projects) { project in
-        if project.groups.count > 1 {
-          Menu(project.name) {
-            ForEach(project.groups) { group in Button(group.name) { assign(project.id, group.id) } }
-          }
-        } else {
-          Button(project.name) { assign(project.id, project.groups.first?.id) }
-        }
-      }
+      ProjectChoices(projects: store.data.projects) { assign($0, $1) }
     } label: {
       let project = store.project(draft.projectID)
       let group = project?.groups.first { $0.id == draft.groupID }

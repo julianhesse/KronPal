@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum Screen: Hashable {
-  case overview, focus
+  case overview, inbox, focus
   case project(UUID)
 }
 struct Project: Codable, Identifiable {
