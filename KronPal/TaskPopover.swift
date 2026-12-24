@@ -98,7 +98,6 @@ extension Store {
     case block(UUID, Date)
     case panel(UUID)
     case row(UUID)
-    case group(UUID)
     /// A new task, attached to the day it was started on.
     case slot(Date)
     case button
@@ -175,39 +174,7 @@ struct TaskPopover: View {
           .padding(.vertical, 10)
       }.fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
       VStack(alignment: .leading, spacing: 8) {
-        if draft.scheduled {
-          HStack {
-            DatePicker("Date", selection: $draft.start, displayedComponents: .date).labelsHidden()
-            Spacer()
-            Button {
-              draft.scheduled = false
-            } label: {
-              Image(systemName: "xmark")
-            }.buttonStyle(.plain).foregroundStyle(.secondary).help("Remove time")
-              .accessibilityLabel("Remove time")
-          }
-          HStack(spacing: 6) {
-            DatePicker("Start", selection: $draft.start, displayedComponents: .hourAndMinute)
-              .labelsHidden()
-            Text("–")
-            DatePicker(
-              "End",
-              selection: Binding(
-                get: { draft.end }, set: { draft.setEnd($0, calendar: store.calendar) }),
-              displayedComponents: .hourAndMinute
-            ).labelsHidden()
-            Spacer()
-            Text(KP.duration(draft.length)).foregroundStyle(.secondary)
-          }
-        } else {
-          Button {
-            draft.length = draft.validEstimate ?? 30
-            draft.scheduled = true
-          } label: {
-            Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
-              .contentShape(Rectangle())
-          }.buttonStyle(.plain)
-        }
+        ScheduleFields(draft: $draft)
       }.padding(.vertical, 10).modifier(PopoverCard())
       VStack(spacing: 8) {
         HStack {
@@ -283,6 +250,47 @@ struct TaskPopover: View {
     if draft.projectID != project || draft.groupID != group { draft.parentID = nil }
     draft.projectID = project
     draft.groupID = group
+  }
+}
+
+/// When a task is planned, or a button to plan it.
+struct ScheduleFields: View {
+  @Environment(Store.self) private var store
+  @Binding var draft: TaskDraft
+  var body: some View {
+    if draft.scheduled {
+      HStack {
+        DatePicker("Date", selection: $draft.start, displayedComponents: .date).labelsHidden()
+        Spacer()
+        Button {
+          draft.scheduled = false
+        } label: {
+          Image(systemName: "xmark")
+        }.buttonStyle(.plain).foregroundStyle(.secondary).help("Remove time")
+          .accessibilityLabel("Remove time")
+      }
+      HStack(spacing: 6) {
+        DatePicker("Start", selection: $draft.start, displayedComponents: .hourAndMinute)
+          .labelsHidden()
+        Text("–")
+        DatePicker(
+          "End",
+          selection: Binding(
+            get: { draft.end }, set: { draft.setEnd($0, calendar: store.calendar) }),
+          displayedComponents: .hourAndMinute
+        ).labelsHidden()
+        Spacer()
+        Text(KP.duration(draft.length)).foregroundStyle(.secondary)
+      }
+    } else {
+      Button {
+        draft.length = draft.validEstimate ?? 30
+        draft.scheduled = true
+      } label: {
+        Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain)
+    }
   }
 }
 

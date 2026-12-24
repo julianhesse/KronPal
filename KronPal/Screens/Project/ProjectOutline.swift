@@ -55,6 +55,9 @@ extension ProjectDetail {
   /// Where the rows open up, nil unless something would land between them.
   private var gap: CGFloat? { dropMark?.edge == nil ? nil : dropLineY }
   var outline: some View {
+    ScrollViewReader { outline(scroller: $0) }
+  }
+  private func outline(scroller: ScrollViewProxy) -> some View {
     ScrollView {
       VStack(spacing: 0) {
         ForEach(project.groups) { group in
@@ -67,7 +70,7 @@ extension ProjectDetail {
               ).makesRoom(at: openGap).dropTarget(self, .group(group.id), group: group.id)
               if !folded.contains(group.id) || !query.isEmpty {
                 if roots.isEmpty {
-                  Button("Add a task") { add(group: group.id, at: .group(group.id)) }.padding(8)
+                  Button("Add a task") { add(to: group.id) }.padding(8)
                     .frame(maxWidth: .infinity).makesRoom(at: openGap)
                     .dropTarget(self, .group(group.id), group: group.id)
                 } else {
@@ -92,6 +95,13 @@ extension ProjectDetail {
           .background(OutlineScrollAnchor(scroll: autoscroll))
         #endif
     }.overlay { OutlineScrollHints(scroll: autoscroll) }
+      .task(id: inline?.id) {
+        guard let id = inline?.id else { return }
+        // The new row has to be laid out first.
+        try? await Task.sleep(for: .milliseconds(30))
+        guard !Task.isCancelled else { return }
+        scroller.scrollTo(OutlineItem.task(id))
+      }
       .task(id: gap) {
         // Passing over rows quickly should not move them. After a drop they close right away.
         if dragging != nil { try? await Task.sleep(for: .milliseconds(120)) }
@@ -124,6 +134,11 @@ extension ProjectDetail {
         .accessibilityAction { toggle(group.id) }
         .onDrag { drag(.group(group.id)) }
       if hovering == group.id {
+        Button {
+          add(to: group.id)
+        } label: {
+          Image(systemName: "plus").contentShape(Rectangle())
+        }.buttonStyle(.plain).help("Add task").accessibilityLabel("Add task")
         Menu {
           groupActions(group)
         } label: {
@@ -136,10 +151,10 @@ extension ProjectDetail {
           DropFrame()
         }
       }.onHover { hover(group.id, $0) }
-      .contextMenu { groupActions(group) }.taskPopover(.group(group.id), edge: .bottom)
+      .contextMenu { groupActions(group) }
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
-    Button("Add task…") { add(group: group.id, at: .group(group.id)) }
+    Button("Add task") { add(to: group.id) }
     Button("Rename group…") { edit(.group(group)) }
     Button("Remove group…") { edit(.remove(group)) }
   }
@@ -180,7 +195,14 @@ extension ProjectDetail {
           let children = store.children(task.id)
           let showAll = all || task.title.localizedCaseInsensitiveContains(query)
           if showAll || matches(task) {
-            row(task, expandable: !children.isEmpty).makesRoom(at: openGap).padding(.vertical, 2.5)
+            Group {
+              if inline?.id == task.id {
+                inlineRow(task)
+              } else {
+                row(task, expandable: !children.isEmpty)
+              }
+            }.taskPopover(.row(task.id), edge: .bottom).id(OutlineItem.task(task.id))
+              .makesRoom(at: openGap).padding(.vertical, 2.5)
               .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
                 if dropMark?.item == .task(task.id), dropMark?.edge != nil {
                   DropLine(edge: dropMark?.edge, position: $dropLineY)
@@ -218,8 +240,15 @@ extension ProjectDetail {
         lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
       }
     )
-      .contentShape(Rectangle()).onTapGesture(count: 2) { edit(task) }
-      .onTapGesture {
+      .contentShape(Rectangle()).onTapGesture {
+        // While typing, one click is enough to go on in another row. A gesture for two clicks would
+        // hold back single ones until it is too late for that.
+        #if os(macOS)
+          let again = (NSApp.currentEvent?.clickCount ?? 1) > 1
+        #else
+          let again = selected == task.id
+        #endif
+        if again || inline != nil { return edit(task) }
         selected = task.id
         searchFocus = false
       }
@@ -261,11 +290,12 @@ extension ProjectDetail {
         }
       }
       .onDrag { drag(.task(task.id)) }
-      .contextMenu { actions(task) }.taskPopover(.row(task.id), edge: .bottom)
+      .contextMenu { actions(task) }
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    Button("Edit task…") { edit(task) }
-    Button("Add subtask…") { add(group: task.groupID, parent: task.id, at: .row(task.id)) }
+    Button("Edit title") { edit(task) }
+    Button("Edit details…") { details(task) }
+    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
     if !task.done { Button("Start focus") { store.focus(on: task) } }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }

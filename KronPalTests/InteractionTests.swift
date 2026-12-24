@@ -49,7 +49,9 @@
       try? await Task.sleep(for: .seconds(seconds))
     }
     /// Points from the top left, like the mockups.
-    private func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+    private func mouse(
+      _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1
+    ) {
       // The test app is not active, and scroll views ignore a first click in an inactive app.
       if let view = window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)) {
         let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
@@ -60,7 +62,7 @@
       let event = NSEvent.mouseEvent(
         with: type, location: NSPoint(x: x, y: 900 - y), modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-        context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
       NSApp.postEvent(event, atStart: false)
     }
     private func click(_ x: CGFloat, _ y: CGFloat) async {
@@ -117,16 +119,20 @@
     }
 
     private var popover: NSWindow? { window.childWindows?.first }
+    /// Return, Escape, Tab, Shift-Tab and Backspace.
+    private static let keyCodes: [Character: UInt16] = [
+      "\r": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
+    ]
     private func type(_ text: String) async {
       for character in text {
         for kind in [NSEvent.EventType.keyDown, .keyUp] {
           NSApp.postEvent(
             NSEvent.keyEvent(
-              with: kind, location: .zero, modifierFlags: [],
+              with: kind, location: .zero, modifierFlags: character == "\u{19}" ? .shift : [],
               timestamp: ProcessInfo.processInfo.systemUptime,
               windowNumber: popover?.windowNumber ?? window.windowNumber, context: nil,
               characters: String(character), charactersIgnoringModifiers: String(character),
-              isARepeat: false, keyCode: character == "\r" ? 36 : character == "\u{1b}" ? 53 : 0)!,
+              isARepeat: false, keyCode: Self.keyCodes[character] ?? 0)!,
             atStart: false)
         }
         await settle(0.03)
@@ -432,6 +438,102 @@
       await click(600, 700)
       XCTAssertNil(resizeArea(in: content))
       XCTAssertEqual(NSCursor.current, .arrow, "Deselecting takes the pointer back")
+    }
+    /// Shows a project with the tasks A and B in place of the calendar.
+    private func openProject() async -> UUID {
+      store = Store(service: FakeCalendarService())
+      let project = Project(name: "P", color: .blue)
+      store.data.projects = [project]
+      for title in ["A", "B"] { store.addTask(title, projectID: project.id) }
+      window.contentView = HostView(
+        rootView: ProjectScreen(projectID: project.id).environment(store)
+          .preferredColorScheme(.dark).foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      return project.id
+    }
+    /// The outline as text, with a dash per level.
+    private func outline(_ project: UUID) -> [String] {
+      func walk(_ items: [WorkItem], _ depth: Int) -> [String] {
+        items.flatMap {
+          [String(repeating: "-", count: depth) + $0.title]
+            + walk(store.children($0.id), depth + 1)
+        }
+      }
+      return walk(store.data.tasks.filter { $0.projectID == project && $0.parentID == nil }, 0)
+    }
+    private func doubleClick(_ x: CGFloat, _ y: CGFloat) async {
+      for count in [1, 2] {
+        mouse(.leftMouseDown, x, y, clicks: count)
+        await settle(0.03)
+        mouse(.leftMouseUp, x, y, clicks: count)
+        await settle(0.03)
+      }
+      await settle()
+    }
+    func testTypingSeveralTasksInTheOutline() async throws {
+      let project = await openProject()
+      image("outline")
+      await doubleClick(200, 233)
+      image("outline-edit")
+      XCTAssertNil(popover, "Editing happens in the row")
+      await type("1\rC\t2\rD\r")
+      image("outline-typing")
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "-", "B"])
+      await type("E\u{19}3\r\r")
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
+      XCTAssertNil(store.draftID)
+      // Escape drops the row, Backspace in an empty one goes back up.
+      await type("\rNever\u{1b}")
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
+      await type("\r\r\u{7f}4\r\r")
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
+      while store.canUndo { store.undo() }
+      XCTAssertEqual(outline(project), ["A", "B"])
+    }
+    func testActionButtonsWhileTyping() async throws {
+      let project = await openProject()
+      func task(_ title: String) -> WorkItem? { store.data.tasks.first { $0.title == title } }
+      await doubleClick(200, 233)
+      // Plan a time, then go on typing in the same title.
+      await click(156, 257)
+      image("outline-time")
+      XCTAssertNotNil(popover)
+      await click(400, 700)
+      XCTAssertNil(popover)
+      XCTAssertNotNil(task("A")?.start)
+      await type("1")
+      // Closing the row above moves this one up under the second click.
+      await doubleClick(200, 302)
+      XCTAssertNil(popover, "The second click must not press a button")
+      await type("2\r")
+      XCTAssertEqual(outline(project), ["A1", "B2", ""])
+      // A time set on a new task belongs to its creation.
+      await type("C")
+      image("outline-new")
+      await click(156, 341)
+      image("outline-new-time")
+      XCTAssertNotNil(popover)
+      await click(400, 700)
+      await type("3")
+      await click(400, 700)
+      XCTAssertNotNil(task("C3")?.start)
+      XCTAssertEqual(store.undoTitle, "Undo New Task")
+      // The info button opens the whole card.
+      await doubleClick(200, 235)
+      image("outline-planned")
+      await click(835, 228)
+      image("outline-details")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(outline(project), ["A1", "B2", "C3"])
+    }
+    func testClickingAwayFinishesTyping() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("1\rC")
+      await click(400, 700)
+      XCTAssertNil(store.draftID)
+      XCTAssertEqual(outline(project), ["A1", "C", "B"])
+      image("outline-away")
     }
     func testCalendarEventsCannotBeDragged() async {
       let before = store.data.events.map(\.start)

@@ -79,7 +79,7 @@ struct AssistantTools {
     let search = try input.string("search") ?? ""
     let limit = try input.int("limit", in: 1...500) ?? 200
     let found = store.data.tasks.filter { t in
-      (project == nil || t.projectID == project)
+      t.id != store.draftID && (project == nil || t.projectID == project)
         && (status == "all" || t.done == (status == "done"))
         && (!unscheduled || t.start == nil) && (!attention || flagged.contains(t.id))
         && (search.isEmpty || t.title.localizedStandardContains(search))
