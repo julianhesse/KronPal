@@ -217,11 +217,11 @@ extension ProjectDetail {
       : spent > 0 || task.id == store.current?.id
         ? KP.duration(abs(left)) + (left < 0 ? " over" : " left") : KP.duration(task.minutes)
     // The old subtitle keeps the height, so the checkbox stays under the pointer.
-    let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : subtitle(task)
+    let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : store.status(task)
     return TaskRow(
       task: task, subtitle: detail, trailing: trailing,
       willToggle: {
-        lingering = task.done || hovering != task.id ? nil : (task.id, subtitle(task))
+        lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
       }
     )
       .contentShape(Rectangle()).onTapGesture(count: 2) { edit(task) }
@@ -243,7 +243,7 @@ extension ProjectDetail {
             }
             if !task.done {
               Button {
-                focus(task)
+                store.focus(on: task)
               } label: {
                 Image(systemName: "play.fill")
               }.help("Start focus")
@@ -269,14 +269,10 @@ extension ProjectDetail {
       .onDrag { drag(.task(task.id)) }
       .contextMenu { actions(task) }.taskPopover(.row(task.id), edge: .bottom)
   }
-  func focus(_ task: WorkItem) {
-    if store.current?.id != task.id { store.start(task) } else if !store.running { store.resume() }
-    store.screen = .focus
-  }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
     Button("Edit task…") { edit(task) }
     Button("Add subtask…") { add(group: task.groupID, parent: task.id, at: .row(task.id)) }
-    if !task.done { Button("Start focus") { focus(task) } }
+    if !task.done { Button("Start focus") { store.focus(on: task) } }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
@@ -285,25 +281,31 @@ extension ProjectDetail {
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)
     Button("Delete", role: .destructive) { remove(task) }
   }
-  func subtitle(_ task: WorkItem) -> String? {
+}
+
+extension Store {
+  /// Starts or resumes a task and shows its timer.
+  func focus(on task: WorkItem) {
+    if current?.id != task.id { start(task) } else if !running { resume() }
+    screen = .focus
+  }
+  /// One line about what is special right now: in focus, overdue, planned or due.
+  func status(_ task: WorkItem) -> String? {
     if task.done { return nil }
-    if store.current?.id == task.id {
-      if !store.running { return "Focus paused" }
-      return store.remaining < 0
-        ? "In overtime" : "In focus until " + KP.time(store.now.addingTimeInterval(store.remaining))
+    if current?.id == task.id {
+      if !running { return "Focus paused" }
+      return remaining < 0
+        ? "In overtime" : "In focus until " + KP.time(now.addingTimeInterval(remaining))
     }
-    if store.overdue(task), let date = task.deadline {
+    if overdue(task), let date = task.deadline {
       return "Overdue since " + date.formatted(.dateTime.weekday(.wide))
     }
     if let start = task.start {
-      return store.sessionLabel(start) + "–"
+      return sessionLabel(start) + "–"
         + KP.time(start.addingTimeInterval(Double(task.minutes) * 60))
     }
     return task.deadline.map { "Due " + $0.formatted(.dateTime.month().day()) }
   }
-}
-
-extension Store {
   func sessionLabel(_ date: Date) -> String {
     let d = day(0, from: date)
     let label =

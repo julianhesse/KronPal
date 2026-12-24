@@ -25,6 +25,7 @@ extension Store {
       store = Store(file: dir.appending(path: "journal.json"), service: service)
     }
     if value("--screen") == "focus" { store.screen = .focus }
+    if value("--screen") == "inbox" { store.screen = .inbox }
     if value("--screen") == "project", let p = store.data.projects.first {
       store.screen = .project(p.id)
     }
@@ -95,6 +96,9 @@ extension Store {
       "Prepare screenshots", "Test sync", "Review estimates", "Add empty states", "Prepare release",
       "Write release notes", "Archive build",
     ].enumerated() { add(title, 30, app, nil, 0, false, at(8 + i)) }
+    // Without a project, for the inbox.
+    s.addTask("Book train tickets", estimate: 15, deadline: at(4))
+    s.addTask("Ask about the gym membership", estimate: 10, start: at(6, 600))
     func event(
       _ name: String, _ offset: Int, _ minute: Int, _ length: Int,
       _ kind: Appointment.Kind = .event, _ all: Bool = false

@@ -9,6 +9,7 @@ struct ContentView: View {
       Group {
         switch store.screen {
         case .overview: OverviewScreen()
+        case .inbox: InboxScreen()
         case .focus: FocusScreen()
         case .project(let id): ProjectScreen(projectID: id)
         }
@@ -96,9 +97,10 @@ struct Sidebar: View {
   @State private var color = Hue.blue
   @State private var due = false
   @State private var deadline: Date?
-  func row(_ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil)
-    -> some View
-  {
+  func row(
+    _ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil,
+    count: Int? = nil
+  ) -> some View {
     Button {
       store.screen = screen
     } label: {
@@ -113,12 +115,10 @@ struct Sidebar: View {
         }
         Text(title).lineLimit(1)
         Spacer()
-        if let project {
-          let progress = store.progress(project)
-          Text("\(progress.total-progress.done)").font(.system(size: 12)).foregroundStyle(
-            KP.secondary
-          ).contentTransition(.numericText(value: Double(progress.total - progress.done)))
-            .animation(KP.motion(.snappy), value: progress.total - progress.done)
+        if let count {
+          Text("\(count)").font(.system(size: 12)).foregroundStyle(KP.secondary)
+            .contentTransition(.numericText(value: Double(count)))
+            .animation(KP.motion(.snappy), value: count)
         }
       }.padding(.horizontal, 9).frame(height: 32).background(
         store.screen == screen ? KP.control : .clear, in: RoundedRectangle(cornerRadius: 8)
@@ -128,6 +128,8 @@ struct Sidebar: View {
   var body: some View {
     VStack(spacing: 2) {
       row("Overview", .overview, "calendar")
+      let waiting = store.inbox.openCount
+      row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
       row("Focus", .focus, "timer")
       HStack {
         Text("Projects")
@@ -144,7 +146,8 @@ struct Sidebar: View {
       ScrollView {
         VStack(spacing: 2) {
           ForEach(store.data.projects) { p in
-            row(p.name, .project(p.id), nil, p).contextMenu {
+            let progress = store.progress(p)
+            row(p.name, .project(p.id), nil, p, count: progress.total - progress.done).contextMenu {
               Button("Delete project…", role: .destructive) { deleting = p }
             }
           }
