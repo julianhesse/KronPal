@@ -80,6 +80,7 @@ extension Store {
 
 extension ProjectDetail {
   func drag(_ item: OutlineItem) -> NSItemProvider {
+    endEditing()
     dragging = item
     dragCount += 1
     let count = dragCount

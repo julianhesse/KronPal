@@ -181,6 +181,8 @@ struct AppClock {
   var history = UndoHistory()
   /// Shown for a moment when a whole group or project is finished.
   var celebration: Celebration?
+  /// A new task whose title is still being typed. It is not saved before that is finished.
+  @ObservationIgnored var draftID: UUID?
   /// Runs when the user completes a task, wherever they did it.
   @ObservationIgnored var onComplete: (WorkItem, Celebration?) -> Void = { _, _ in }
   /// Runs each time another stretch of focus is over while the timer keeps running.
@@ -261,7 +263,9 @@ struct AppClock {
     do {
       try FileManager.default.createDirectory(
         at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try JSONEncoder().encode(data).write(to: file, options: .atomic)
+      var saved = data
+      if let draftID { saved.tasks.removeAll { $0.id == draftID } }
+      try JSONEncoder().encode(saved).write(to: file, options: .atomic)
       return true
     } catch {
       errorMessage = error.localizedDescription
@@ -449,7 +453,8 @@ struct AppClock {
           && settled($0) == settled(t)
       })
     else { return }
-    undoable("Indent") { update(t.id) { $0.parentID = previous.id } }
+    // Among the subtasks it comes last, where it was on screen.
+    undoable("Indent") { place(t.id, at: DropMark(item: .task(previous.id), edge: nil)) }
   }
   func outdent(_ item: WorkItem) {
     guard let parent = task(task(item.id)?.parentID),

@@ -1,0 +1,467 @@
+import SwiftUI
+
+/// The task whose title is being typed right in the outline.
+struct InlineEdit: Equatable {
+  /// The little editors behind the action buttons.
+  enum Detail: Hashable { case time, deadline }
+  let id: UUID
+  var title: String
+  var detail: Detail?
+  /// What the open little editor has changed so far.
+  var draft: TaskDraft?
+  /// Where the cursor goes when the field appears again elsewhere, for example after indenting.
+  var caret: NSRange?
+  var name: String {
+    title.components(separatedBy: .newlines).joined(separator: " ")
+      .trimmingCharacters(in: .whitespaces)
+  }
+}
+/// What a key does while a title is being edited.
+enum InlineCommand {
+  case next, indent, outdent, cancel, erase, up, down
+}
+
+extension Store {
+  /// Adds an untitled task to type into. Until it is finished it is neither saved nor undoable.
+  func beginDraft(in project: UUID, at mark: DropMark) -> UUID {
+    finishDraft("")
+    return quietly {
+      let item = addTask("", projectID: project)
+      draftID = item.id
+      place(item.id, at: mark)
+      return item.id
+    }
+  }
+  /// Keeps the new task under this name, as one step to undo. Without a name it disappears.
+  @discardableResult func finishDraft(_ title: String) -> Bool {
+    guard let id = draftID else { return false }
+    draftID = nil
+    guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return false }
+    var item = data.tasks[i]
+    var tasks = data.tasks
+    tasks.remove(at: i)
+    data.tasks = tasks
+    guard !title.isEmpty else { return false }
+    item.title = title
+    // Undo may have removed the task it was indented under.
+    if let parent = item.parentID, task(parent) == nil { item.parentID = nil }
+    undoable("New Task") { data.tasks.insert(item, at: i) }
+    return true
+  }
+  /// Changes to a task that is still being typed belong to its creation.
+  func change<T>(_ id: UUID, _ action: () -> T) -> T {
+    id == draftID ? quietly(action) : action()
+  }
+  private func quietly<T>(_ action: () -> T) -> T {
+    let recording = history.recording
+    history.recording = true
+    defer { history.recording = recording }
+    return action()
+  }
+}
+
+extension ProjectDetail {
+  /// Starts typing in the title of a task.
+  func edit(_ task: WorkItem) {
+    guard inline?.id != task.id else { return }
+    endEditing()
+    inline = InlineEdit(id: task.id, title: task.title)
+    selected = task.id
+    searchFocus = false
+  }
+  /// Saves the title, or drops it. A new task without a title goes away.
+  func endEditing(keep: Bool = true) {
+    closeDetail()
+    guard let edit = inline else { return }
+    let rows = visibleRows
+    inline = nil
+    let title = keep ? edit.name : ""
+    if edit.id == store.draftID {
+      if !store.finishDraft(title), selected == edit.id {
+        // The row above takes over, so the keyboard keeps working from here.
+        selected = rows.firstIndex(of: edit.id).flatMap { $0 > 0 ? rows[$0 - 1] : nil }
+      }
+    } else if !title.isEmpty, let task = store.task(edit.id), task.title != title {
+      store.rename(task, title)
+    }
+  }
+  func openDetail(_ detail: InlineEdit.Detail) {
+    guard let task = store.task(inline?.id) else { return }
+    var draft = TaskDraft(task, store: store)
+    if detail == .time, !draft.scheduled {
+      draft.length = draft.validEstimate ?? 30
+      draft.scheduled = true
+    }
+    if detail == .deadline { draft.due = true }
+    inline?.draft = draft
+    inline?.detail = detail
+  }
+  func closeDetail(save: Bool = true) {
+    guard let edit = inline, let draft = edit.draft else { return }
+    inline?.detail = nil
+    inline?.draft = nil
+    if save { store.change(edit.id) { _ = draft.save(in: store) } }
+  }
+  /// Opens an empty row to type a new task into.
+  func add(at mark: DropMark) {
+    endEditing()
+    query = ""
+    searching = false
+    let id = store.beginDraft(in: project.id, at: mark)
+    var next = store.task(id)
+    if let group = next?.groupID { folded.remove(group) }
+    while let parent = store.task(next?.parentID) {
+      folded.remove(parent.id)
+      next = parent
+    }
+    inline = InlineEdit(id: id, title: "")
+    selected = id
+  }
+  func add(to group: UUID) { add(at: DropMark(item: .group(group), edge: nil)) }
+  /// Below the selected task, otherwise at the end of the first group.
+  func addTask() {
+    endEditing()
+    if let task = store.task(selected), visibleRows.contains(task.id) {
+      add(at: below(task))
+    } else if let group = project.groups.first {
+      add(to: group.id)
+    } else {
+      edit(.group(nil))
+    }
+  }
+  /// The line right below a task. When its subtasks are shown, that is the first of them.
+  private func below(_ task: WorkItem) -> DropMark {
+    if !folded.contains(task.id), let first = split(store.children(task.id)).rest.first {
+      return DropMark(item: .task(first.id), edge: .top)
+    }
+    return DropMark(item: .task(task.id), edge: .bottom)
+  }
+  func perform(_ command: InlineCommand, caret: NSRange?) {
+    guard let edit = inline, let task = store.task(edit.id) else { return }
+    let isNew = task.id == store.draftID
+    switch command {
+    case .next:
+      endEditing()
+      if !edit.name.isEmpty { add(at: below(task)) }
+    case .indent, .outdent:
+      inline?.caret = caret
+      store.change(task.id) { move(task, out: command == .outdent) }
+    case .cancel: endEditing(keep: false)
+    case .erase:
+      guard isNew else { return }
+      endEditing(keep: false)
+      if let above = store.task(selected) { self.edit(above) }
+    case .up, .down:
+      let rows = visibleRows
+      guard let i = rows.firstIndex(of: task.id) else { return }
+      let target = i + (command == .up ? -1 : 1)
+      guard rows.indices.contains(target), let next = store.task(rows[target]) else { return }
+      self.edit(next)
+    }
+  }
+  func inlineRow(_ task: WorkItem) -> some View {
+    InlineTaskRow(
+      task: task,
+      edit: Binding(
+        get: { inline ?? InlineEdit(id: task.id, title: task.title) },
+        // A field on its way out must not write into the next one.
+        set: { if inline?.id == task.id { inline = $0 } }),
+      perform: { command, caret in
+        if inline?.id == task.id { perform(command, caret: caret) }
+      },
+      open: openDetail,
+      close: { if inline?.id == task.id { closeDetail(save: $0) } },
+      end: { if inline?.id == task.id { endEditing() } },
+      showDetails: {
+        endEditing()
+        if let task = store.task(task.id) { details(task) }
+      })
+  }
+}
+
+/// A task while its title is edited, with buttons for everything else.
+private struct InlineTaskRow: View {
+  @Environment(Store.self) private var store
+  let task: WorkItem
+  @Binding var edit: InlineEdit
+  let perform: (InlineCommand, NSRange?) -> Void
+  let open: (InlineEdit.Detail) -> Void
+  let close: (_ save: Bool) -> Void
+  let end: () -> Void
+  let showDetails: () -> Void
+
+  private var isNew: Bool { task.id == store.draftID }
+  private var hue: Tone { store.color(task) }
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 10) {
+      Button {
+        end()
+        store.toggleDone(task)
+      } label: {
+        DoneMark(done: task.done, color: hue.ink)
+      }.buttonStyle(PressStyle()).disabled(isNew).help(task.done ? "Reopen" : "Complete")
+        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+      VStack(alignment: .leading, spacing: 8) {
+        title.frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+          chips(labels: true)
+          chips(labels: false)
+        }
+      }
+      Button(action: showDetails) {
+        Image(systemName: "info.circle").font(.system(size: 16)).contentShape(Rectangle())
+      }.buttonStyle(.plain).disabled(edit.name.isEmpty).help("All details")
+        .accessibilityLabel("All details")
+    }.font(.system(size: 14)).foregroundStyle(hue.ink)
+      .padding(.horizontal, 11).padding(.top, 7).padding(.bottom, 9)
+      .background(hue.tint, in: RoundedRectangle(cornerRadius: 10))
+      .overlay {
+        RoundedRectangle(cornerRadius: 10).stroke(hue.ink).allowsHitTesting(false)
+      }
+      #if os(macOS)
+        .background(ClickAway(paused: edit.detail != nil, action: end))
+      #endif
+  }
+
+  @ViewBuilder private var title: some View {
+    #if os(macOS)
+      InlineTitleField(
+        text: $edit.title, caret: edit.caret, color: NSColor(hue.ink), paused: edit.detail != nil,
+        perform: perform, end: end)
+    #else
+      TextField("New task", text: $edit.title).textFieldStyle(.plain)
+        .onSubmit { perform(.next, nil) }
+    #endif
+  }
+
+  private func chips(labels: Bool) -> some View {
+    HStack(spacing: 6) {
+      Button {
+        open(.time)
+      } label: {
+        chip("calendar", labels ? task.start.map(store.sessionLabel) ?? "Add time" : nil)
+      }.help("Plan a time").accessibilityLabel("Plan a time").popover(isPresented: shows(.time)) {
+        detailEditor(.time)
+      }
+      Button {
+        open(.deadline)
+      } label: {
+        chip(
+          task.deadline == nil ? "flag" : "flag.fill",
+          labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
+      }.help("Deadline").accessibilityLabel("Deadline").popover(isPresented: shows(.deadline)) {
+        detailEditor(.deadline)
+      }
+      Menu {
+        ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180, 240], id: \.self) { minutes in
+          Button(KP.duration(minutes)) { estimate(minutes) }
+        }
+      } label: {
+        chip("timer", labels ? KP.duration(task.estimate) : nil)
+      }.help("Estimate").accessibilityLabel("Estimate")
+      Menu {
+        ProjectChoices(projects: store.data.projects) { project, group in
+          end()
+          store.file(task, projectID: project, groupID: group)
+        }
+      } label: {
+        chip("folder", nil)
+      }.disabled(edit.name.isEmpty).help("Move to").accessibilityLabel("Move to")
+      if !task.done {
+        Button {
+          end()
+          if let task = store.task(task.id) { store.focus(on: task) }
+        } label: {
+          chip("play.fill", nil)
+        }.disabled(edit.name.isEmpty).help("Start focus").accessibilityLabel("Start focus")
+      }
+    }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
+  }
+  private func chip(_ icon: String, _ label: String?) -> some View {
+    HStack(spacing: 5) {
+      Image(systemName: icon)
+      if let label { Text(label) }
+    }.font(.system(size: 12, weight: .medium)).lineLimit(1).padding(.horizontal, 10)
+      .frame(height: 24).background(.white.opacity(0.09), in: Capsule()).contentShape(Capsule())
+  }
+  private func shows(_ detail: InlineEdit.Detail) -> Binding<Bool> {
+    Binding(
+      get: { edit.detail == detail }, set: { if !$0, edit.detail == detail { close(true) } })
+  }
+  private func detailEditor(_ detail: InlineEdit.Detail) -> some View {
+    InlineDetailEditor(
+      detail: detail,
+      draft: Binding(
+        get: { edit.draft ?? TaskDraft(task, store: store) },
+        set: { if edit.draft != nil { edit.draft = $0 } }), close: close
+    ).environment(store)
+  }
+  private func estimate(_ minutes: Int) {
+    store.change(task.id) {
+      store.undoable("Edit") { store.update(task.id) { $0.estimate = minutes } }
+    }
+  }
+}
+
+/// Sets the time or the deadline.
+private struct InlineDetailEditor: View {
+  let detail: InlineEdit.Detail
+  @Binding var draft: TaskDraft
+  let close: (_ save: Bool) -> Void
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      switch detail {
+      case .time: ScheduleFields(draft: $draft)
+      case .deadline:
+        HStack {
+          DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+          Spacer()
+          Button {
+            draft.due = false
+            close(true)
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).foregroundStyle(.secondary).help("Remove deadline")
+            .accessibilityLabel("Remove deadline")
+        }
+      }
+    }.font(.system(size: 13)).foregroundStyle(Color.primary).padding(14).frame(width: 280)
+      #if os(macOS)
+        .onExitCommand { close(false) }
+      #endif
+  }
+}
+
+#if os(macOS)
+  /// A plain text field that hands over the keys an outline needs. Being a real AppKit field, it
+  /// leaves Return and Tab to input methods while they are composing.
+  private struct InlineTitleField: NSViewRepresentable {
+    @Binding var text: String
+    let caret: NSRange?
+    let color: NSColor
+    /// A popover has the focus for now. The field takes it back afterwards.
+    let paused: Bool
+    let perform: (InlineCommand, NSRange?) -> Void
+    let end: () -> Void
+
+    final class Field: NSTextField {
+      var caret: NSRange?
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focus()
+      }
+      func focus() {
+        guard let window, currentEditor() != nil || window.makeFirstResponder(self) else { return }
+        // Focusing selects everything, and the next key would replace the title.
+        let length = (stringValue as NSString).length
+        let end = NSRange(location: length, length: 0)
+        currentEditor()?.selectedRange = caret.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? end
+      }
+    }
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+      var parent: InlineTitleField
+      var alive = true
+      init(_ parent: InlineTitleField) { self.parent = parent }
+
+      func controlTextDidChange(_ note: Notification) {
+        guard let field = note.object as? NSTextField else { return }
+        parent.text = field.stringValue
+      }
+      func controlTextDidEndEditing(_ note: Notification) {
+        // Also sent when the row moves and its field is replaced. Only a real loss of focus counts.
+        Task { @MainActor in if self.alive, !self.parent.paused { self.parent.end() } }
+      }
+      func control(
+        _ control: NSControl, textView: NSTextView, doCommandBy selector: Selector
+      ) -> Bool {
+        let command: InlineCommand
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): command = .next
+        case #selector(NSResponder.insertTab(_:)): command = .indent
+        case #selector(NSResponder.insertBacktab(_:)): command = .outdent
+        case #selector(NSResponder.cancelOperation(_:)): command = .cancel
+        case #selector(NSResponder.moveUp(_:)): command = .up
+        case #selector(NSResponder.moveDown(_:)): command = .down
+        case #selector(NSResponder.deleteBackward(_:)) where textView.string.isEmpty:
+          command = .erase
+        default: return false
+        }
+        parent.perform(command, textView.selectedRange())
+        return true
+      }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeNSView(context: Context) -> Field {
+      let field = Field()
+      field.stringValue = text
+      field.caret = caret
+      field.placeholderString = "New task"
+      field.isBordered = false
+      field.drawsBackground = false
+      field.focusRingType = .none
+      field.font = .systemFont(ofSize: 14)
+      field.textColor = color
+      field.cell?.usesSingleLineMode = true
+      field.cell?.isScrollable = true
+      field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+      field.setAccessibilityLabel("Title")
+      field.delegate = context.coordinator
+      return field
+    }
+    func updateNSView(_ field: Field, context: Context) {
+      let resumes = context.coordinator.parent.paused && !paused
+      context.coordinator.parent = self
+      if resumes { Task { @MainActor in field.focus() } }
+      if field.stringValue != text { field.stringValue = text }
+      if field.textColor != color { field.textColor = color }
+    }
+    static func dismantleNSView(_ field: Field, coordinator: Coordinator) {
+      coordinator.alive = false
+    }
+  }
+
+  /// Notices clicks elsewhere in the window, which most controls do not turn into a loss of focus.
+  private struct ClickAway: NSViewRepresentable {
+    /// While a popover is open, a click only closes that.
+    let paused: Bool
+    let action: () -> Void
+    final class Area: NSView {
+      var action: () -> Void = {}
+      private var monitor: Any?
+      private var began: TimeInterval = 0
+      var paused = false {
+        didSet { if oldValue, !paused { resumed = ProcessInfo.processInfo.systemUptime } }
+      }
+      private var resumed: TimeInterval = 0
+      override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard window != nil else { return }
+        began = ProcessInfo.processInfo.systemUptime
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) {
+          [weak self] in self?.filter($0) ?? $0
+        }
+      }
+      private func filter(_ event: NSEvent) -> NSEvent? {
+        guard let window, event.window === window else { return event }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+          // The end of a double click that opened this row must not press what appeared below it.
+          let early = event.timestamp - began < NSEvent.doubleClickInterval
+          return early && event.clickCount > 1 ? nil : event
+        }
+        // After the click has done its work, because closing moves the rows below.
+        let closesPopover = paused || ProcessInfo.processInfo.systemUptime - resumed < 0.3
+        if event.type == .leftMouseUp, !closesPopover { Task { @MainActor [action] in action() } }
+        return event
+      }
+    }
+    func makeNSView(context: Context) -> Area { Area() }
+    func updateNSView(_ view: Area, context: Context) {
+      view.action = action
+      view.paused = paused
+    }
+  }
+#endif

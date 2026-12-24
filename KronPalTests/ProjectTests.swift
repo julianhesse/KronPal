@@ -126,6 +126,35 @@ import XCTest
     store.toggleDone(child)
     XCTAssertTrue(store.settled(store.task(parent.id)!))
   }
+  func testNewTasksAreOneStepAndOnlySavedWhenFinished() throws {
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = Store(file: file, service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let a = store.addTask("A", projectID: project.id)
+    store.addTask("B", projectID: project.id)
+    store.addTask("Child", parentID: a.id)
+    func saved() throws -> [String] {
+      try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)).tasks.map(\.title)
+    }
+    let id = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
+    store.change(id) { store.indent(store.task(id)!) }
+    XCTAssertEqual(store.children(a.id).map(\.title), ["Child", ""], "It becomes the last one")
+    XCTAssertEqual(try saved(), ["A", "B", "Child"])
+    XCTAssertFalse(store.canUndo)
+    XCTAssertTrue(store.finishDraft("New"))
+    XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "New"])
+    XCTAssertEqual(try saved().sorted(), ["A", "B", "Child", "New"])
+    XCTAssertEqual(store.history.undo.map(\.name), ["New Task"])
+    store.undo()
+    XCTAssertEqual(store.children(a.id).map(\.title), ["Child"])
+    // Without a title nothing remains.
+    _ = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
+    XCTAssertFalse(store.finishDraft(""))
+    XCTAssertEqual(store.data.tasks.count, 3)
+    XCTAssertFalse(store.canUndo)
+  }
   func testFiveLevelsAndUndo() throws {
     let store = Store.demo()
     let p = store.data.projects[0]
