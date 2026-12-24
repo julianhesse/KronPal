@@ -57,9 +57,7 @@ struct ProjectEditor: View {
         }
         switch draft.kind {
         case .project:
-          Picker("Color", selection: $draft.color) {
-            ForEach(Hue.allCases, id: \.self) { hue in Text(hue.rawValue.capitalized).tag(hue) }
-          }
+          ColorPalette(selection: draft.color) { draft.color = $0 }
           deadline
         default: EmptyView()
         }

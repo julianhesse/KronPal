@@ -135,36 +135,23 @@ import SwiftUI
     private var palette: some View {
       let picked = store.data.sync.colors[source.id]
       return VStack(alignment: .leading, spacing: 12) {
-        HStack(spacing: 8) {
-          ForEach(Hue.allCases, id: \.self) { hue in
-            swatch(hue.ink, selected: picked == hue, name: hue.rawValue.capitalized) { pick(hue) }
-          }
-        }
+        ColorPalette(selection: picked, fallback: Hue(rgb: source.color), pick: pick)
+          .frame(width: ColorPalette.width)
         Divider()
         HStack(spacing: 8) {
-          swatch(Tone(rgb: source.color).ink, selected: picked == nil, name: "Default color") {
+          Swatch(
+            color: Tone(rgb: source.color).ink, selected: picked == nil, name: "Default color"
+          ) {
             pick(nil)
           }
           Text(source.kind == .calendar ? "Same as Apple Calendar" : "Same as Apple Reminders")
         }
       }.padding(14)
     }
-    private func swatch(
-      _ color: Color, selected: Bool, name: String, action: @escaping () -> Void
-    ) -> some View {
-      Button(action: action) {
-        Circle().fill(color).frame(width: 20, height: 20).overlay {
-          if selected {
-            Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-              .foregroundStyle(.black)
-          }
-        }.contentShape(Circle())
-      }.buttonStyle(.plain).help(name).accessibilityLabel(name)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
     private func pick(_ hue: Hue?) {
       store.data.sync.colors[source.id] = hue
-      picking = false
+      // A custom color is adjusted step by step, so stay open for it.
+      if hue?.isCustom != true { picking = false }
     }
   }
 #endif

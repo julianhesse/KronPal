@@ -18,33 +18,6 @@ enum KP {
     return "\(minutes/60)h" + (minutes % 60 == 0 ? "" : String(format: " %02dm", minutes % 60))
   }
 }
-extension Hue {
-  var ink: Color {
-    switch self {
-    case .blue: KP.rgb(0x56aff4)
-    case .orange: KP.rgb(0xee9a3a)
-    case .green: KP.rgb(0x86d352)
-    case .purple: KP.rgb(0xc39bff)
-    case .red: KP.rgb(0xff7b72)
-    case .pink: KP.rgb(0xf78fc8)
-    case .yellow: KP.rgb(0xe8cf4a)
-    case .teal: KP.rgb(0x4fd0c8)
-    }
-  }
-  var tint: Color {
-    switch self {
-    case .blue: KP.rgb(0x18364d)
-    case .orange: KP.rgb(0x4e310c)
-    case .green: KP.rgb(0x28451a)
-    case .purple: KP.rgb(0x38205c)
-    case .red: KP.rgb(0x4d2522)
-    case .pink: KP.rgb(0x4a2b3c)
-    case .yellow: KP.rgb(0x463e16)
-    case .teal: KP.rgb(0x183e3c)
-    }
-  }
-  var tone: Tone { Tone(ink: ink, tint: tint) }
-}
 /// A readable text color with its matching dark background.
 struct Tone {
   let ink: Color, tint: Color
