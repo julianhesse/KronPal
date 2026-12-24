@@ -107,6 +107,28 @@ import XCTest
     }
   }
 
+  func testPaletteAndCustomColors() throws {
+    XCTAssertEqual(Hue.palette.count % ColorPalette.columns, 0)
+    for (hue, rgb) in Hue.palette {
+      // Swatches show exactly what the app uses.
+      XCTAssertEqual(hue.ink, KP.rgb(rgb), hue.rawValue)
+      XCTAssertFalse(hue.isCustom)
+    }
+    for rgb in [0x000000, 0xffffff, 0x808080, 0x123456, 0xff0001, 0x5e2d00, 0x00ff7f, 0xc39bff] {
+      XCTAssertEqual(HSB(rgb: rgb).rgb, rgb)
+      XCTAssertEqual(Hue(rgb: rgb).rgb, rgb)
+      XCTAssertTrue(Hue(rgb: rgb).isCustom)
+    }
+    XCTAssertEqual(Hue.parse(" 12aBfF"), 0x12abff)
+    for bad in ["", "#fff", "#12345g", "+12345", "#1234567"] { XCTAssertNil(Hue.parse(bad)) }
+    // Colors saved by older versions are plain names.
+    let saved = Data(##"["blue","#123456","unknown"]"##.utf8)
+    let hues = try JSONDecoder().decode([Hue].self, from: saved)
+    XCTAssertEqual(hues, [.blue, Hue(rgb: 0x123456), Hue(rawValue: "unknown")])
+    XCTAssertEqual(hues[2].ink, Hue.blue.ink)
+    XCTAssertEqual(try JSONEncoder().encode(hues), saved)
+  }
+
   func testJournalFromOlderVersionKeepsSyncing() throws {
     var journal = Journal()
     journal.tasks = [WorkItem(title: "Kept", touched: Date())]

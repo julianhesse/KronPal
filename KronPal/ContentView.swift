@@ -181,9 +181,7 @@ struct Sidebar: View {
         VStack(alignment: .leading, spacing: 16) {
           Text("New project").font(.title2)
           TextField("Project name", text: $name)
-          Picker("Color", selection: $color) {
-            ForEach(Hue.allCases, id: \.self) { h in Text(h.rawValue.capitalized).tag(h) }
-          }
+          ColorPalette(selection: color) { color = $0 }
           Toggle("Set deadline", isOn: $due)
           if due {
             DatePicker(
@@ -206,7 +204,7 @@ struct Sidebar: View {
             }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
               .keyboardShortcut(.defaultAction)
           }
-        }.padding(24).frame(width: 360)
+        }.padding(24).frame(width: 410)
       }
   }
 }

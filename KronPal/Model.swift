@@ -5,9 +5,6 @@ enum Screen: Hashable {
   case overview, focus
   case project(UUID)
 }
-enum Hue: String, Codable, CaseIterable {
-  case blue, orange, green, purple, red, pink, yellow, teal
-}
 struct Project: Codable, Identifiable {
   var id = UUID()
   var name: String
