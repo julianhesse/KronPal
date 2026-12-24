@@ -5,6 +5,7 @@ import SwiftUI
     var body: some View {
       TabView {
         Tab("General", systemImage: "gearshape") { GeneralPreferences() }
+        Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
         Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
@@ -35,48 +36,6 @@ import SwiftUI
         Section("Working hours") {
           DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
-        }
-        Section {
-          Toggle("Play a sound when you complete a task", isOn: $store.data.sounds)
-          if store.data.sounds {
-            Picker("Sound", selection: $store.data.soundStyle) {
-              ForEach(SoundStyle.allCases, id: \.self) { Text($0.name) }
-            }.onChange(of: store.data.soundStyle) { _, style in Feedback.play(style, .task(0)) }
-            LabeledContent("Listen") {
-              HStack {
-                Button("Task") { Feedback.play(store.data.soundStyle, .task(0)) }
-                Button("Group") { Feedback.play(store.data.soundStyle, .group) }
-                Button("Project") { Feedback.play(store.data.soundStyle, .project) }
-              }
-            }
-          }
-        } header: {
-          Text("Tasks")
-        } footer: {
-          Text("Finishing every task in a group or project has a sound of its own.")
-            .foregroundStyle(.secondary)
-        }
-        Section {
-          Picker("Remind me that the timer is running", selection: $store.data.reminderInterval) {
-            Text("Never").tag(Int?.none)
-            Divider()
-            ForEach(ReminderSound.intervals, id: \.self) {
-              Text("Every \($0) minutes").tag(Int?.some($0))
-            }
-          }
-          if store.data.reminderInterval != nil {
-            Picker("Sound", selection: $store.data.reminderSound) {
-              ForEach(ReminderSound.allCases, id: \.self) { Text($0.name) }
-            }.onChange(of: store.data.reminderSound) { _, sound in Feedback.play(sound) }
-            LabeledContent("Listen") {
-              Button("Play") { Feedback.play(store.data.reminderSound) }
-            }
-          }
-        } header: {
-          Text("Timer")
-        } footer: {
-          Text("Plays a calm chime while you focus. Paused time does not count.")
-            .foregroundStyle(.secondary)
         }
         Section {
           LabeledContent("Scroll speed while dragging") {

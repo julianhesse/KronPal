@@ -85,6 +85,16 @@ enum SoundStyle: String, Codable, CaseIterable {
     case .velvet: "Velvet"
     }
   }
+  var detail: String {
+    switch self {
+    case .marimba: "Short, soft notes"
+    case .felt: "Warm, muted strings"
+    case .cedar: "Dry wooden tap"
+    case .dew: "Round water drop"
+    case .porcelain: "Delicate ceramic ring"
+    case .velvet: "Soft analog synth"
+    }
+  }
   func file(_ cue: SoundCue) -> URL? {
     let name =
       switch cue {
@@ -119,6 +129,15 @@ enum ReminderSound: String, Codable, CaseIterable {
     case .mist: "Mist"
     case .willow: "Willow"
     case .bronze: "Bronze Bell"
+    }
+  }
+  var detail: String {
+    switch self {
+    case .bowl: "Warm, sustained ring"
+    case .clock: "Two soft strokes"
+    case .mist: "Slow, airy swell"
+    case .willow: "Two muted wooden taps"
+    case .bronze: "Deep bell, slow pulse"
     }
   }
   #if os(macOS)
