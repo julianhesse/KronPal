@@ -5,6 +5,7 @@ import SwiftUI
     var body: some View {
       TabView {
         Tab("General", systemImage: "gearshape") { GeneralPreferences() }
+        Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
         Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
@@ -35,9 +36,6 @@ import SwiftUI
         Section("Working hours") {
           DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
-        }
-        Section("Tasks") {
-          Toggle("Play a sound when you complete a task", isOn: $store.data.sounds)
         }
         Section {
           LabeledContent("Scroll speed while dragging") {

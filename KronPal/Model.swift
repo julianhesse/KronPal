@@ -101,6 +101,11 @@ struct Journal: Codable {
   var dragScrollSpeed = 1.0
   /// Plays a note when a task is completed.
   var sounds = true
+  /// Which set of sounds plays.
+  var soundStyle = SoundStyle.marimba
+  /// Minutes of focus between two reminders that the timer runs. Nil for none.
+  var reminderInterval: Int?
+  var reminderSound = ReminderSound.standard
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   var assistant = AssistantSettings()
@@ -121,6 +126,14 @@ extension Journal {
     closeMinute = try c.decode(Int.self, forKey: .closeMinute)
     dragScrollSpeed = try c.decodeIfPresent(Double.self, forKey: .dragScrollSpeed) ?? 1
     sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? true
+    // A set from a newer version falls back to the default.
+    soundStyle =
+      try c.decodeIfPresent(String.self, forKey: .soundStyle).flatMap(SoundStyle.init) ?? .marimba
+    reminderInterval = try c.decodeIfPresent(Int.self, forKey: .reminderInterval)
+      .flatMap { $0 > 0 ? $0 : nil }
+    reminderSound =
+      try c.decodeIfPresent(String.self, forKey: .reminderSound).flatMap(ReminderSound.init)
+      ?? .standard
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
     assistant =
@@ -166,10 +179,14 @@ struct AppClock {
   var service: any CalendarService
   var lastCompleted: WorkItem?
   var history = UndoHistory()
+  /// Shown for a moment when a whole group or project is finished.
+  var celebration: Celebration?
   /// A new task whose title is still being typed. It is not saved before that is finished.
   @ObservationIgnored var draftID: UUID?
   /// Runs when the user completes a task, wherever they did it.
-  @ObservationIgnored var onComplete: (WorkItem) -> Void = { _ in }
+  @ObservationIgnored var onComplete: (WorkItem, Celebration?) -> Void = { _, _ in }
+  /// Runs each time another stretch of focus is over while the timer keeps running.
+  @ObservationIgnored var onReminder: () -> Void = {}
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, service: any CalendarService
@@ -198,7 +215,13 @@ struct AppClock {
     let date = clock.read()
     if running, date.timeIntervalSince(seen) > Self.awayLimit { stepAway(at: seen) }
     seen = date
+    let before = elapsed
     now = date
+    if running, let minutes = data.reminderInterval {
+      // Counts focused time, so pauses do not bring the next reminder closer.
+      let stretch = Double(minutes) * 60
+      if floor(elapsed / stretch) > floor(before / stretch) { onReminder() }
+    }
     if running, date.timeIntervalSince(data.session?.seen ?? .distantPast) >= 60 {
       data.session?.seen = date
     }
@@ -355,7 +378,13 @@ struct AppClock {
       }
     }
     if let changed = task(item.id) {
-      if changed.done { onComplete(changed) }
+      if changed.done {
+        let finished = celebration(for: changed)
+        if let finished { celebration = finished }
+        onComplete(changed, finished)
+      } else {
+        celebration = nil
+      }
       syncCompletion(changed)
     }
   }
