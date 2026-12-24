@@ -7,6 +7,7 @@ import SwiftUI
         Tab("General", systemImage: "gearshape") { GeneralPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
+        Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
       }.frame(width: 460, height: 460)
     }
   }

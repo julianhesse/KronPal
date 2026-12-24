@@ -54,16 +54,25 @@ extension Store {
   }
   func undo() {
     guard let step = history.undo.popLast() else { return }
-    restore(step.before)
+    restore(step.before, from: step.after)
     history.redo.append(step)
   }
   func redo() {
     guard let step = history.redo.popLast() else { return }
-    restore(step.after)
+    restore(step.after, from: step.before)
     history.undo.append(step)
   }
 
-  private func restore(_ slots: [UndoHistory.Slot]) {
+  private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
+    let edited = Dictionary(
+      replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
+    // Bring back only what the action changed. The rest may have been synced or edited since.
+    let slots = target.map { slot -> UndoHistory.Slot in
+      guard let item = slot.item, let after = edited[slot.id] ?? nil, var now = task(slot.id)
+      else { return slot }
+      now.apply(from: after, to: item)
+      return .init(id: slot.id, index: slot.index, item: now)
+    }
     // End the timer properly if its task disappears or is completed again.
     if let current, let slot = slots.first(where: { $0.id == current.id }),
       slot.item == nil || slot.item?.done == true

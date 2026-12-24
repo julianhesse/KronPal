@@ -21,6 +21,8 @@ struct SyncSettings: Codable, Equatable {
   var excluded: Set<String> = []
   /// Colors picked here. Everything else uses the color from Apple's app.
   var colors: [String: Hue] = [:]
+  /// Events are only loaded up to here. Later days may look empty although they are not.
+  var eventsUntil: Date?
 
   func includes(_ kind: SyncKind, _ source: String?) -> Bool {
     enabled.contains(kind) && source.map(excluded.contains) != true
@@ -91,10 +93,11 @@ extension Store {
     do {
       switch kind {
       case .calendar:
-        let (sources, events) = try await service.events(from: day(-365), to: day(366))
+        let end = day(366)
+        let (sources, events) = try await service.events(from: day(-365), to: end)
         // It may have been turned off while loading.
         guard connecting || connected(kind) else { return nil }
-        apply(sources, events)
+        apply(sources, events, until: end)
       case .reminders:
         let (sources, reminders) = try await service.reminders()
         guard connecting || connected(kind) else { return nil }
@@ -103,8 +106,9 @@ extension Store {
       return nil
     } catch { return error }
   }
-  private func apply(_ sources: [SyncSource], _ events: [Appointment]) {
+  private func apply(_ sources: [SyncSource], _ events: [Appointment], until end: Date) {
     var copy = data
+    copy.sync.eventsUntil = end
     copy.sync.enabled.insert(.calendar)
     copy.sync.sources.removeAll { $0.kind == .calendar }
     copy.sync.sources += sources

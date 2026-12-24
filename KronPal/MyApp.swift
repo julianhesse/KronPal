@@ -5,7 +5,17 @@ import SwiftUI
   import EventKit
 #endif
 
-@main struct MyApp: App {
+@main enum Main {
+  static func main() {
+    #if os(macOS)
+      // Started by an AI app: only pass its requests on, without opening a second KronPal.
+      if CommandLine.arguments.contains("--mcp") { AssistantLink.runServer() }
+    #endif
+    MyApp.main()
+  }
+}
+
+struct MyApp: App {
   @State private var store: Store
   private let ticker: AnyCancellable
   #if os(macOS)
@@ -29,6 +39,9 @@ import SwiftUI
         .debounce(for: .seconds(1), scheduler: RunLoop.main)
         .sink { _ in Task { @MainActor in await initial.refreshConnection() } }
       Task { @MainActor in await initial.refreshConnection() }
+      if initial.isSaved {
+        AssistantLink.listen(at: AssistantLink.path()) { AssistantTools(store: initial).answer($0) }
+      }
     #endif
     #if os(macOS) && DEBUG
       if CommandLine.arguments.contains("--snapshot") {

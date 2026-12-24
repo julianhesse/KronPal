@@ -33,6 +33,26 @@ struct WorkItem: Codable, Identifiable, Equatable {
   /// The Apple Reminders list it came from.
   var listID: String?
   var minutes: Int { duration ?? estimate }
+
+  /// Repeats an edit on this task. Fields the edit left alone keep what they have now, so changes
+  /// made elsewhere in the meantime survive.
+  mutating func apply(from old: WorkItem, to new: WorkItem) {
+    func take<T: Equatable>(_ field: WritableKeyPath<WorkItem, T>) {
+      if old[keyPath: field] != new[keyPath: field] { self[keyPath: field] = new[keyPath: field] }
+    }
+    take(\.title)
+    take(\.projectID)
+    take(\.groupID)
+    take(\.parentID)
+    take(\.estimate)
+    take(\.start)
+    take(\.duration)
+    take(\.deadline)
+    take(\.done)
+    take(\.touched)
+    take(\.reminderID)
+    take(\.listID)
+  }
 }
 struct Appointment: Codable, Identifiable {
   enum Kind: String, Codable { case event, travel, rest }
@@ -83,6 +103,7 @@ struct Journal: Codable {
   var sounds = true
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
+  var assistant = AssistantSettings()
   /// Reminders deleted here only. They stay in Apple Reminders but are not imported again.
   var hiddenReminders: Set<String> = []
 }
@@ -102,6 +123,8 @@ extension Journal {
     sounds = try c.decodeIfPresent(Bool.self, forKey: .sounds) ?? true
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
+    assistant =
+      try c.decodeIfPresent(AssistantSettings.self, forKey: .assistant) ?? AssistantSettings()
     if let saved = try c.decodeIfPresent(SyncSettings.self, forKey: .sync) {
       sync = saved
     } else if try decoder.container(keyedBy: OldKeys.self)
@@ -125,7 +148,7 @@ struct AppClock {
     didSet {
       logTotals = nil
       agendaCache = nil
-      save()
+      if !holdsSaving { save() }
     }
   }
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
@@ -136,6 +159,9 @@ struct AppClock {
   let calendar: Calendar
   let clock: AppClock
   private let file: URL?
+  @ObservationIgnored private var holdsSaving = false
+  /// False for demos and tests, and when the saved data could not be read.
+  var isSaved: Bool { file != nil }
   var errorMessage: String?
   var service: any CalendarService
   var lastCompleted: WorkItem?
@@ -200,13 +226,24 @@ struct AppClock {
     }
     data.session = s
   }
-  func save() {
-    guard let file else { return }
+  /// Writes several changes to disk together. False when they could not be saved.
+  func savingOnce(_ change: () -> Void) -> Bool {
+    holdsSaving = true
+    change()
+    holdsSaving = false
+    return save()
+  }
+  @discardableResult func save() -> Bool {
+    guard let file else { return true }
     do {
       try FileManager.default.createDirectory(
         at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(data).write(to: file, options: .atomic)
-    } catch { errorMessage = error.localizedDescription }
+      return true
+    } catch {
+      errorMessage = error.localizedDescription
+      return false
+    }
   }
   var today: Date { calendar.startOfDay(for: now) }
   func day(_ offset: Int, from date: Date? = nil) -> Date {

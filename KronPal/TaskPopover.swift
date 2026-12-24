@@ -3,6 +3,8 @@ import SwiftUI
 /// Editable copy of a task. Nothing reaches the store until `save`.
 struct TaskDraft: Equatable {
   var taskID: UUID?
+  /// The task as it was when editing began.
+  private var original: WorkItem?
   var title = ""
   var projectID: UUID?
   var groupID: UUID?
@@ -23,6 +25,7 @@ struct TaskDraft: Equatable {
   }
   init(_ task: WorkItem, store: Store) {
     taskID = task.id
+    original = task
     title = task.title
     projectID = task.projectID
     groupID = task.groupID
@@ -52,28 +55,33 @@ struct TaskDraft: Equatable {
     store.undoable(action ?? (taskID == nil ? "New Task" : "Edit")) { write(to: store) }
   }
   private func write(to store: Store) -> WorkItem? {
-    let old = store.task(taskID)
+    guard let original else {
+      guard !name.isEmpty else { return nil }
+      let item = store.addTask(
+        name, projectID: projectID, groupID: groupID, parentID: parentID,
+        estimate: validEstimate ?? length)
+      store.update(item.id) { $0 = applied(to: $0, in: store) }
+      return store.task(item.id)
+    }
     // A task deleted while its popover was open must not come back.
-    if taskID != nil && old == nil { return nil }
-    if let old, self == TaskDraft(old, store: store) { return old }
-    guard old != nil || !name.isEmpty else { return nil }
-    let minutes = validEstimate ?? old?.estimate ?? length
-    let id =
-      old?.id
-      ?? store.addTask(
-        name, projectID: projectID, groupID: groupID, parentID: parentID, estimate: minutes
-      ).id
-    if let old, old.projectID != projectID || old.groupID != groupID {
-      store.assign(old, projectID: projectID, groupID: groupID)
+    guard let current = store.task(original.id) else { return nil }
+    if original.projectID != projectID || original.groupID != groupID {
+      store.assign(current, projectID: projectID, groupID: groupID)
     }
-    store.update(id) {
-      if !name.isEmpty { $0.title = name }
-      $0.estimate = minutes
-      $0.start = scheduled ? start : nil
-      $0.duration = scheduled && length != minutes ? length : nil
-      $0.deadline = due ? store.day(0, from: deadline) : nil
-    }
-    return store.task(id)
+    // Only what was edited here. The task may have been synced or scheduled in the meantime.
+    let old = TaskDraft(original, store: store).applied(to: original, in: store)
+    let new = applied(to: original, in: store)
+    if old != new { store.update(original.id) { $0.apply(from: old, to: new) } }
+    return store.task(original.id)
+  }
+  private func applied(to item: WorkItem, in store: Store) -> WorkItem {
+    var item = item
+    if !name.isEmpty { item.title = name }
+    item.estimate = validEstimate ?? item.estimate
+    item.start = scheduled ? start : nil
+    item.duration = scheduled && length != item.estimate ? length : nil
+    item.deadline = due ? store.day(0, from: deadline) : nil
+    return item
   }
 }
 
