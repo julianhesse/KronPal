@@ -8,10 +8,13 @@ See at a glance how urgent each habit is and how regularly you keep it up.
 
 ## Agreed
 
-- **Rhythm:** A task can repeat, such as every 7 days or every 6 months. It counts from the last time you did it, not from fixed dates.
-- **Checking off:** Records the date and restarts the rhythm. The task stays open.
+- **Rhythm:** A task can repeat in one of two ways:
+  - **After a while**, such as every 7 days or every 6 months, counted from the last time you did it. Suits cleaning and checkups.
+  - **On fixed days**, such as every Monday, or Monday and Thursday. Doing it late does not move the next day.
+- **Checking off:** Records the date and leads to the next time. The task stays open.
 - **Health:** Full right after you did it, empty when it is due again. Habits with low health appear under "Needs attention".
 - **Consistency:** "8 of the last 10 on time" instead of a streak, because one missed day would reset a streak. The [audit](audit-2026-12-25.md) also advises against streaks.
+- **No habits page:** Habits show up in their projects or the inbox, and under "Needs attention".
 - **Own branch:** Habits change the stored data, so they are separate from the scheduling work in #17.
 
 ## Proposed details
@@ -22,14 +25,16 @@ These follow from the points above and the current code. They can still change.
 
 | Topic | Proposal |
 |---|---|
-| Setting it up | "Repeat" in the task popover: a number and days, weeks, months or years |
-| Health | Time left until due, as a share of the rhythm. After 3 of 7 days it is 57%. |
+| Setting it up | "Repeat" in the task popover: either a number and days, weeks, months or years, or a choice of weekdays |
+| Health | Time left until due, as a share of the rhythm. After 3 of 7 days it is 57%. With fixed days, the rhythm is the time between the last and the next one. |
 | Never done | Counts from the day the rhythm was set |
 | Needs attention | From 20% health. Not while the habit is planned for today or later. |
 | "Untouched for 3 weeks" | Does not apply to habits, or a yearly checkup would always be listed |
-| On time | Done by the due day, plus a tenth of the rhythm, rounded down. A weekly habit gets no extra day, a monthly one gets 3. |
+| Which fixed day counts | Checking off counts for the last fixed day if that is still open, otherwise for the next one. So a missed Monday can be made up on Wednesday, and Sunday can count for Monday. |
+| Missed fixed days | Stay due until the next fixed day, then count as missed. They do not pile up. |
+| On time | Done by the due day, plus a tenth of the rhythm, rounded down. A weekly habit gets no extra day, a monthly one gets 3. Fixed days get no extra time. |
 | Consistency | Shown from the third time on. Counts at most the last 10. |
-| Doing it early | Fine, and restarts the rhythm |
+| Doing it early | Fine. It restarts the rhythm, or counts for the next fixed day. |
 | Forgot to check off | The date can be changed to an earlier day |
 | Planned time | Removed when checked off. The next time is planned by hand, by dragging it from the panel. |
 | Subtasks | Open again when the habit restarts |
@@ -51,7 +56,7 @@ KronPal does not store when a task was completed, so this needs two new tables:
 
 | Table | Fields | Notes |
 |---|---|---|
-| `habit` | `task_id`, `every`, `unit`, `since` | The rhythm. One per task, with an ID made from the task ID. |
+| `habit` | `task_id`, `every`, `unit`, `weekdays`, `since` | The rhythm, with either `every` and `unit` or `weekdays`. One per task, with an ID made from the task ID. |
 | `habit_entry` | `task_id`, `day` | One per time done. The ID is made from task and day, so checking off on two devices counts once. |
 
 - Separate tables work like `time_block` in #17: older versions ignore them, and existing files need no conversion.
@@ -72,14 +77,12 @@ KronPal does not store when a task was completed, so this needs two new tables:
 ## Tests
 
 - Months of different length, leap years, daylight saving time and changed time zones
+- Fixed days: several per week, made up late, done early, missed for weeks
 - Checking off early, late, twice on one day and on two devices
 - Undo after checking off brings back the old date, planned time and subtasks
 - Files without the new tables still open
 - A project with a habit can still be finished
 
-## Open questions
+## Not included
 
-1. Are fixed days needed too, such as every Monday? The plan above only counts from the last time.
-2. Should there be a page with all habits, or is it enough to see them in their projects and under "Needs attention"?
-
-Not included: reminders for habits without a planned time, several times a day, and automatic planning.
+Reminders for habits without a planned time, several times a day, fixed dates in a month such as every 1st, and automatic planning.
