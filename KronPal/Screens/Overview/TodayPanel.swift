@@ -18,13 +18,7 @@ struct TodayPanel: View {
           store.plannedLabel(task.start!)
         }
         section("Needs attention", attention, empty: "You’re all caught up.") { task in
-          if let deadline = task.deadline, store.overdue(task) {
-            let format =
-              deadline >= store.day(-6)
-              ? deadline.formatted(.dateTime.weekday(.wide))
-              : deadline.formatted(.dateTime.month().day().year())
-            return "Overdue since " + format
-          }
+          if store.overdue(task), let label = store.deadlineLabel(task) { return label }
           let weeks =
             (store.calendar.dateComponents([.day], from: task.touched, to: store.minute).day ?? 0) / 7
           return "Untouched for \(weeks) weeks"

@@ -348,14 +348,22 @@ extension Store {
       return remaining < 0
         ? "In overtime" : "In focus until " + KP.time(now.addingTimeInterval(remaining))
     }
-    if overdue(task), let date = task.deadline {
-      return "Overdue since " + date.formatted(.dateTime.weekday(.wide))
+    if overdue(task) { return deadlineLabel(task) }
+    return slotLabel(task) ?? deadlineLabel(task)
+  }
+  func slotLabel(_ task: WorkItem) -> String? {
+    task.start.map {
+      sessionLabel($0) + "–" + KP.time($0.addingTimeInterval(Double(task.minutes) * 60))
     }
-    if let start = task.start {
-      return sessionLabel(start) + "–"
-        + KP.time(start.addingTimeInterval(Double(task.minutes) * 60))
-    }
-    return task.deadline.map { "Due " + $0.formatted(.dateTime.month().day()) }
+  }
+  func deadlineLabel(_ task: WorkItem) -> String? {
+    guard let date = task.deadline else { return nil }
+    guard overdue(task) else { return "Due " + date.formatted(.dateTime.month().day()) }
+    // A weekday alone is only clear within the last week.
+    return "Overdue since "
+      + (date >= day(-6)
+        ? date.formatted(.dateTime.weekday(.wide))
+        : date.formatted(.dateTime.month().day().year()))
   }
   func sessionLabel(_ date: Date) -> String {
     let d = day(0, from: date)

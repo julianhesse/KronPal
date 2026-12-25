@@ -314,6 +314,8 @@ extension View {
     let list: String
     let index: Int
     let detail: String?
+    /// When it was last touched before it was ticked off.
+    let touched: Date
   }
   private(set) var held: [Held] = []
   @ObservationIgnored private var timer: Task<Void, Never>?
@@ -324,7 +326,10 @@ extension View {
     delay: Duration = .seconds(1.2)
   ) {
     held.removeAll { $0.id == task.id }
-    if !task.done { held.append(Held(id: task.id, list: list, index: index, detail: detail)) }
+    if !task.done {
+      held.append(
+        Held(id: task.id, list: list, index: index, detail: detail, touched: task.touched))
+    }
     timer?.cancel()
     timer = Task { [weak self] in
       try? await Task.sleep(for: delay)
