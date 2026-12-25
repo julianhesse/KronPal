@@ -43,6 +43,8 @@ struct FocusPanel: View {
                   .padding(.leading, 20).overlay(alignment: .leading) { KP.control.frame(width: 2) }
                   .padding(.leading, 18)
               }
+              // A new one for each task, so nothing typed or suggested ends up at another.
+              BreakDown(task: task).id(task.id)
             }
           }
           VStack(alignment: .leading, spacing: 8) {
@@ -56,7 +58,8 @@ struct FocusPanel: View {
                   task: task, subtitle: focusRange(item.start, item.end, store),
                   willToggle: {
                     linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
-                  }
+                  },
+                  start: task.id == store.nextTask?.id ? { store.start(task) } : nil
                 )
                 .help(task.title).contextMenu {
                   if !task.done { Button("Start focus") { store.start(task) } }
@@ -111,9 +114,11 @@ struct FocusPanel: View {
       if let leave = store.leaveText(event) {
         Text(leave).font(.system(size: 13)).fixedSize()
       }
-    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(store.color(event).ink)
-      .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
-      .help(event.title + " · " + event.focusTime(store))
+    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(
+      store.color(event).ink
+    )
+    .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
+    .help(event.title + " · " + event.focusTime(store))
   }
 }
 

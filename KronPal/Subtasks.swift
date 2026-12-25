@@ -44,6 +44,17 @@ extension Store {
   /// Works on this subtask now. Afterwards the first open one is next again.
   func pickStep(_ item: WorkItem) { data.session?.stepID = item.id }
 
+  /// Breaks down a task. A blank title adds nothing.
+  func addStep(_ title: String, to task: WorkItem) { addSteps([title], to: task) }
+  func addSteps(_ titles: [String], to task: WorkItem) {
+    let clean = titles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    guard !clean.isEmpty, self.task(task.id) != nil else { return }
+    undoable(clean.count == 1 ? "Add subtask" : "Add subtasks") {
+      for title in clean { addTask(title, parentID: task.id) }
+    }
+  }
+
   /// Completes the open subtask, or the task itself when none is left.
   func completeStep() {
     if let step = steps?.next { toggleDone(step) } else { complete() }

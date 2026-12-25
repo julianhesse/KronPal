@@ -80,6 +80,9 @@ nonisolated extension Journal {
       ("sounds", "\(sounds)"), ("sound_style", soundStyle.rawValue),
       ("reminder_interval", reminderInterval.map { "\($0)" }),
       ("reminder_sound", reminderSound.rawValue), ("inbox_order", inboxOrder.rawValue),
+      ("alarms", "\(alarms)"), ("alarm_sounds", "\(alarmSounds)"),
+      ("alarm_sound", alarmSound.rawValue), ("alarm_repeat", "\(alarmRepeat ?? 0)"),
+      ("auto_pip", "\(autoPip)"),
     ].map { Row(id: $0, values: ["value": $1.map(Value.text) ?? .null]) }
   }
 
@@ -195,9 +198,19 @@ nonisolated extension Journal {
     if open < close { (openMinute, closeMinute) = (open, close) }
     sounds = setting("sounds").flatMap { Bool($0) } ?? sounds
     soundStyle = setting("sound_style").flatMap(SoundStyle.init) ?? soundStyle
-    reminderInterval = setting("reminder_interval").flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+    reminderInterval = setting("reminder_interval").flatMap { Int($0) }.flatMap {
+      $0 > 0 ? $0 : nil
+    }
     reminderSound = setting("reminder_sound").flatMap(ReminderSound.init) ?? reminderSound
     inboxOrder = setting("inbox_order").flatMap(InboxOrder.init) ?? inboxOrder
+    alarms = setting("alarms").flatMap { Bool($0) } ?? alarms
+    alarmSounds = setting("alarm_sounds").flatMap { Bool($0) } ?? alarmSounds
+    alarmSound = setting("alarm_sound").flatMap(AlarmSound.init) ?? alarmSound
+    // Zero is saved for ringing once, as a missing value stands for the default.
+    if let delay = setting("alarm_repeat").flatMap({ Int($0) }) {
+      alarmRepeat = delay > 0 ? delay : nil
+    }
+    autoPip = setting("auto_pip").flatMap { Bool($0) } ?? autoPip
     repair()
   }
 

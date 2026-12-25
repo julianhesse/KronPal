@@ -124,6 +124,15 @@ nonisolated struct Journal: Codable, Equatable {
   /// Minutes of focus between two reminders that the timer runs. Nil for none.
   var reminderInterval: Int?
   var reminderSound = ReminderSound.standard
+  /// Rings when a planned task is due and when the focus time is over.
+  var alarms = true
+  /// Without it, alarms are only seen.
+  var alarmSounds = true
+  var alarmSound = AlarmSound.standard
+  /// Seconds until an unanswered alarm rings again. Nil to ring once.
+  var alarmRepeat: Int? = 60
+  /// Opens picture in picture when the user switches to another app.
+  var autoPip = true
   var inboxOrder = InboxOrder.newest
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
@@ -163,6 +172,12 @@ nonisolated extension Journal {
     reminderSound =
       try c.decodeIfPresent(String.self, forKey: .reminderSound).flatMap(ReminderSound.init)
       ?? .standard
+    alarms = try c.decodeIfPresent(Bool.self, forKey: .alarms) ?? true
+    alarmSounds = try c.decodeIfPresent(Bool.self, forKey: .alarmSounds) ?? true
+    alarmSound =
+      try c.decodeIfPresent(String.self, forKey: .alarmSound).flatMap(AlarmSound.init) ?? .standard
+    if c.contains(.alarms) { alarmRepeat = try c.decodeIfPresent(Int.self, forKey: .alarmRepeat) }
+    autoPip = try c.decodeIfPresent(Bool.self, forKey: .autoPip) ?? true
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
     assistant =
@@ -232,6 +247,11 @@ struct AppClock {
   @ObservationIgnored var onComplete: (WorkItem, Celebration?) -> Void = { _, _ in }
   /// Runs each time another stretch of focus is over while the timer keeps running.
   @ObservationIgnored var onReminder: () -> Void = {}
+  /// The alarm waiting for an answer.
+  var alarm: Alarm?
+  @ObservationIgnored var alarmMemory = AlarmMemory()
+  /// Runs with true each time the alarm rings, and with false when it is over.
+  @ObservationIgnored var onAlarm: (Bool) -> Void = { _ in }
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, legacy: URL? = nil, service: any CalendarService
@@ -368,6 +388,7 @@ struct AppClock {
       taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now,
       device: database?.device)
     update(item.id) { $0.touched = now }
+    settleAlarm()
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
@@ -397,7 +418,10 @@ struct AppClock {
     next.session = s
     data = next
   }
-  func pause() { checkpoint(pause: true) }
+  func pause() {
+    checkpoint(pause: true)
+    settleAlarm()
+  }
   func resume() {
     tick()
     guard !running, var s = data.session else { return }
@@ -415,6 +439,7 @@ struct AppClock {
     let delta = Double(minutes) * 60
     let change = max(-max(0, remaining), delta)
     data.session?.planned += change
+    settleTimeUp()
   }
   func invested(_ id: UUID, on date: Date? = nil) -> Double {
     let day = date.map { calendar.startOfDay(for: $0) }
@@ -465,6 +490,7 @@ struct AppClock {
       }
       syncCompletion(changed)
     }
+    settleAlarm()
   }
   func update(_ id: UUID, _ change: (inout WorkItem) -> Void) {
     guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return }
