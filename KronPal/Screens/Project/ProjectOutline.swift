@@ -205,46 +205,48 @@ extension ProjectDetail {
     }.buttonStyle(.plain).help(open ? "Hide done tasks" : "Show done tasks")
   }
   func branch(_ items: [WorkItem], owner: UUID, group: UUID, depth: Int, all: Bool) -> AnyView {
-    let inset: CGFloat = depth < 5 ? 38 : 8
+    let left = OutlineInset.left(depth)
     let (done, rest) = split(items)
     return AnyView(
-      // Rows carry the gap themselves, so a drag never falls between two of them.
+      // Rows carry the gap and the indentation themselves, so a drag never falls beside them.
       VStack(spacing: 0) {
         if !done.isEmpty {
-          doneRow(owner, count: done.count).makesRoom(at: openGap).dropTarget(self, nil, group: group)
+          doneRow(owner, count: done.count).makesRoom(at: openGap)
+            .padding(.leading, left).dropTarget(self, nil, group: group)
         }
         ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
           let children = store.children(task.id)
           let showAll = all || task.title.localizedCaseInsensitiveContains(query)
           if showAll || matches(task) {
-            Group {
-              if inline?.id == task.id {
-                let synced = store.isSyncedReminder(task)
-                inlineRow(task).onChange(of: synced, initial: true) {
-                  // Turning the list on also closes the inline deadline picker.
-                  if synced { details(task) }
+            VStack(spacing: 0) {
+              Group {
+                if inline?.id == task.id {
+                  let synced = store.isSyncedReminder(task)
+                  inlineRow(task).onChange(of: synced, initial: true) {
+                    // Turning the list on also closes the inline deadline picker.
+                    if synced { details(task) }
+                  }
+                } else {
+                  row(task, expandable: !children.isEmpty)
                 }
-              } else {
-                row(task, expandable: !children.isEmpty)
+              }.taskPopover(.row(task.id), edge: .bottom).id(OutlineItem.task(task.id))
+                .makesRoom(at: openGap).padding(.vertical, 2.5).padding(.leading, left)
+                .dropTarget(self, .task(task.id), group: group)
+              if !children.isEmpty && (!folded.contains(task.id) || !query.isEmpty) {
+                branch(children, owner: task.id, group: group, depth: depth + 1, all: showAll)
               }
-            }.taskPopover(.row(task.id), edge: .bottom).id(OutlineItem.task(task.id))
-              .makesRoom(at: openGap).padding(.vertical, 2.5)
-              .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
-                if dropMark?.item == .task(task.id), dropMark?.edge != nil {
-                  DropLine(edge: dropMark?.edge, position: $dropLineY)
-                }
-              }
-              .dropTarget(self, .task(task.id), group: group)
-              .zIndex(marked(in: task.id) ? 1 : 0)
-            if !children.isEmpty && (!folded.contains(task.id) || !query.isEmpty) {
-              branch(
-                children, owner: task.id, group: group, depth: depth + 1, all: showAll
-              ).zIndex(marked(in: task.id) ? 1 : 0)
             }
+            // Around the subtasks too, because what lands below a task comes after all of them.
+            .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
+              if dropMark?.item == .task(task.id), dropMark?.edge != nil {
+                DropLine(edge: dropMark?.edge, position: $dropLineY).padding(.leading, left)
+              }
+            }.zIndex(marked(in: task.id) ? 1 : 0)
           }
         }
-      }.padding(.leading, inset).background(alignment: .leading) {
-        Rectangle().fill(KP.control).frame(width: 2).padding(.leading, inset / 2 - 1)
+      }.background(alignment: .leading) {
+        Rectangle().fill(KP.control).frame(width: 2)
+          .padding(.leading, left - OutlineInset.step(depth) / 2 - 1)
       })
   }
   func row(_ task: WorkItem, expandable: Bool) -> some View {
