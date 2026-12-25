@@ -123,7 +123,7 @@
     private static let keyCodes: [Character: UInt16] = [
       "\r": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
     ]
-    private func type(_ text: String) async {
+    private func type(_ text: String, pause: Double = 0.03) async {
       for character in text {
         for kind in [NSEvent.EventType.keyDown, .keyUp] {
           NSApp.postEvent(
@@ -135,9 +135,9 @@
               isARepeat: false, keyCode: Self.keyCodes[character] ?? 0)!,
             atStart: false)
         }
-        await settle(0.03)
+        if pause > 0 { await settle(pause) }
       }
-      await settle()
+      await settle(pause > 0 ? 0.3 : 1)
     }
 
     func testClickTypeReturnCreatesTask() async throws {
@@ -667,6 +667,74 @@
       await settle(0.8)
       return project.id
     }
+    func testNewTaskRepeats() async throws {
+      _ = await openProject()
+      await doubleClick(200, 270)
+      await type("\r")
+      await type("C")
+      image("repeat-new")
+      // The third button, after the time and the deadline.
+      await click(328, 331)
+      image("repeat-new-open")
+      XCTAssertNotNil(popover)
+      await click(400, 700)
+      XCTAssertNil(popover)
+      await type("lean")
+      image("repeat-new-set")
+      await click(400, 700)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Clean")
+      XCTAssertEqual(store.habit(task)?.rhythm, .after(1, .week))
+    }
+    func testHabitsInTheOutline() async throws {
+      let id = await openProject()
+      let group = store.data.projects[0].groups[0].id
+      let today = Day(store.today, in: store.calendar)
+      func add(_ title: String, _ rhythm: Rhythm, _ ago: [Int]) -> WorkItem {
+        let task = store.addTask(title, projectID: id, groupID: group)
+        store.data.habits.append(Habit(taskID: task.id, rhythm: rhythm, since: today + -90))
+        store.data.habitLog += ago.map { HabitEntry(taskID: task.id, day: today + -$0) }
+        return task
+      }
+      let clean = add("Clean the kitchen", .after(1, .week), [44, 37, 30, 21, 14, 7, 2])
+      _ = add("Water the plants", .after(10, .day), [16, 6])
+      let vacuum = add("Vacuum", .after(1, .week), [30, 20, 10])
+      _ = add("Checkup", .after(1, .year), [40])
+      _ = add("Run", .on([today.weekday, (today + 3).weekday]), [14, 11, 7])
+      await settle(0.6)
+      image("habits")
+      // The third habit, which is late.
+      let row = 413.0
+      await click(90, row)
+      XCTAssertEqual(store.habitDays(vacuum.id).last, today)
+      XCTAssertEqual(store.task(vacuum.id)?.done, false)
+      image("habits-checked")
+      await click(90, row)
+      XCTAssertEqual(store.habitDays(vacuum.id).last, today + -10)
+      await click(300, row)
+      image("habits-selected")
+
+      let editor = TaskEditor()
+      await show(
+        Color.black.frame(width: 300, height: 100).taskPopover(.row(clean.id), edge: .bottom)
+          .environment(editor))
+      editor.open(TaskDraft(clean, store: store), at: .row(clean.id), in: store)
+      await settle(0.8)
+      image("habit-popover")
+      editor.draft?.rhythm = nil
+      editor.close(in: store)
+      await settle(0.5)
+      var draft = TaskDraft(clean, store: store)
+      draft.rhythm = .on([1, 4])
+      editor.open(draft, at: .row(clean.id), in: store)
+      await settle(0.8)
+      image("habit-weekdays")
+      editor.close(in: store)
+      XCTAssertEqual(store.data.habits.first { $0.taskID == clean.id }?.rhythm, .on([1, 4]))
+      await settle(0.5)
+      await show(TodayPanel().environment(editor).frame(width: 330, height: 880))
+      image("habits-today")
+    }
     /// The outline as text, with a dash per level.
     private func outline(_ project: UUID) -> [String] {
       func walk(_ items: [WorkItem], _ depth: Int) -> [String] {
@@ -705,6 +773,16 @@
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
       while store.canUndo { store.undo() }
       XCTAssertEqual(outline(project), ["A", "B"])
+    }
+    func testTypingFasterThanRowsAppear() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("1\rC\t2\rD\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "-", "B"])
+      await type("E\u{19}3\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
+      await type("\r\r\u{7f}4\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
     }
     func testActionButtonsWhileTyping() async throws {
       let project = await openProject()

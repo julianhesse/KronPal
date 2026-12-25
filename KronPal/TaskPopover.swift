@@ -18,6 +18,11 @@ struct TaskDraft: Equatable {
   }
   var due = false
   var deadline: Date
+  /// Nil for a task that is done once.
+  var rhythm: Rhythm?
+  var lastDone: Day?
+  private var oldRhythm: Rhythm?
+  private var oldLastDone: Day?
 
   init(start: Date) {
     self.start = start
@@ -36,6 +41,26 @@ struct TaskDraft: Equatable {
     length = task.minutes
     due = task.deadline != nil
     deadline = task.deadline ?? store.today
+    rhythm = store.data.habits.first { $0.taskID == task.id }?.rhythm
+    lastDone = store.habitDays(task.id).last
+    (oldRhythm, oldLastDone) = (rhythm, lastDone)
+  }
+
+  /// Subtasks and tasks from Apple Reminders cannot repeat.
+  func canRepeat(in store: Store) -> Bool {
+    store.task(taskID).map(store.canRepeat) ?? true
+  }
+  /// How the habit is going with what was changed here.
+  func habit(_ rhythm: Rhythm, in store: Store) -> HabitState {
+    let today = Day(store.today, in: store.calendar)
+    var days = taskID.map(store.habitDays) ?? []
+    if lastDone != oldLastDone {
+      days.removeAll { $0 == oldLastDone || $0 == lastDone }
+      if let lastDone { days.append(lastDone) }
+      days.sort()
+    }
+    let since = store.data.habits.first { $0.taskID == taskID && $0.rhythm == rhythm }?.since
+    return HabitState(rhythm, since: since ?? today, days: days, today: today)
   }
 
   var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -61,6 +86,7 @@ struct TaskDraft: Equatable {
         name, projectID: projectID, groupID: groupID, parentID: parentID,
         estimate: validEstimate ?? length)
       store.update(item.id) { $0 = applied(to: $0, in: store) }
+      saveHabit(item.id, in: store)
       return store.task(item.id)
     }
     // A task deleted while its popover was open must not come back.
@@ -72,7 +98,12 @@ struct TaskDraft: Equatable {
     let old = TaskDraft(original, store: store).applied(to: original, in: store)
     let new = applied(to: original, in: store)
     if old != new { store.update(original.id) { $0.apply(from: old, to: new) } }
+    saveHabit(original.id, in: store)
     return store.task(original.id)
+  }
+  private func saveHabit(_ id: UUID, in store: Store) {
+    if rhythm != oldRhythm { store.setRhythm(id, rhythm) }
+    if lastDone != oldLastDone { store.moveHabitEntry(id, from: oldLastDone, to: lastDone) }
   }
   private func applied(to item: WorkItem, in store: Store) -> WorkItem {
     var item = item
@@ -80,7 +111,8 @@ struct TaskDraft: Equatable {
     item.estimate = validEstimate ?? item.estimate
     item.start = scheduled ? start : nil
     item.duration = scheduled && length != item.estimate ? length : nil
-    item.deadline = due ? store.day(0, from: deadline) : nil
+    // The rhythm says when a habit is due.
+    item.deadline = due && rhythm == nil ? store.day(0, from: deadline) : nil
     return item
   }
 }
@@ -206,6 +238,9 @@ struct TaskPopover: View {
   var body: some View {
     let task = store.task(draft.taskID)
     let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
+    let canRepeat = draft.canRepeat(in: store)
+    let isHabit = canRepeat && draft.rhythm != nil
+    let ticked = task.map(store.ticked) == true
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
@@ -244,22 +279,29 @@ struct TaskPopover: View {
           Text("Use whole minutes, for example 45.").font(.system(size: 11))
             .foregroundStyle(KP.urgent).frame(maxWidth: .infinity, alignment: .leading)
         }
-        Divider()
-        HStack {
-          if let reminder {
-            Text("Deadline")
-            Spacer()
-            Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
-          } else {
-            Toggle("Deadline", isOn: $draft.due)
-            Spacer()
-            if draft.due {
-              DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
-                .labelsHidden()
+        if !isHabit {
+          Divider()
+          HStack {
+            if let reminder {
+              Text("Deadline")
+              Spacer()
+              Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+            } else {
+              Toggle("Deadline", isOn: $draft.due)
+              Spacer()
+              if draft.due {
+                DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+                  .labelsHidden()
+              }
             }
-          }
-        }.frame(minHeight: 22)
+          }.frame(minHeight: 22)
+        }
       }.padding(.vertical, 10).modifier(PopoverCard())
+      if canRepeat {
+        VStack(alignment: .leading, spacing: 8) {
+          RepeatFields(draft: $draft)
+        }.padding(.vertical, 10).modifier(PopoverCard())
+      }
       if reminder != nil {
         Text("Title and deadline come from Apple Reminders. Change them there.")
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -271,7 +313,7 @@ struct TaskPopover: View {
             store.delete(task)
           }
           Spacer()
-          Button(task.done ? "Reopen" : "Complete") {
+          Button(ticked ? "Reopen" : "Complete") {
             editor.close(in: store)
             withAnimation(KP.motion(.smooth(duration: 0.35))) { store.toggleDone(task) }
           }

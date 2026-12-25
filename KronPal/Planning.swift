@@ -250,12 +250,18 @@ extension Store {
     }
   }
   func keep(_ date: Date) { data.dismissed.insert(day(0, from: date)) }
-  func overdue(_ t: WorkItem) -> Bool { !t.done && (t.deadline ?? .distantFuture) < today }
+  /// Late, unless a habit has a new time already.
+  func overdue(_ t: WorkItem) -> Bool {
+    if let habit = habit(t) { return habit.isLate && (t.start ?? .distantPast) < today }
+    return !t.done && (t.deadline ?? .distantFuture) < today
+  }
   var attention: [WorkItem] {
     let day = today
     let stale = calendar.date(byAdding: .day, value: -21, to: minute)!
     return data.tasks.filter {
-      !$0.done && (($0.deadline ?? .distantFuture) < day || $0.touched <= stale)
+      if let habit = habit($0) { return habit.isLow && ($0.start ?? .distantPast) < day }
+      guard !$0.done else { return false }
+      return ($0.deadline ?? .distantFuture) < day || $0.touched <= stale && !isInHabit($0)
     }
   }
   /// Due today first, then everything without a time, what was touched last at the top.
@@ -264,7 +270,7 @@ extension Store {
     let focused = data.session?.taskID
     return data.tasks.filter { t in
       !t.done && t.start == nil && (t.parentID == nil || t.deadline != nil) && t.id != focused
-        && !flagged.contains(t.id)
+        && !flagged.contains(t.id) && habit(t) == nil
         && (t.deadline == nil || calendar.isDate(t.deadline!, inSameDayAs: today))
     }.sorted {
       ($0.deadline == nil ? 1 : 0, $1.touched) < ($1.deadline == nil ? 1 : 0, $0.touched)
@@ -274,13 +280,18 @@ extension Store {
     data.tasks.filter { $0.projectID == id }.reduce(0) { $0 + invested($1.id, on: date) }
   }
   func progress(_ p: Project) -> ProgressSummary {
-    let roots = data.tasks.filter { $0.projectID == p.id && $0.parentID == nil }
+    // Habits are never finished, but the project can be.
+    let roots = data.tasks.filter {
+      $0.projectID == p.id && $0.parentID == nil && habit($0) == nil
+    }
     let estimate = roots.reduce(0) { $0 + $1.estimate }
     let seconds = projectSeconds(p.id)
+    let habits = data.tasks.filter { $0.projectID == p.id && isInHabit($0) }
+    let spent = seconds - habits.reduce(0) { $0 + invested($1.id) }
     let pace = p.deadline.map { deadline in
       let days = max(
         1, calendar.dateComponents([.day], from: today, to: day(0, from: deadline)).day!)
-      return Int(ceil(max(0, Double(estimate) - seconds / 60) / Double(days)))
+      return Int(ceil(max(0, Double(estimate) - spent / 60) / Double(days)))
     }
     return ProgressSummary(
       total: roots.count, done: roots.filter(\.done).count, estimate: estimate, invested: seconds,

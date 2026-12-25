@@ -65,7 +65,7 @@ extension Store {
   /// Every open task at the top level, also those planned for later. The one in focus is left out.
   func focusLists(in place: FocusPlace) -> [FocusList] {
     func open(_ tasks: [WorkItem]) -> [WorkItem] {
-      tasks.filter { !$0.done && $0.id != draftID && $0.id != data.session?.taskID }
+      tasks.filter { !ticked($0) && $0.id != draftID && $0.id != data.session?.taskID }
     }
     guard let project = project(place.projectID) else {
       return [FocusList(group: nil, tasks: open(inbox.roots))]

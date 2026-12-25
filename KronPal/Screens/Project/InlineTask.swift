@@ -3,7 +3,7 @@ import SwiftUI
 /// The task whose title is being typed right in the outline.
 struct InlineEdit: Equatable {
   /// The little editors behind the action buttons.
-  enum Detail: Hashable { case time, deadline }
+  enum Detail: Hashable { case time, deadline, habit }
   let id: UUID
   var title: String
   var detail: Detail?
@@ -17,10 +17,11 @@ struct InlineEdit: Equatable {
   }
 }
 extension TaskDraft {
-  /// For one of the little editors. Opening the deadline sets one.
+  /// For one of the little editors. Opening the deadline or the rhythm sets one.
   init(_ task: WorkItem, detail: InlineEdit.Detail, store: Store) {
     self.init(task, store: store)
     if detail == .deadline { due = true }
+    if detail == .habit, rhythm == nil { rhythm = .standard }
   }
 }
 /// What a key does while a title is being edited.
@@ -54,13 +55,21 @@ extension Store {
     tasks.replaceSubrange(i...i, with: lifted)
     return tasks
   }
+  func withoutDraft(_ journal: Journal) -> Journal {
+    guard let id = draftID else { return journal }
+    var copy = journal
+    copy.tasks = withoutDraft(journal.tasks)
+    copy.habits.removeAll { $0.taskID == id }
+    copy.habitLog.removeAll { $0.taskID == id }
+    return copy
+  }
   /// Keeps the new task under this name, as one step to undo. Without a name it disappears.
   @discardableResult func finishDraft(_ title: String) -> Bool {
     guard let id = draftID else { return false }
     guard !title.isEmpty, let i = data.tasks.firstIndex(where: { $0.id == id }) else {
-      let tasks = withoutDraft(data.tasks)
+      let rest = withoutDraft(data)
       draftID = nil
-      data.tasks = tasks
+      data = rest
       return false
     }
     var item = data.tasks[i]
@@ -223,9 +232,9 @@ private struct InlineTaskRow: View {
         end()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink, part: store.stepCount(of: task)?.part)
-      }.buttonStyle(PressStyle()).disabled(isNew).help(task.done ? "Reopen" : "Complete")
-        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+        DoneMark(done: store.ticked(task), color: hue.ink, part: store.stepCount(of: task)?.part)
+      }.buttonStyle(PressStyle()).disabled(isNew).help(store.ticked(task) ? "Reopen" : "Complete")
+        .accessibilityLabel((store.ticked(task) ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
         title.frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
         ViewThatFits(in: .horizontal) {
@@ -253,7 +262,7 @@ private struct InlineTaskRow: View {
   @ViewBuilder private var title: some View {
     #if os(macOS)
       InlineTitleField(
-        text: $edit.title, caret: edit.caret, color: NSColor(hue.ink), paused: edit.detail != nil,
+        task: task.id, text: $edit.title, caret: $edit.caret, color: NSColor(hue.ink), paused: edit.detail != nil,
         perform: perform, end: end)
     #else
       TextField("New task", text: $edit.title).textFieldStyle(.plain)
@@ -291,13 +300,15 @@ struct SelectedTaskRow<Options: View>: View {
 
   var body: some View {
     let count = store.stepCount(of: task)
+    let ticked = store.ticked(task)
     let hue = store.color(task)
     HStack(alignment: .top, spacing: 10) {
       Button {
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink, part: count?.part)
-      }.buttonStyle(PressStyle()).help("Complete").accessibilityLabel("Complete " + task.title)
+        DoneMark(done: ticked, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help(ticked ? "Reopen" : "Complete")
+        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
         Text(task.title).lineLimit(1)
           .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
@@ -356,17 +367,31 @@ private struct TaskChips: View {
       }.help("Plan a time").accessibilityLabel("Plan a time").popover(isPresented: shows(.time)) {
         detailEditor(.time)
       }
-      Button {
-        open(.deadline)
-      } label: {
-        chip(
-          task.deadline == nil ? "flag" : "flag.fill",
-          labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
-      }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
-        // Apple Reminders decides about the deadline of its tasks.
-        .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")
-        .popover(isPresented: shows(.deadline)) {
-        detailEditor(.deadline)
+      let habit = store.habit(task)
+      if habit == nil {
+        Button {
+          open(.deadline)
+        } label: {
+          chip(
+            task.deadline == nil ? "flag" : "flag.fill",
+            labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
+        }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
+          // Apple Reminders decides about the deadline of its tasks.
+          .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")
+          .popover(isPresented: shows(.deadline)) {
+            detailEditor(.deadline)
+          }
+      }
+      if store.canRepeat(task) {
+        Button {
+          open(.habit)
+        } label: {
+          chip("repeat", labels ? habit.map(store.dueLabel) ?? "Repeat" : nil)
+        }.foregroundStyle(
+          habit != nil && store.overdue(task) ? KP.urgent : store.color(task).ink
+        ).help("Repeat").accessibilityLabel("Repeat").popover(isPresented: shows(.habit)) {
+          detailEditor(.habit)
+        }
       }
       Menu {
         ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180, 240], id: \.self) { minutes in
@@ -428,6 +453,7 @@ private struct InlineDetailEditor: View {
     VStack(alignment: .leading, spacing: 8) {
       switch detail {
       case .time: ScheduleFields(draft: $draft, picking: true)
+      case .habit: RepeatFields(draft: $draft)
       case .deadline:
         HStack {
           DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
@@ -449,31 +475,33 @@ private struct InlineDetailEditor: View {
 }
 
 #if os(macOS)
+  final class InlineTitleInput: NSTextField {
+    var task: UUID?
+    var caret: NSRange?
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      focus()
+    }
+    func focus() {
+      guard let window, currentEditor() != nil || window.makeFirstResponder(self) else { return }
+      // Focusing selects everything, and the next key would replace the title.
+      let length = (stringValue as NSString).length
+      let end = NSRange(location: length, length: 0)
+      currentEditor()?.selectedRange = caret.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? end
+    }
+  }
   /// A plain text field that hands over the keys an outline needs. Being a real AppKit field, it
   /// leaves Return and Tab to input methods while they are composing.
   private struct InlineTitleField: NSViewRepresentable {
+    let task: UUID
     @Binding var text: String
-    let caret: NSRange?
+    @Binding var caret: NSRange?
     let color: NSColor
     /// A popover has the focus for now. The field takes it back afterwards.
     let paused: Bool
     let perform: (InlineCommand, NSRange?) -> Void
     let end: () -> Void
 
-    final class Field: NSTextField {
-      var caret: NSRange?
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focus()
-      }
-      func focus() {
-        guard let window, currentEditor() != nil || window.makeFirstResponder(self) else { return }
-        // Focusing selects everything, and the next key would replace the title.
-        let length = (stringValue as NSString).length
-        let end = NSRange(location: length, length: 0)
-        currentEditor()?.selectedRange = caret.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? end
-      }
-    }
     final class Coordinator: NSObject, NSTextFieldDelegate {
       var parent: InlineTitleField
       var alive = true
@@ -482,6 +510,8 @@ private struct InlineDetailEditor: View {
       func controlTextDidChange(_ note: Notification) {
         guard let field = note.object as? NSTextField else { return }
         parent.text = field.stringValue
+        // The row may be about to move, and typing goes on in its next field.
+        if parent.caret != nil { parent.caret = field.currentEditor()?.selectedRange }
       }
       func controlTextDidEndEditing(_ note: Notification) {
         // Also sent when the row moves and its field is replaced. Only a real loss of focus counts.
@@ -507,8 +537,9 @@ private struct InlineDetailEditor: View {
       }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> Field {
-      let field = Field()
+    func makeNSView(context: Context) -> InlineTitleInput {
+      let field = InlineTitleInput()
+      field.task = task
       field.stringValue = text
       field.caret = caret
       field.placeholderString = "New task"
@@ -525,14 +556,15 @@ private struct InlineDetailEditor: View {
       field.delegate = context.coordinator
       return field
     }
-    func updateNSView(_ field: Field, context: Context) {
+    func updateNSView(_ field: InlineTitleInput, context: Context) {
       let resumes = context.coordinator.parent.paused && !paused
       context.coordinator.parent = self
+      field.task = task
       if resumes { Task { @MainActor in field.focus() } }
       if field.stringValue != text { field.stringValue = text }
       if field.textColor != color { field.textColor = color }
     }
-    static func dismantleNSView(_ field: Field, coordinator: Coordinator) {
+    static func dismantleNSView(_ field: InlineTitleInput, coordinator: Coordinator) {
       coordinator.alive = false
     }
   }

@@ -21,7 +21,7 @@ struct TodayPanel: View {
           store.plannedLabel(task.start!)
         }
         section("Needs attention", attention, empty: "You’re all caught up.") { task in
-          if store.overdue(task), let label = store.deadlineLabel(task) { return label }
+          if store.habit(task) != nil || store.overdue(task), let label = store.deadlineLabel(task) { return label }
           let weeks =
             (store.calendar.dateComponents([.day], from: task.touched, to: store.minute).day ?? 0) / 7
           return "Untouched for \(weeks) weeks"

@@ -47,7 +47,7 @@ extension Store {
     let groups = project(block.projectID)?.groups.map(\.id) ?? []
     return groups.filter { block.groupID == nil || block.groupID == $0 }
       .flatMap { roots(in: $0) }.filter {
-      !$0.done && $0.id != draftID && ($0.start ?? .distantPast) < today
+      !ticked($0) && $0.id != draftID && ($0.start ?? .distantPast) < today
         && focused.map { [id = $0.id] in contains($0, in: id) } != true
     }
   }

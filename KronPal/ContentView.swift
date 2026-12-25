@@ -144,7 +144,7 @@ struct Sidebar: View {
   var body: some View {
     VStack(spacing: 2) {
       row("Overview", .overview, "calendar").modifier(OpensCalendar())
-      let waiting = store.inbox.openCount
+      let waiting = store.inbox.split().open.count(where: store.waits)
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
       row("Focus", .focus, "timer")
       HStack {
@@ -163,7 +163,7 @@ struct Sidebar: View {
         VStack(spacing: 2) {
           ForEach(store.data.projects) { p in
             let open = store.data.tasks.count {
-              $0.projectID == p.id && $0.parentID == nil && !$0.done
+              $0.projectID == p.id && $0.parentID == nil && store.waits($0)
             }
             row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
               .contextMenu {

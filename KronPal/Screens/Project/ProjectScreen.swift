@@ -75,7 +75,7 @@ struct ProjectDetail: View {
         NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
       ) { _ in endEditing() }
       .background(
-        ProjectKeys { event in
+        ProjectKeys(typing: { inline?.detail == nil ? inline?.id : nil }) { event in
           guard editor == nil, taskEditor.draft == nil, !searchFocus else { return false }
           let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
           if [125, 126].contains(event.keyCode), flags.isEmpty || flags == .init([]) {
@@ -212,10 +212,17 @@ extension Project {
 
 #if os(macOS)
   private struct ProjectKeys: NSViewRepresentable {
+    /// The task whose title is being typed.
+    let typing: () -> UUID?
     let handle: (NSEvent) -> Bool
     class KeyView: NSView {
       var monitor: Any?
+      var typing: () -> UUID? = { nil }
       var handle: ((NSEvent) -> Bool)?
+      /// Keys pressed before the title field they are meant for is there.
+      private var held: [NSEvent] = []
+      /// A field that did not show up in time. Nothing waits for it any longer.
+      private var missing: UUID?
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let monitor {
@@ -224,14 +231,41 @@ extension Project {
         }
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-          guard let self, let window = self.window, window.isKeyWindow, window === event.window,
-            !(window.firstResponder is NSText), self.handle?(event) == true
+          guard let self, let window = self.window, window.isKeyWindow, window === event.window
+          else { return event }
+          if self.hold(event) { return nil }
+          guard !(window.firstResponder is NSText), self.handle?(event) == true
           else { return event }
           return nil
         }
       }
+
+      /// A new row takes a moment to appear, and fast typing must not lose keys until then.
+      private func hold(_ event: NSEvent) -> Bool {
+        if held.isEmpty {
+          guard isWaiting, !event.modifierFlags.contains(.command) else { return false }
+          Task { @MainActor in
+            for _ in 0..<200 where isWaiting { try? await Task.sleep(for: .milliseconds(5)) }
+            if isWaiting { missing = typing() }
+            // Back in line before anything pressed since. Each one can open yet another row.
+            let events = held
+            held = []
+            for event in events.reversed() { NSApp.postEvent(event, atStart: true) }
+          }
+        }
+        held.append(event)
+        return true
+      }
+      private var isWaiting: Bool {
+        guard let id = typing(), id != missing else { return false }
+        let editor = window?.firstResponder as? NSTextView
+        return (editor?.delegate as? InlineTitleInput)?.task != id
+      }
     }
     func makeNSView(context: Context) -> KeyView { KeyView() }
-    func updateNSView(_ view: KeyView, context: Context) { view.handle = handle }
+    func updateNSView(_ view: KeyView, context: Context) {
+      view.typing = typing
+      view.handle = handle
+    }
   }
 #endif
