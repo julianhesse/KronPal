@@ -1,3 +1,5 @@
+import Observation
+import Synchronization
 import XCTest
 
 @testable import KronPal
@@ -8,6 +10,82 @@ import XCTest
     Store(
       clock: AppClock { [unowned self] in self.instant }, calendar: calendar, file: file,
       service: FakeCalendarService())
+  }
+  func testIdleClockObservation() {
+    let midnight = Calendar.current.startOfDay(for: instant)
+    instant = midnight - 90
+    let s = make()
+    let event = Appointment(title: "Train", start: midnight + 600, duration: 30)
+    s.data.events = [
+      Appointment(title: "Walk", start: midnight + 300, duration: 5, kind: .travel), event,
+    ]
+    s.addTask("Write", deadline: s.today)
+    let changes = Mutex<Set<String>>([])
+    func track(_ name: String, _ read: () -> Void) {
+      withObservationTracking(read) {
+        _ = changes.withLock { $0.insert(name) }
+      }
+    }
+    track("minute") { _ = s.minute }
+    track("today") { _ = s.today }
+    track("tomorrow") { _ = s.day(1) }
+    track("attention") { _ = s.attention }
+    track("anytime") { _ = s.anytime }
+    track("upcoming") { _ = s.upcoming }
+    track("leave") {
+      _ = s.pipRow
+      _ = s.pipDetail(.event(event))
+    }
+    instant += 1
+    s.tick()
+    XCTAssertEqual(changes.withLock { $0 }, [])
+    instant = midnight - 60
+    s.tick()
+    XCTAssertEqual(changes.withLock { $0 }, ["minute", "attention", "anytime", "upcoming", "leave"])
+    instant = midnight
+    s.tick()
+    XCTAssertTrue(changes.withLock { $0.isSuperset(of: ["today", "tomorrow"]) })
+    XCTAssertEqual(s.today, midnight)
+    XCTAssertEqual(s.attention.first?.title, "Write")
+  }
+  func testClockAfterSleepAndRewind() {
+    let midnight = Calendar.current.startOfDay(for: instant)
+    instant = midnight - 10
+    let s = make()
+    s.start(s.addTask("Write"))
+    instant += 1
+    s.tick()
+    XCTAssertEqual(s.timerText, "29:59")
+    let later = s.day(4)
+    instant = later + 125
+    s.tick()
+    XCTAssertEqual(s.awaySince, midnight - 9)
+    XCTAssertEqual(s.today, later)
+    XCTAssertEqual(s.minute, later + 120)
+    instant = midnight - 0.5
+    s.tick()
+    XCTAssertEqual(s.day(1), midnight)
+    XCTAssertEqual(s.minute, midnight - 60)
+  }
+  func testLeaveAlertBetweenMinutes() {
+    instant = Calendar.current.startOfDay(for: instant) + 3600
+    let s = make()
+    let leave = instant + 15 * 60 + 30
+    let event = Appointment(title: "Train", start: leave + 300, duration: 30)
+    s.data.events = [
+      Appointment(title: "Walk", start: leave, duration: 5, kind: .travel), event,
+    ]
+    s.start(s.addTask("Write"))
+    s.addTask("Pack", start: instant + 30)
+    XCTAssertEqual(s.pipRow, .next)
+    instant += 30
+    s.tick()
+    XCTAssertEqual(s.pipRow, .leave)
+    XCTAssertEqual(s.leaveText(event), "Leave in 15m")
+    s.pause()
+    instant = leave - 30
+    s.tick()
+    XCTAssertEqual(s.leaveText(event), "Leave now")
   }
   func testDemo() {
     let s = Store.demo()

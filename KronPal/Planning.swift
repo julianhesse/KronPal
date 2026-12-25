@@ -93,15 +93,55 @@ extension Store {
   }
   var upcoming: [AgendaItem] {
     let focused = data.session?.taskID
+    let cutoff = minute
     return agenda.filter { item in
-      guard item.start > now else { return false }
+      guard item.start > cutoff else { return false }
       switch item {
-      case .task(let t): return !t.done && t.id != focused
+      case .task(let t): return !t.done && t.id != focused && t.id != draftID
       case .event(let e): return !e.allDay && e.kind == .event
       }
     }
   }
-  var next: AgendaItem? { upcoming.first }
+  var stillOpen: [WorkItem] { openTasks(in: agenda) }
+  private func openTasks(in items: [AgendaItem], from first: Date = .distantPast) -> [WorkItem] {
+    let focused = data.session?.taskID
+    let cutoff = minute
+    let open = items.prefix { $0.start <= cutoff }.compactMap { item -> WorkItem? in
+      guard case .task(let task) = item, item.start >= first, !task.done, task.id != focused,
+        task.id != draftID
+      else { return nil }
+      return task
+    }
+    // A step inside its parent's block is part of the same plan.
+    let blocks = Dictionary(
+      open.map { ($0.id, AgendaItem.task($0)) }, uniquingKeysWith: { first, _ in first })
+    return open.filter { task in
+      let step = AgendaItem.task(task)
+      var seen: Set<UUID> = [task.id]
+      var above = task.parentID
+      while let id = above, seen.insert(id).inserted {
+        if let block = blocks[id], block.start <= step.start, step.end <= block.end { return false }
+        above = self.task(id)?.parentID
+      }
+      return true
+    }
+  }
+  /// What to do next: an event you have to leave for, then what is late today, then the plan.
+  var nextItems: [AgendaItem] {
+    let focused = current
+    let soon = eventSoon.map(AgendaItem.event)
+    let late = openTasks(in: agenda(on: today), from: today).map(AgendaItem.task)
+    let rest = (late + upcoming).filter { item in
+      guard case .task(let task) = item else { return item.id != soon?.id }
+      guard let focused else { return true }
+      // Focus already shows the steps of the current task.
+      if let parent = task.parentID, contains(parent, in: focused.id) { return false }
+      if let parent = focused.parentID, contains(parent, in: task.id) { return false }
+      return true
+    }
+    return [soon].compactMap { $0 } + rest
+  }
+  var next: AgendaItem? { nextItems.first }
   func leaveTime(_ event: Appointment) -> Date {
     data.events.first { $0.kind == .travel && $0.end == event.start }?.start ?? event.start
   }
@@ -119,8 +159,9 @@ extension Store {
     let base = day(0, from: date)
     let load = capacity(on: base)
     guard load.over, !data.dismissed.contains(base), base >= today else { return nil }
+    let focused = data.session?.taskID
     let candidates = data.tasks.filter { t in
-      !t.done && t.id != current?.id
+      !t.done && t.id != focused
         && t.start.map { calendar.isDate($0, inSameDayAs: base) } == true
     }
     // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
@@ -151,11 +192,28 @@ extension Store {
   func move(_ suggestion: Move) {
     undoable("Move") { update(suggestion.task.id) { $0.start = suggestion.target } }
   }
+  func moveToTomorrow(_ task: WorkItem) {
+    guard let start = task.start else { return }
+    let time = calendar.dateComponents([.hour, .minute], from: start)
+    if let target = calendar.date(
+      bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day(1))
+    {
+      move(Move(task: task, target: target))
+    }
+  }
+  func removeTime(_ task: WorkItem) {
+    undoable("Remove time") {
+      update(task.id) {
+        $0.start = nil
+        $0.duration = nil
+      }
+    }
+  }
   func keep(_ date: Date) { data.dismissed.insert(day(0, from: date)) }
   func overdue(_ t: WorkItem) -> Bool { !t.done && (t.deadline ?? .distantFuture) < today }
   var attention: [WorkItem] {
     let day = today
-    let stale = calendar.date(byAdding: .day, value: -21, to: now)!
+    let stale = calendar.date(byAdding: .day, value: -21, to: minute)!
     return data.tasks.filter {
       !$0.done && (($0.deadline ?? .distantFuture) < day || $0.touched <= stale)
     }

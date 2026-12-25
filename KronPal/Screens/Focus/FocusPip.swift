@@ -6,12 +6,26 @@ enum PipRow: Equatable {
 }
 
 extension Store {
+  // While paused, warn at the start of the departure minute, never after it.
+  private func minutesUntil(_ date: Date) -> Int {
+    if running { return Int(ceil(date.timeIntervalSince(now) / 60)) }
+    return Int(date.timeIntervalSince(minute) / 60)
+  }
+
+  /// The event to leave for within 15 minutes. Nothing planned earlier may hide it.
+  var eventSoon: Appointment? {
+    let events = upcoming.compactMap { item -> Appointment? in
+      // One that just started makes way for the next while the seconds count.
+      guard case .event(let event) = item, !running || event.start > now else { return nil }
+      return minutesUntil(leaveTime(event)) <= 15 ? event : nil
+    }
+    return events.min { leaveTime($0) < leaveTime($1) }
+  }
+
   /// Leaving on time matters more than the plan, so it wins over overtime.
   var pipRow: PipRow {
     if awaySince != nil { return .away }
-    if case .event(let event) = next, leaveTime(event).timeIntervalSince(now) <= 15 * 60 {
-      return .leave
-    }
+    if eventSoon != nil { return .leave }
     return current != nil && remaining < 0 ? .overtime : .next
   }
 
@@ -19,19 +33,24 @@ extension Store {
   func leaveText(_ event: Appointment) -> String? {
     let leave = leaveTime(event)
     guard leave < event.start else { return nil }
-    let minutes = Int(ceil(leave.timeIntervalSince(now) / 60))
+    let minutes = minutesUntil(leave)
     if minutes <= 0 { return "Leave now" }
     return minutes < 60 ? "Leave in \(minutes)m" : "Leave at " + focusClockTime(leave)
   }
 
   /// When the next item needs you, short enough for one row.
   func pipDetail(_ item: AgendaItem) -> String {
-    guard calendar.isDate(item.start, inSameDayAs: now) else {
+    // Leaving tonight for an event after midnight matters more than its date.
+    if case .event(let event) = item, event.id == eventSoon?.id, let text = leaveText(event) {
+      return text
+    }
+    guard calendar.isDate(item.start, inSameDayAs: today) else {
       return item.start.formatted(.dateTime.month(.abbreviated).day())
     }
     guard case .event(let event) = item else { return focusClockTime(item.start) }
     if let text = leaveText(event) { return text }
-    let minutes = Int(ceil(event.start.timeIntervalSince(now) / 60))
+    let minutes = minutesUntil(event.start)
+    if minutes <= 0 { return "Now" }
     return minutes < 60 ? "In \(minutes)m" : focusClockTime(event.start)
   }
 }

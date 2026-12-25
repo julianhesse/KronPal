@@ -3,6 +3,69 @@ import XCTest
 @testable import KronPal
 
 @MainActor final class OverviewTests: XCTestCase {
+  func testStillOpenShowsOnlyUnfinishedBlocksOldestFirst() {
+    let store = Store.demo()
+    store.data = Journal()
+    let parent = store.addTask("Write", estimate: 60, start: store.now - 3600)
+    store.addTask("Inside", parentID: parent.id, start: store.now - 1800)
+    let outside = store.addTask("Later step", parentID: parent.id, start: store.now - 900)
+    let old = store.addTask("Yesterday", start: store.day(-1))
+    store.toggleDone(store.addTask("Done", start: store.day(-2)))
+    store.draftID = store.addTask("", start: store.today).id
+    store.addTask("Future", start: store.now + 600)
+    store.addTask("Anytime")
+    XCTAssertEqual(store.stillOpen.map(\.id), [old.id, parent.id, outside.id])
+    store.start(parent)
+    XCTAssertFalse(store.stillOpen.contains { $0.id == parent.id })
+    XCTAssertEqual(store.nextItems.map(\.id), store.upcoming.map(\.id))
+    store.start(outside)
+    XCTAssertEqual(store.next?.id, store.upcoming.first?.id)
+  }
+
+  func testStillOpenActionsUndoInOneStep() throws {
+    let store = Store.demo()
+    let task = store.addTask("Write", start: store.day(-4) + 9.5 * 3600)
+    store.update(task.id) { $0.duration = 45 }
+    let original = try XCTUnwrap(store.task(task.id))
+    store.moveToTomorrow(original)
+    XCTAssertEqual(store.task(task.id)?.start, store.day(1) + 9.5 * 3600)
+    XCTAssertEqual(store.task(task.id)?.minutes, 45)
+    store.undo()
+    XCTAssertEqual(store.task(task.id), original)
+    XCTAssertFalse(store.canUndo)
+    store.removeTime(original)
+    XCTAssertNil(store.task(task.id)?.start)
+    XCTAssertNil(store.task(task.id)?.duration)
+    XCTAssertEqual(store.task(task.id)?.estimate, 30)
+    store.undo()
+    XCTAssertEqual(store.task(task.id), original)
+    XCTAssertFalse(store.canUndo)
+  }
+
+  func testStillOpenLabelsAndLastCompletedRow() {
+    let store = Store.demo()
+    let yesterday = store.day(-1) + 14 * 3600
+    let recent = store.day(-6) + 14 * 3600
+    let old = store.day(-7) + 14 * 3600
+    XCTAssertEqual(store.plannedLabel(store.today + 9.5 * 3600), "Planned for 09:30")
+    XCTAssertEqual(store.plannedLabel(yesterday), "Planned for yesterday, 14:00")
+    XCTAssertEqual(
+      store.plannedLabel(recent),
+      "Planned for " + recent.formatted(.dateTime.weekday(.wide)) + ", 14:00")
+    XCTAssertEqual(
+      store.plannedLabel(old),
+      "Planned for " + old.formatted(.dateTime.month().day().year()) + ", 14:00")
+
+    let linger = DoneLinger()
+    let task = store.addTask("Write", start: yesterday)
+    linger.willToggle(task, in: "Still open", at: 0, detail: store.plannedLabel(yesterday))
+    store.toggleDone(task)
+    XCTAssertTrue(store.stillOpen.isEmpty)
+    let rows = linger.rows(store.stillOpen, in: "Still open", store: store) { $0 }
+    XCTAssertEqual(rows.map(\.id), [task.id])
+    XCTAssertEqual(linger.detail(task.id), "Planned for yesterday, 14:00")
+  }
+
   func testMondayFirstAndDay() {
     let store = Store.demo()
     let week = CalendarSpan.week.dates(store.now, calendar: store.calendar)

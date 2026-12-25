@@ -47,7 +47,7 @@ struct FocusPanel: View {
           }
           VStack(alignment: .leading, spacing: 8) {
             Text("Next")
-            let rows = linger.rows(store.upcoming, store: store, make: AgendaItem.task).prefix(3)
+            let rows = linger.rows(store.nextItems, store: store, make: AgendaItem.task).prefix(3)
             if rows.isEmpty { Text("Nothing else scheduled").foregroundStyle(KP.secondary) }
             ForEach(rows) { item in
               switch item {

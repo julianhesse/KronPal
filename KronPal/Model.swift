@@ -198,13 +198,23 @@ struct AppClock {
   /// Seconds per entry, from the same moment as `logTotals`.
   @ObservationIgnored private var logged: [UUID: Double] = [:]
   var screen: Screen = .overview
-  private(set) var now: Date
+  private(set) var now: Date {
+    didSet {
+      guard now < minute || now.timeIntervalSince(minute) >= 60 else { return }
+      minute = calendar.dateInterval(of: .minute, for: now)!.start
+      let day = calendar.startOfDay(for: now)
+      if day != today { today = day }
+    }
+  }
+  private(set) var minute: Date
+  private(set) var today: Date
   let calendar: Calendar
   let clock: AppClock
   @ObservationIgnored let database: Database?
   @ObservationIgnored private var holdsSaving = false
   /// False for demos and tests, and when the saved data could not be read.
   var isSaved: Bool { database != nil }
+  private(set) var storageError: String?
   var errorMessage: String?
   var backupError: String?
   let openFolder = OpenFolder()
@@ -227,7 +237,10 @@ struct AppClock {
   ) {
     self.clock = clock
     self.calendar = calendar
-    self.now = clock.read()
+    let date = clock.read()
+    self.now = date
+    self.minute = calendar.dateInterval(of: .minute, for: date)!.start
+    self.today = calendar.startOfDay(for: date)
     self.service = service
     var initial = data
     var database: Database?
@@ -237,7 +250,7 @@ struct AppClock {
         initial = try opened.load()
         database = opened
       } catch {
-        errorMessage =
+        storageError =
           "Could not load your data. Saving is disabled to protect the original file. "
           + error.localizedDescription
       }
@@ -306,21 +319,27 @@ struct AppClock {
     return save()
   }
   @discardableResult func save() -> Bool {
-    guard let database else { return true }
+    guard commit(data) else { return false }
+    if database != nil { onSave() }
+    return true
+  }
+  func commit(_ journal: Journal, replaced: Set<UUID> = []) -> Bool {
+    // A failed load disables saving for the rest of the session.
+    guard let database else { return storageError == nil }
     do {
-      var saved = data
-      if let draftID { saved.tasks.removeAll { $0.id == draftID } }
-      try database.commit(saved)
-      onSave()
+      var saved = journal
+      saved.tasks = withoutDraft(journal.tasks)
+      try database.commit(saved, replaced: replaced)
+      storageError = nil
       return true
     } catch {
-      errorMessage = error.localizedDescription
+      storageError = "Could not save your changes. " + error.localizedDescription
       return false
     }
   }
-  var today: Date { calendar.startOfDay(for: now) }
   func day(_ offset: Int, from date: Date? = nil) -> Date {
-    calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: date ?? now))!
+    let start = date.map { calendar.startOfDay(for: $0) } ?? today
+    return calendar.date(byAdding: .day, value: offset, to: start)!
   }
   func task(_ id: UUID?) -> WorkItem? { data.tasks.first { $0.id == id } }
   func project(_ id: UUID?) -> Project? { data.projects.first { $0.id == id } }
@@ -448,8 +467,15 @@ struct AppClock {
   }
   func update(_ id: UUID, _ change: (inout WorkItem) -> Void) {
     guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return }
-    var copy = data.tasks[i]
+    let current = data.tasks[i]
+    var copy = current
     change(&copy)
+    // A list may have been turned on while a title or draft was being edited.
+    if isSyncedReminder(current) {
+      copy.title = current.title
+      copy.deadline = current.deadline
+      if copy == current { return }
+    }
     copy.touched = clock.read()
     data.tasks[i] = copy
   }
@@ -497,6 +523,7 @@ struct AppClock {
       data.session = nil
     }
     undoable("Delete") {
+      if let draftID, ids.contains(draftID) { self.draftID = nil }
       var copy = data
       copy.hiddenReminders.formUnion(
         copy.tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))

@@ -80,6 +80,9 @@ nonisolated extension Journal {
 
 extension Store {
   func connected(_ kind: SyncKind) -> Bool { data.sync.enabled.contains(kind) }
+  func isSyncedReminder(_ task: WorkItem) -> Bool {
+    task.reminderID != nil && data.sync.includes(.reminders, task.listID)
+  }
   func sources(_ kind: SyncKind) -> [SyncSource] { data.sync.sources.filter { $0.kind == kind } }
   func source(_ id: String?) -> SyncSource? {
     id.flatMap { id in data.sync.sources.first { $0.id == id } }
@@ -115,7 +118,7 @@ extension Store {
   }
   /// Writes a completion back to Apple Reminders, unless its list is not synced.
   func syncCompletion(_ item: WorkItem) {
-    guard let id = item.reminderID, data.sync.includes(.reminders, item.listID) else { return }
+    guard let id = item.reminderID, isSyncedReminder(item) else { return }
     do { try service.setCompleted(id, item.done) } catch {
       errorMessage = error.localizedDescription
     }
@@ -172,12 +175,7 @@ extension Store {
     let before = data.sync.reminderIDs.map { Set($0.values) }
     renamed.sync.reminderIDs = ids
     if !replaced.isEmpty {
-      var saved = renamed
-      if let draftID { saved.tasks.removeAll { $0.id == draftID } }
-      do { try database?.commit(saved, replaced: replaced) } catch {
-        errorMessage = error.localizedDescription
-        return
-      }
+      guard commit(renamed, replaced: replaced) else { return }
       history = UndoHistory()
     }
     data = renamed
@@ -212,6 +210,9 @@ extension Store {
           // It was gone for a while, and its task was kept.
           copy.tasks[i].reminderID = id
           copy.tasks[i].listID = item.listID
+          copy.tasks[i].title = item.title
+          copy.tasks[i].done = item.done
+          copy.tasks[i].deadline = item.deadline
         } else {
           copy.tasks.append(item)
         }

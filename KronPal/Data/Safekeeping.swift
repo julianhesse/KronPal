@@ -35,7 +35,7 @@ extension Store {
     let files = FileManager.default
     try files.createDirectory(at: backupFolder, withIntermediateDirectories: true)
     var saved = data
-    if let draftID { saved.tasks.removeAll { $0.id == draftID } }
+    saved.tasks = withoutDraft(saved.tasks)
     try Portable.encode(saved, database.format).write(
       to: backupFolder.appending(path: name), options: .atomic)
     let isImport = { (url: URL) in url.lastPathComponent.contains(" before import") }
@@ -62,6 +62,13 @@ extension Store {
     next.sync = data.sync
     next.assistant = data.assistant
     next.dragScrollSpeed = data.dragScrollSpeed
+    // Files leave out the lists, but one that is turned off here has to stay off.
+    let lists = Dictionary(
+      data.tasks.compactMap { task in task.reminderID.map { ($0, task.listID) } },
+      uniquingKeysWith: { first, _ in first })
+    for i in next.tasks.indices {
+      if let key = next.tasks[i].reminderID, let list = lists[key] { next.tasks[i].listID = list }
+    }
     next.unlinkLostReminders(Set(next.tasks.map(\.id)))
     // Merging keeps the longer version of an entry, so a corrected one has to be a new entry.
     let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -264,7 +271,7 @@ extension Journal {
   private func write() {
     guard let store, let target else { return }
     var journal = store.data
-    if let draft = store.draftID { journal.tasks.removeAll { $0.id == draft } }
+    journal.tasks = store.withoutDraft(journal.tasks)
     // None of the files contain these, and the timer changes every minute.
     journal.session = nil
     journal.events.removeAll { $0.externalID != nil }

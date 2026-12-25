@@ -115,7 +115,7 @@ import UniformTypeIdentifiers
       guard panel.runModal() == .OK, let url = panel.url, let database = store.database else { return }
       attempt {
         var journal = store.data
-        if let draft = store.draftID { journal.tasks.removeAll { $0.id == draft } }
+        journal.tasks = store.withoutDraft(journal.tasks)
         try Portable.encode(journal, database.format).write(to: url, options: .atomic)
       }
     }

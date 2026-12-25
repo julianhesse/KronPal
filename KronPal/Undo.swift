@@ -30,10 +30,10 @@ extension Store {
   @discardableResult func undoable<T>(_ name: String, _ change: () -> T) -> T {
     guard !history.recording else { return change() }
     history.recording = true
-    let old = data.tasks
+    let old = withoutDraft(data.tasks)
     let result = change()
     history.recording = false
-    let new = data.tasks
+    let new = withoutDraft(data.tasks)
     func map(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
       Dictionary(
         tasks.enumerated().map {
@@ -68,9 +68,14 @@ extension Store {
       replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
     // Bring back only what the action changed. The rest may have been synced or edited since.
     let slots = target.compactMap { slot -> UndoHistory.Slot? in
-      guard let item = slot.item, let after = edited[slot.id] ?? nil else { return slot }
+      guard var item = slot.item, let after = edited[slot.id] ?? nil else { return slot }
       // Deleted elsewhere since, which wins over bringing back an older edit.
       guard var now = task(slot.id) else { return nil }
+      // The edit may predate syncing this list.
+      if isSyncedReminder(now) {
+        item.title = now.title
+        item.deadline = now.deadline
+      }
       now.apply(from: after, to: item)
       return .init(id: slot.id, index: slot.index, item: now)
     }
@@ -86,6 +91,10 @@ extension Store {
       data.tasks.filter { ids.contains($0.id) }.map { ($0.id, $0) },
       uniquingKeysWith: { first, _ in first })
     var copy = data
+    // Steps count positions without a draft, so it steps aside and returns to the row it was below.
+    let place = copy.tasks.firstIndex { $0.id == draftID }
+    let above = place.flatMap { $0 > 0 ? copy.tasks[$0 - 1].id : nil }
+    let draft = place.map { copy.tasks.remove(at: $0) }
     copy.tasks.removeAll { ids.contains($0.id) }
     for slot in slots.sorted(by: { $0.index < $1.index }) {
       guard var item = slot.item else {
@@ -100,6 +109,17 @@ extension Store {
       }
       if let reminder = item.reminderID { copy.hiddenReminders.remove(reminder) }
       copy.tasks.insert(item, at: min(slot.index, copy.tasks.count))
+    }
+    if let draft, let place {
+      let i = above.flatMap { id in copy.tasks.firstIndex { $0.id == id } }.map { $0 + 1 }
+      copy.tasks.insert(draft, at: i ?? min(place, copy.tasks.count))
+    }
+    // A parent can disappear with this step, or have gone away since it was recorded.
+    // Check after all insertions, since a child can come before its parent.
+    let present = Set(copy.tasks.map(\.id))
+    for i in copy.tasks.indices {
+      guard let parent = copy.tasks[i].parentID, !present.contains(parent) else { continue }
+      if ids.contains(parent) || ids.contains(copy.tasks[i].id) { copy.tasks[i].parentID = nil }
     }
     data = copy
     celebration = nil

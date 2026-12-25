@@ -37,6 +37,7 @@ import XCTest
     XCTAssertTrue(store.connected(.calendar))
     fake.denied = []
     await store.connect(.reminders)
+    XCTAssertNil(store.errorMessage)
     store.disconnect(.calendar)
     await store.refreshConnection()
     XCTAssertTrue(store.data.events.isEmpty)
@@ -58,6 +59,80 @@ import XCTest
     store.setSynced(work, true)
     await store.refreshConnection()
     XCTAssertEqual(store.data.events.count, 4)
+  }
+
+  func testPlanningASyncedReminderKeepsItsTitleAndDeadline() async throws {
+    let (store, fake) = make()
+    let project = Project(name: "Home", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Groceries", projectID: project.id)
+    fake.reminders[0].deadline = store.day(1)
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.reminderID == "Milk" })
+    store.rename(task, "Tea")
+    XCTAssertEqual(store.task(task.id), task)
+    var draft = TaskDraft(task, store: store)
+    draft.title = "Coffee"
+    draft.due = false
+    draft.projectID = project.id
+    draft.groupID = project.groups[0].id
+    draft.estimate = "45"
+    draft.scheduled = true
+    let saved = try XCTUnwrap(draft.save(in: store))
+    XCTAssertEqual(saved.title, task.title)
+    XCTAssertEqual(saved.deadline, task.deadline)
+    XCTAssertEqual(saved.estimate, 45)
+    XCTAssertEqual(saved.start, draft.start)
+    XCTAssertEqual(saved.projectID, project.id)
+    XCTAssertEqual(saved.groupID, draft.groupID)
+    store.indent(saved)
+    XCTAssertEqual(store.task(task.id)?.parentID, parent.id)
+    store.toggleDone(saved)
+    XCTAssertEqual(fake.completions["Milk"], true)
+  }
+
+  func testReturningReminderBringsItsNewTitle() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    let all = fake.reminders
+    fake.reminders = []
+    await store.refreshConnection()
+    XCTAssertNil(try XCTUnwrap(store.task(task.id)).reminderID)
+    fake.reminders = all
+    fake.reminders[0].title = "Oat milk"
+    fake.reminders[0].deadline = store.day(1)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.title, "Oat milk")
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
+  }
+
+  func testReminderEditsRespectTheCurrentListSetting() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    store.setSynced(errands, false)
+    store.rename(task, "Tea")
+    XCTAssertEqual(store.task(task.id)?.title, "Tea")
+    var draft = TaskDraft(task, store: store)
+    draft.due = true
+    draft.deadline = store.day(1)
+    XCTAssertEqual(draft.save(in: store)?.deadline, draft.deadline)
+    store.setSynced(errands, true)
+    fake.reminders[0].title = "Bread and milk"
+    fake.reminders[0].deadline = store.day(2)
+    await store.refreshConnection()
+    let synced = try XCTUnwrap(store.task(task.id))
+    store.undo()
+    store.undo()
+    XCTAssertEqual(store.task(task.id)?.title, synced.title)
+    XCTAssertEqual(store.task(task.id)?.deadline, synced.deadline)
+    draft.title = "Coffee"
+    draft.save(in: store)
+    XCTAssertEqual(store.task(task.id)?.title, synced.title)
+    XCTAssertEqual(store.task(task.id)?.deadline, synced.deadline)
   }
 
   func testExcludedListKeepsPlannedRemindersLinked() async throws {
