@@ -160,7 +160,49 @@ import XCTest
     XCTAssertTrue(known.recent.isEmpty)
   }
 
+  func testANewRhythmStartsWithoutBeingLate() {
+    // Done in February, weekly since 20 March.
+    func weekly(_ today: String) -> HabitState {
+      state(.after(1, .week), since: "2026-03-20", ["2026-02-20"], today: today)
+    }
+    XCTAssertEqual(weekly("2026-03-20").due, day("2026-03-20"))
+    XCTAssertFalse(weekly("2026-03-20").isLate)
+    XCTAssertEqual(weekly("2026-03-20").health, 0)
+    XCTAssertTrue(weekly("2026-03-21").isLate)
+    // Done daily, Mondays only since Wednesday the 9th. The coming Monday is still to do.
+    let mondays = state(
+      .on([1]), since: "2026-12-09", ["2026-12-07", "2026-12-08"], today: "2026-12-09")
+    XCTAssertEqual(mondays.due, day("2026-12-14"))
+    XCTAssertTrue(mondays.recent.isEmpty)
+  }
+
   // MARK: Checking off
+
+  func testUncheckingKeepsOtherEdits() throws {
+    let s = make()
+    var draft = TaskDraft(start: instant)
+    draft.title = "Clean"
+    draft.rhythm = .after(1, .week)
+    draft.lastDone = Day(s.today, in: s.calendar)
+    let task = try XCTUnwrap(draft.save(in: s))
+    s.toggleDone(task)
+    XCTAssertTrue(s.data.habitLog.isEmpty)
+    XCTAssertEqual(s.task(task.id)?.title, "Clean", "Only the day is taken back")
+    XCTAssertEqual(s.data.habits.count, 1)
+  }
+  func testRedoingACheckOffEndsTheTimer() throws {
+    let s = make()
+    let task = s.addTask("Clean")
+    s.setRhythm(task.id, .after(1, .week))
+    s.toggleDone(task)
+    s.undo()
+    s.start(task)
+    instant += 600
+    s.redo()
+    XCTAssertNil(s.current)
+    XCTAssertEqual(s.invested(task.id), 600, accuracy: 1)
+    XCTAssertEqual(s.data.habitLog.count, 1)
+  }
 
   func testCheckingOffStartsOver() throws {
     let s = make()
@@ -394,6 +436,20 @@ import XCTest
     try sync(b, a)
     XCTAssertEqual(a.data.habits.map(\.rhythm), [.on([2])])
     XCTAssertEqual(b.data.habits, a.data.habits)
+  }
+  func testUndoKeepsANewerRhythmFromAnotherDevice() throws {
+    let (a, b) = (make("a"), make("b"))
+    let task = a.addTask("Clean")
+    a.setRhythm(task.id, .after(1, .week))
+    a.undoable("Edit") { a.setRhythm(task.id, .after(1, .day)) }
+    b.receive(try XCTUnwrap(a.database?.outgoing()))
+    instant += 60
+    b.setRhythm(task.id, .on([1]))
+    a.receive(try XCTUnwrap(b.database?.outgoing()))
+    a.undo()
+    XCTAssertEqual(a.data.habits.map(\.rhythm), [.on([1])])
+    a.redo()
+    XCTAssertEqual(a.data.habits.map(\.rhythm), [.on([1])])
   }
   func testImportExplainsWhatIsWrong() {
     let format = DateFormat(.current)

@@ -20,6 +20,9 @@ struct UndoHistory {
     var newHabits: [Habit] = []
     var oldEntries: [HabitEntry] = []
     var newEntries: [HabitEntry] = []
+    /// The habit this step checked off. Editing its last day adds an entry as well.
+    var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
+    static let complete = "Complete"
   }
   var undo: [Step] = []
   var redo: [Step] = []
@@ -62,10 +65,10 @@ extension Store {
         after: changed.map { to[$0] ?? none($0) },
         oldBlocks: oldBlocks.filter { !blocks.contains($0) },
         newBlocks: blocks.filter { !oldBlocks.contains($0) },
-        oldHabits: oldHabits.filter { !habits.contains($0) },
-        newHabits: habits.filter { !oldHabits.contains($0) },
-        oldEntries: Array(Set(oldEntries).subtracting(entries)),
-        newEntries: Array(Set(entries).subtracting(oldEntries))))
+        oldHabits: Self.missing(oldHabits, in: habits),
+        newHabits: Self.missing(habits, in: oldHabits),
+        oldEntries: Self.missing(oldEntries, in: entries),
+        newEntries: Self.missing(entries, in: oldEntries)))
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
     return result
@@ -81,6 +84,10 @@ extension Store {
   }
   func redo() {
     guard let step = history.redo.popLast() else { return }
+    if let current, step.checkedOff == current.id {
+      checkpoint()
+      data.session = nil
+    }
     restore(step.after, from: step.before)
     restore(step.newBlocks, from: step.oldBlocks)
     restore(\.habits, step.newHabits, from: step.oldHabits)
@@ -93,18 +100,23 @@ extension Store {
   func forgetCompleted() {
     if let last = lastCompleted, task(last.id).map(ticked) != true { lastCompleted = nil }
   }
+  private static func missing<T: Hashable>(_ all: [T], in others: [T]) -> [T] {
+    // Most changes have nothing to do with habits, and there can be years of entries.
+    all == others ? [] : Array(Set(all).subtracting(others))
+  }
   private func restore<T: HabitPart>(
     _ list: WritableKeyPath<Journal, [T]>, _ target: [T], from replaced: [T]
   ) {
     guard !target.isEmpty || !replaced.isEmpty else { return }
-    let present = Set(data[keyPath: list].map(\.id))
-    let edited = Set(replaced.map(\.id))
-    let added = target.filter {
-      // Deleted elsewhere since, which wins over bringing back an older edit.
-      (present.contains($0.id) || !edited.contains($0.id)) && task($0.taskID) != nil
+    func byID(_ items: [T]) -> [UUID: T] {
+      Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
-    let gone = edited.union(added.map(\.id))
-    data[keyPath: list] = data[keyPath: list].filter { !gone.contains($0.id) } + added
+    let (expected, now) = (byID(replaced), byID(data[keyPath: list]))
+    // Changed elsewhere since, which wins over bringing back an older edit.
+    let ids = Set((target + replaced).map(\.id)).filter { now[$0] == expected[$0] }
+    data[keyPath: list] =
+      data[keyPath: list].filter { !ids.contains($0.id) }
+      + target.filter { ids.contains($0.id) && task($0.taskID) != nil }
   }
   private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
     guard !target.isEmpty || !replaced.isEmpty else { return }

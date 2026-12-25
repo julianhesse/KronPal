@@ -48,7 +48,7 @@ nonisolated struct Day: Codable, Hashable, Comparable {
 }
 
 /// When a task comes back.
-nonisolated enum Rhythm: Codable, Equatable {
+nonisolated enum Rhythm: Codable, Hashable {
   enum Unit: String, Codable, CaseIterable { case day, week, month, year }
   /// Some time after it was done last.
   case after(Int, Unit)
@@ -75,12 +75,12 @@ nonisolated enum Rhythm: Codable, Equatable {
 }
 
 /// Belongs to a task and goes away with it.
-nonisolated protocol HabitPart: Identifiable {
+nonisolated protocol HabitPart: Identifiable, Hashable {
   var id: UUID { get }
   var taskID: UUID { get }
 }
 /// Makes a task come back. There is at most one for each task.
-nonisolated struct Habit: Codable, Equatable, HabitPart {
+nonisolated struct Habit: Codable, Hashable, HabitPart {
   var taskID: UUID
   var rhythm: Rhythm
   /// The day the rhythm was set. Nothing before it counts as late or missed.
@@ -137,7 +137,7 @@ nonisolated struct HabitState: Equatable {
     switch rhythm {
     case .after(let count, let unit):
       start = days.last ?? since
-      due = start.adding(count, unit)
+      due = max(start.adding(count, unit), since)
       var times: [Time] = []
       for i in days.indices.suffix(10) where days[i] >= since {
         let before = i > 0 ? days[i - 1] : since
@@ -161,7 +161,7 @@ nonisolated struct HabitState: Equatable {
         let (last, next) = (fixed(day), following(day))
         if done[last] == nil, last >= since || day < since {
           done[last] = day
-        } else if done[next] == nil {
+        } else if done[next] == nil, next < since || day >= since {
           done[next] = day
         }
       }
@@ -274,7 +274,7 @@ extension Store {
   func checkOff(_ item: WorkItem) {
     let entry = HabitEntry(taskID: item.id, day: Day(today, in: calendar))
     var reopened: [UUID] = []
-    undoable("Complete") {
+    undoable(UndoHistory.Step.complete) {
       if !data.habitLog.contains(entry) { data.habitLog.append(entry) }
       update(item.id) {
         $0.start = nil
@@ -303,7 +303,9 @@ extension Store {
   func uncheck(_ item: WorkItem) {
     let entry = HabitEntry(taskID: item.id, day: Day(today, in: calendar))
     // Right after checking it off, its time and subtasks come back as well.
-    if history.undo.last?.newEntries.contains(entry) == true { return undo() }
+    if let step = history.undo.last, step.checkedOff == item.id, step.newEntries.contains(entry) {
+      return undo()
+    }
     undoable("Reopen") {
       data.habitLog.removeAll { $0 == entry }
       update(item.id) { _ in }

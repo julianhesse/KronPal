@@ -36,7 +36,7 @@ See at a glance how urgent each habit is and how regularly you keep it up.
 | Forgot to check off | The date can be changed to an earlier day |
 | Planned time | Removed when checked off. The next time is planned by hand, by dragging it from the panel. |
 | Checking off by mistake | The circle stays checked for the rest of the day. Clicking it again takes it back. |
-| New rhythm | Nothing before the day it was set counts as late or missed |
+| New rhythm | Nothing before the day it was set counts as late or missed. It is due on that day at the earliest. |
 | Deadline | Habits have none, as the rhythm says when they are due |
 | Subtasks | Open again when the habit restarts. They cannot repeat on their own. |
 | Focus | Checking off ends the timer as usual. Logged time stays. |

@@ -162,8 +162,7 @@ nonisolated extension Journal {
     tasks = try c.decode([WorkItem].self, forKey: .tasks)
     events = try c.decode([Appointment].self, forKey: .events)
     blocks = try c.decodeIfPresent([TimeBlock].self, forKey: .blocks) ?? []
-    habits = try c.decodeIfPresent([Habit].self, forKey: .habits) ?? []
-    habitLog = try c.decodeIfPresent([HabitEntry].self, forKey: .habitLog) ?? []
+    // Habits came with the database, so these files have none.
     notes = try c.decode([Note].self, forKey: .notes)
     log = try c.decode([Entry].self, forKey: .log)
     session = try c.decodeIfPresent(Session.self, forKey: .session)
