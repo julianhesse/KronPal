@@ -26,26 +26,44 @@ extension Store {
   func beginDraft(in project: UUID, at mark: DropMark) -> UUID {
     finishDraft("")
     return quietly {
-      let item = addTask("", projectID: project)
+      let item = WorkItem(
+        title: "", projectID: project, groupID: self.project(project)?.groups.first?.id,
+        touched: clock.read())
       draftID = item.id
+      data.tasks.append(item)
       place(item.id, at: mark)
       return item.id
     }
   }
+  /// Neither a save nor an undo step can rely on a draft still being there later.
+  func withoutDraft(_ all: [WorkItem]) -> [WorkItem] {
+    guard let id = draftID else { return all }
+    var tasks = all.filter { $0.parentID != id }
+    guard let i = tasks.firstIndex(where: { $0.id == id }) else { return all }
+    // Its children take its place, even if a move put them at the end of the list.
+    var lifted = all.filter { $0.parentID == id }
+    let parent = tasks[i].parentID.flatMap { parent in all.first { $0.id == parent }?.id }
+    for j in lifted.indices { lifted[j].parentID = parent }
+    tasks.replaceSubrange(i...i, with: lifted)
+    return tasks
+  }
   /// Keeps the new task under this name, as one step to undo. Without a name it disappears.
   @discardableResult func finishDraft(_ title: String) -> Bool {
     guard let id = draftID else { return false }
-    draftID = nil
-    guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return false }
+    guard !title.isEmpty, let i = data.tasks.firstIndex(where: { $0.id == id }) else {
+      let tasks = withoutDraft(data.tasks)
+      draftID = nil
+      data.tasks = tasks
+      return false
+    }
     var item = data.tasks[i]
-    var tasks = data.tasks
-    tasks.remove(at: i)
-    data.tasks = tasks
-    guard !title.isEmpty else { return false }
     item.title = title
     // Undo may have removed the task it was indented under.
     if let parent = item.parentID, task(parent) == nil { item.parentID = nil }
-    undoable("New Task") { data.tasks.insert(item, at: i) }
+    undoable("New Task") {
+      draftID = nil
+      data.tasks[i] = item
+    }
     return true
   }
   /// Changes to a task that is still being typed belong to its creation.
@@ -64,6 +82,7 @@ extension ProjectDetail {
   /// Starts typing in the title of a task.
   func edit(_ task: WorkItem) {
     guard inline?.id != task.id else { return }
+    if store.isSyncedReminder(task) { return details(task) }
     endEditing()
     inline = InlineEdit(id: task.id, title: task.title)
     selected = task.id

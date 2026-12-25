@@ -48,7 +48,7 @@ import XCTest
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path + ".new"))
     // Only converted once. Later the database counts.
     let store = open()
-    XCTAssertNil(store.errorMessage)
+    XCTAssertNil(store.storageError)
     store.data.tasks = []
     XCTAssertTrue(open().data.tasks.isEmpty)
   }
@@ -66,18 +66,24 @@ import XCTest
     journal.dismissed = [day, day.addingTimeInterval(3600)]
     try JSONEncoder().encode(journal).write(to: legacy)
     let store = open()
-    XCTAssertNil(store.errorMessage)
+    XCTAssertNil(store.storageError)
     XCTAssertEqual(store.data.tasks.count, journal.tasks.count)
     XCTAssertEqual(store.data.log.count, journal.log.count)
     XCTAssertEqual(store.data.dismissed, [day])
     XCTAssertNil(store.data.session)
   }
-  func testDamagedFilesAreLeftAlone() throws {
+  func testDamagedFilesAreLeftAlone() async throws {
     let garbage = Data("not a journal".utf8)
     try garbage.write(to: legacy)
     let store = open()
     XCTAssertFalse(store.isSaved)
-    XCTAssertNotNil(store.errorMessage)
+    let problem = try XCTUnwrap(store.storageError)
+    await store.connect(.calendar)
+    await store.refreshConnection()
+    XCTAssertTrue(store.connected(.calendar))
+    XCTAssertFalse(store.save())
+    XCTAssertEqual(store.storageError, problem)
+    XCTAssertNil(store.errorMessage)
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     try garbage.write(to: file)
     let again = open()
@@ -97,7 +103,44 @@ import XCTest
     store.addTask("A")
     try FileManager.default.removeItem(at: file)
     XCTAssertFalse(store.save())
+    XCTAssertNotNil(store.storageError)
+  }
+  func testSaveFailureSurvivesSyncUntilSavingWorksAgain() async throws {
+    let fake = FakeCalendarService()
+    let store = Store(file: file, service: fake)
+    let sql = try SQLite(file.path)
+    try sql.run(
+      """
+      CREATE TRIGGER fail_save BEFORE INSERT ON device_setting
+      BEGIN SELECT RAISE(ABORT, 'Disk full'); END
+      """)
+    await store.connect(.calendar)
+    let problem = try XCTUnwrap(store.storageError)
+    XCTAssertFalse(store.save())
+    fake.denied = [.reminders]
+    await store.connect(.reminders)
     XCTAssertNotNil(store.errorMessage)
+    XCTAssertEqual(store.storageError, problem)
+    await store.refreshConnection()
+    XCTAssertNil(store.errorMessage)
+    XCTAssertEqual(store.storageError, problem)
+    try sql.run("DROP TRIGGER fail_save")
+    XCTAssertTrue(store.save())
+    XCTAssertNil(store.storageError)
+    XCTAssertTrue(open().connected(.calendar))
+  }
+  func testFailedReminderIDReplacementReportsStorageError() async throws {
+    let fake = FakeCalendarService()
+    let store = Store(file: file, service: fake)
+    let old = WorkItem(title: "Milk", touched: store.now, reminderID: "local")
+    store.data.tasks = [old]
+    fake.reminders = [WorkItem(title: "Milk", touched: store.now, reminderID: "shared")]
+    fake.localIDs = ["local": "shared"]
+    try FileManager.default.removeItem(at: file)
+    await store.connect(.reminders)
+    XCTAssertNotNil(store.storageError)
+    XCTAssertNil(store.errorMessage)
+    XCTAssertEqual(store.data.tasks, [old])
   }
 
   func testOnlyChangedFieldsAreWritten() throws {
@@ -119,6 +162,38 @@ import XCTest
     XCTAssertEqual(try database.outgoing().count, 1)
   }
 
+  func testDraftNeverBecomesASavedParent() throws {
+    let store = open()
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let a = store.addTask("A", projectID: project.id)
+    let b = store.addTask("B", projectID: project.id)
+    store.addTask("C", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
+    store.indent(b)
+    let rows = try XCTUnwrap(store.database).outgoing()
+    XCTAssertFalse(rows.contains { $0.id == draft.uuidString })
+    XCTAssertEqual(rows.first { $0.id == b.id.uuidString }?.values["parent_id"], .null)
+    store.finishDraft("")
+    store.undo()
+    store.redo()
+    let reopened = open()
+    XCTAssertEqual(reopened.data.tasks.map(\.title), ["A", "B", "C"])
+    XCTAssertNil(reopened.task(b.id)?.parentID)
+  }
+  func testMissingParentCanReturnAfterReopening() throws {
+    let store = open()
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = WorkItem(
+      title: "Parent", projectID: project.id, groupID: project.groups[0].id, touched: .now)
+    let child = store.addTask("Child", projectID: project.id, parentID: parent.id)
+    let reopened = open()
+    XCTAssertNil(try XCTUnwrap(reopened.task(child.id)).parentID)
+    reopened.rename(child, "Renamed")
+    reopened.data.tasks.append(parent)
+    XCTAssertEqual(open().children(parent.id).map(\.title), ["Renamed"])
+  }
   func testOrderSurvivesManyMoves() throws {
     let store = open()
     var random = SystemRandomNumberGenerator()
@@ -255,6 +330,25 @@ import XCTest
     try JSONEncoder().encode(journal).write(to: export)
     try store.importFile(export)
     XCTAssertEqual(store.data.rows(format)["task"], expected["task"])
+  }
+  func testImportKeepsReminderListsTurnedOff() async throws {
+    let fake = FakeCalendarService()
+    let list = SyncSource(id: "L", kind: .reminders, title: "L", account: "iCloud", color: 0)
+    fake.sources = [list]
+    fake.reminders = [WorkItem(title: "Milk", touched: .now, reminderID: "Milk", listID: "L")]
+    let store = Store(file: file, service: fake)
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    store.setSynced(list, false)
+    let export = folder.appending(path: "export.json")
+    try Portable.encode(store.data, DateFormat(.current)).write(to: export)
+    try store.importFile(export)
+    let imported = try XCTUnwrap(store.data.tasks.first)
+    XCTAssertEqual(imported.reminderID, "Milk")
+    XCTAssertFalse(store.isSyncedReminder(imported))
+    store.toggleDone(imported)
+    XCTAssertTrue(fake.completions.isEmpty)
   }
   func testImportExplainsProblemsAndChangesNothing() throws {
     let store = open()

@@ -155,6 +155,95 @@ import XCTest
     XCTAssertEqual(store.data.tasks.count, 3)
     XCTAssertFalse(store.canUndo)
   }
+  func testDroppingDraftKeepsItsChildrenInPlaceThroughUndoAndRedo() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let a = store.addTask("A", parentID: parent.id)
+    let b = store.addTask("B", parentID: parent.id)
+    let c = store.addTask("C", parentID: parent.id)
+    store.addTask("D", parentID: parent.id)
+    store.addTask("Step", parentID: b.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
+    store.indent(b)
+    store.indent(c)
+    XCTAssertEqual(store.children(draft).map(\.title), ["B", "C"])
+    store.finishDraft("")
+    func check() {
+      XCTAssertEqual(store.children(parent.id).map(\.title), ["A", "B", "C", "D"])
+      XCTAssertEqual(store.children(b.id).map(\.title), ["Step"])
+      XCTAssertNil(store.task(draft))
+    }
+    check()
+    store.undo()
+    check()
+    store.redo()
+    check()
+  }
+  func testUndoKeepsTheOrderWhileADraftIsOpen() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let a = store.addTask("A", projectID: project.id)
+    let b = store.addTask("B", projectID: project.id)
+    store.addTask("C", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .top))
+    store.toggleDone(b)
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.title), ["", "A", "B", "C"])
+    XCTAssertEqual(store.draftID, draft)
+    store.finishDraft("")
+    XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B", "C"])
+  }
+  func testUndoDeletingAncestorDoesNotRestoreDraft() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(parent.id), edge: nil))
+    let child = store.addTask("Child", parentID: draft)
+    store.delete(parent)
+    XCTAssertNil(store.draftID)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.title), ["Parent", "Child"])
+    XCTAssertEqual(store.task(child.id)?.parentID, parent.id)
+    store.redo()
+    XCTAssertTrue(store.data.tasks.isEmpty)
+  }
+  func testUndoCreatingParentKeepsIndentedTaskVisible() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let task = store.addTask("Task", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(task.id), edge: .top))
+    store.indent(task)
+    store.finishDraft("Parent")
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.id), [task.id])
+    XCTAssertNil(store.task(task.id)?.parentID)
+    store.redo()
+    XCTAssertEqual(store.children(draft).map(\.id), [task.id])
+  }
+  func testProjectShowsTaskWhileItsParentIsMissing() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let child = store.addTask("Child", parentID: parent.id)
+    store.data.tasks.removeAll { $0.id == parent.id }
+    let group = project.groups[0].id
+    XCTAssertEqual(store.roots(in: group).map(\.id), [child.id])
+    store.data.tasks.append(parent)
+    XCTAssertEqual(store.roots(in: group).map(\.id), [parent.id])
+    XCTAssertEqual(store.children(parent.id).map(\.id), [child.id])
+    // Undoing a move after the parent goes away must not restore a dangling link.
+    store.outdent(child)
+    store.data.tasks.removeAll { $0.id == parent.id }
+    store.undo()
+    XCTAssertNil(store.task(child.id)?.parentID)
+  }
   func testFiveLevelsAndUndo() throws {
     let store = Store.demo()
     let p = store.data.projects[0]

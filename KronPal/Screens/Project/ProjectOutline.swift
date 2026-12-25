@@ -15,7 +15,7 @@ extension ProjectDetail {
     return project.groups.flatMap { group -> [UUID] in
       guard !folded.contains(group.id) || !query.isEmpty else { return [] }
       return walk(
-        tasks.filter { $0.groupID == group.id && $0.parentID == nil }, in: group.id,
+        store.roots(in: group.id), in: group.id,
         query.isEmpty || group.name.localizedCaseInsensitiveContains(query))
     }
   }
@@ -27,11 +27,14 @@ extension ProjectDetail {
       rows[index.map { min(rows.count - 1, max(0, $0 + step)) } ?? (step > 0 ? 0 : rows.count - 1)]
   }
   func move(_ task: WorkItem, out: Bool) {
+    // Tab moves the row being typed. A menu can move a different row.
+    if inline?.id != task.id { endEditing() }
     if out { store.outdent(task) } else { store.indent(task) }
     if let parent = store.task(task.id)?.parentID { folded.remove(parent) }
     selected = task.id
   }
   func remove(_ task: WorkItem) {
+    endEditing()
     store.delete(task)
     selected = nil
   }
@@ -61,7 +64,7 @@ extension ProjectDetail {
     ScrollView {
       VStack(spacing: 0) {
         ForEach(project.groups) { group in
-          let roots = tasks.filter { $0.groupID == group.id && $0.parentID == nil }
+          let roots = store.roots(in: group.id)
           let all = query.isEmpty || group.name.localizedCaseInsensitiveContains(query)
           if all || roots.contains(where: matches) {
             VStack(spacing: 0) {
@@ -162,7 +165,10 @@ extension ProjectDetail {
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
     Button("Add task") { add(to: group.id) }
     Button("Rename group…") { edit(.group(group)) }
-    Button("Remove group…") { edit(.remove(group)) }
+    Button("Remove group…") {
+      endEditing()
+      edit(.remove(group))
+    }
   }
   func hover(_ id: UUID, _ inside: Bool) {
     if inside { hovering = id } else if hovering == id { hovering = nil }
@@ -203,7 +209,11 @@ extension ProjectDetail {
           if showAll || matches(task) {
             Group {
               if inline?.id == task.id {
-                inlineRow(task)
+                let synced = store.isSyncedReminder(task)
+                inlineRow(task).onChange(of: synced, initial: true) {
+                  // Turning the list on also closes the inline deadline picker.
+                  if synced { details(task) }
+                }
               } else {
                 row(task, expandable: !children.isEmpty)
               }
@@ -299,14 +309,19 @@ extension ProjectDetail {
       .contextMenu { actions(task) }
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    Button("Edit title") { edit(task) }
+    if !store.isSyncedReminder(task) { Button("Edit title") { edit(task) } }
     Button("Edit details…") { details(task) }
     Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
-    if !task.done { Button("Start focus") { store.focus(on: task) } }
+    if !task.done {
+      Button("Start focus") {
+        endEditing()
+        store.focus(on: task)
+      }
+    }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
-    MoveButtons(task: task).environment(store)
+    MoveButtons(task: task) { endEditing() }.environment(store)
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)
     Button("Delete", role: .destructive) { remove(task) }
@@ -314,6 +329,12 @@ extension ProjectDetail {
 }
 
 extension Store {
+  /// A missing parent may come back, so leave the link alone.
+  func roots(in group: UUID) -> [WorkItem] {
+    let items = data.tasks.filter { $0.groupID == group }
+    let ids = Set(items.map(\.id))
+    return items.filter { $0.parentID.map(ids.contains) != true }
+  }
   /// Starts or resumes a task and shows its timer.
   func focus(on task: WorkItem) {
     if current?.id != task.id { start(task) } else if !running { resume() }
@@ -328,9 +349,9 @@ extension Store {
         ? "In overtime" : "In focus until " + KP.time(now.addingTimeInterval(remaining))
     }
     if overdue(task) { return deadlineLabel(task) }
-    return plannedLabel(task) ?? deadlineLabel(task)
+    return slotLabel(task) ?? deadlineLabel(task)
   }
-  func plannedLabel(_ task: WorkItem) -> String? {
+  func slotLabel(_ task: WorkItem) -> String? {
     task.start.map {
       sessionLabel($0) + "–" + KP.time($0.addingTimeInterval(Double(task.minutes) * 60))
     }

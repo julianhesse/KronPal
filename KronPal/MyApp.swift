@@ -32,9 +32,8 @@ struct MyApp: App {
     initial.onReminder = { [weak initial] in
       if let sound = initial?.data.reminderSound { Feedback.play(sound) }
     }
-    ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { _ in
-      initial.tick()
-    }
+    ticker = Timer.publish(every: 1, tolerance: 0.1, on: .main, in: .common)
+      .autoconnect().sink { _ in initial.tick() }
     #if os(macOS)
       termination = NotificationCenter.default.publisher(
         for: NSApplication.willTerminateNotification

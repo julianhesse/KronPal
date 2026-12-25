@@ -30,6 +30,80 @@ import XCTest
     XCTAssertEqual(event.focusTime(store), "10:45–11:45 · Leave at 10:25")
   }
 
+  func testFinishingLateStillOffersTodaysTasksInOrder() {
+    var instant = Calendar.current.date(
+      from: DateComponents(year: 2026, month: 12, day: 22, hour: 9))!
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    store.addTask("Yesterday", start: store.day(-1))
+    let later = store.addTask("Later", start: instant + 7200)
+    let second = store.addTask("Second", start: instant + 3900)
+    let first = store.addTask("First", estimate: 5, start: instant + 3600)
+    store.start(store.addTask("Write", estimate: 60, start: instant))
+    for _ in 0..<13 {
+      instant += 300
+      store.tick()
+    }
+    store.complete()
+    XCTAssertEqual(store.upcoming.map(\.id), [later.id])
+    XCTAssertEqual(store.nextItems.map(\.id), [first.id, second.id, later.id])
+    XCTAssertEqual(store.next?.id, first.id)
+    store.start(first)
+    XCTAssertEqual(store.next?.id, second.id)
+    store.complete()
+    store.toggleDone(second)
+    XCTAssertEqual(store.next?.id, later.id)
+  }
+
+  func testLeaveAlertFindsEventBehindTasks() throws {
+    let store = Store.demo()
+    let event = Appointment(title: "Train", start: store.now + 1800, duration: 30)
+    store.data.events = [
+      Appointment(title: "Travel", start: store.now + 900, duration: 15, kind: .travel), event,
+    ]
+    store.addTask("Later", start: store.now + 300)
+    XCTAssertEqual(store.pipRow, .leave)
+    let late = store.addTask("Late", start: store.now - 300)
+    XCTAssertEqual(store.pipRow, .leave)
+    XCTAssertEqual(store.nextItems.prefix(2).map(\.id), [event.id, late.id])
+    let item = try XCTUnwrap(store.next)
+    XCTAssertEqual(item.id, event.id)
+    XCTAssertEqual(store.pipDetail(item), "Leave in 15m")
+    store.data.events[0].start -= 900
+    store.data.events[0].duration = 30
+    XCTAssertEqual(store.pipDetail(try XCTUnwrap(store.next)), "Leave now")
+  }
+
+  func testLeaveAlertFindsTheEarliestDeparture() throws {
+    let midnight = Calendar.current.startOfDay(for: Store.demo().now)
+    let instant = midnight - 600
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    let train = Appointment(title: "Train", start: midnight + 1200, duration: 30)
+    store.data.events = [
+      Appointment(title: "Call", start: midnight + 600, duration: 5),
+      Appointment(title: "Travel", start: midnight - 600, duration: 30, kind: .travel), train,
+    ]
+    XCTAssertEqual(store.pipRow, .leave)
+    let item = try XCTUnwrap(store.next)
+    XCTAssertEqual(item.id, train.id)
+    XCTAssertEqual(store.pipDetail(item), "Leave now")
+    XCTAssertEqual(Set(store.nextItems.map(\.id)).count, store.nextItems.count)
+  }
+
+  func testNextSkipsTheStepsOfTheFocusedTask() {
+    let day = Calendar.current.startOfDay(for: Store.demo().now)
+    let store = Store(clock: AppClock { day + 900 }, service: FakeCalendarService())
+    let parent = store.addTask("Trip", estimate: 90, start: day - 1800)
+    let step = store.addTask("Pack", parentID: parent.id, start: day)
+    // The parent started yesterday, so its step is what is left of today.
+    XCTAssertEqual(store.next?.id, step.id)
+    let middle = store.addTask("Middle", parentID: parent.id)
+    let inner = store.addTask("Inner", parentID: middle.id, estimate: 5, start: day + 60)
+    XCTAssertEqual(store.stillOpen.map(\.id), [parent.id])
+    store.update(inner.id) { $0.start = day + 7200 }
+    store.start(parent)
+    XCTAssertNil(store.next)
+  }
+
   func testStepsFollowTheChosenOrderUntilTheTaskIsLeft() throws {
     let store = Store.demo()
     let task = try XCTUnwrap(store.current)

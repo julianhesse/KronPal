@@ -83,8 +83,9 @@ import SwiftUI
           Text(
             kind == .calendar
               ? "Shows your events next to your tasks. KronPal never changes them."
-              : "Imports open reminders as tasks and syncs completion both ways. Tasks you planned "
-                + "or worked on stay when you turn off their list."
+              : "Imports open reminders as tasks and syncs completion both ways. Change titles "
+                + "and deadlines in Apple Reminders. Tasks you planned or worked on stay when "
+                + "you turn off their list."
           ).foregroundStyle(.secondary)
         }
         if on {

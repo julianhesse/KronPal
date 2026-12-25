@@ -64,8 +64,8 @@ extension Store {
       find = { place(open($0).compactMap(\.deadline).min(), none: "No deadline") }
     case .untouched:
       // Three weeks is also when a task starts to need attention.
-      let stale = calendar.date(byAdding: .day, value: -21, to: now)!
-      let recent = calendar.date(byAdding: .day, value: -7, to: now)!
+      let stale = calendar.date(byAdding: .day, value: -21, to: minute)!
+      let recent = calendar.date(byAdding: .day, value: -7, to: minute)!
       find = {
         // Finishing a step means the task was worked on, so done ones count here.
         let date = inbox.rows(of: $0).map { held[$0.item.id] ?? $0.item.touched }.max()!
@@ -119,10 +119,10 @@ extension Store {
     // An overdue task has its line in red, which needs the reason next to it.
     let overdue = overdue(task) ? deadlineLabel(task).map { " · " + $0 } ?? "" : ""
     switch order {
-    case .scheduled: return plannedLabel(task).map { $0 + overdue } ?? status(task)
+    case .scheduled: return slotLabel(task).map { $0 + overdue } ?? status(task)
     case .deadline: return deadlineLabel(task) ?? status(task)
     case .untouched:
-      let sameYear = calendar.isDate(task.touched, equalTo: now, toGranularity: .year)
+      let sameYear = calendar.isDate(task.touched, equalTo: today, toGranularity: .year)
       let format = Date.FormatStyle.dateTime.month().day()
       return "Last changed " + task.touched.formatted(sameYear ? format : format.year()) + overdue
     case .newest, .shortest, .list: return status(task)

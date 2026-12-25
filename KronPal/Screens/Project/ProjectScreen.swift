@@ -104,9 +104,12 @@ struct ProjectDetail: View {
   /// Everything about a task in one card.
   func details(_ task: WorkItem) {
     endEditing()
+    selected = task.id
+    searchFocus = false
     taskEditor.open(TaskDraft(task, store: store), at: .row(task.id), in: store)
   }
   func restore() {
+    endEditing()
     store.undo()
     folded.removeAll()
     query = ""

@@ -142,8 +142,13 @@ extension View {
 struct MoveButtons: View {
   @Environment(Store.self) private var store
   let task: WorkItem
+  var beforeMove: () -> Void = {}
   var body: some View {
-    Button("Move Up") { store.shift(task, -1) }.disabled(store.neighbor(task, -1) == nil)
-    Button("Move Down") { store.shift(task, 1) }.disabled(store.neighbor(task, 1) == nil)
+    Button("Move Up") { move(-1) }.disabled(store.neighbor(task, -1) == nil)
+    Button("Move Down") { move(1) }.disabled(store.neighbor(task, 1) == nil)
+  }
+  private func move(_ step: Int) {
+    beforeMove()
+    store.shift(task, step)
   }
 }
