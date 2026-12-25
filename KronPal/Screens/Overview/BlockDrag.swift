@@ -10,6 +10,11 @@ import SwiftUI
     var end: Date { start.addingTimeInterval(Double(length) * 60) }
   }
   var preview: Preview?
+  /// The unsaved new task while it is pressed. Its popover is closed then and opens again after a
+  /// drag, so a task without a name is not lost.
+  var draft: TaskDraft?
+  /// Stands for the new task in a preview.
+  static let newTask = UUID()
   /// The selected task was pressed while its popover was open. `ResizeArea` handles that press,
   /// so the gesture of the task must not.
   @ObservationIgnored var followed = false
@@ -53,7 +58,7 @@ import SwiftUI
 }
 
 #if os(macOS)
-  /// Lies over a task and lets clicks through. While the task is selected, it shows the resize pointer at the
+  /// Lies over a task and lets clicks through. While the task is selected or new, it shows the resize pointer at the
   /// edges, and makes dragging work while the popover of the task is open.
   struct ResizeArea: NSViewRepresentable {
     let active: Bool

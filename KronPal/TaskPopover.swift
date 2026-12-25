@@ -104,6 +104,8 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// Counts openings, so a popover that is still closing notices when it is opened again.
+  private(set) var openings = 0
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
   /// resized, until something else is clicked.
   private(set) var selected: UUID?
@@ -118,15 +120,23 @@ extension Store {
     deselect()
     draft = new
     anchor = place
+    openings += 1
     if case .block(let id, _) = place { selected = id }
   }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
     guard let old = draft else { return }
+    var new = false
+    if case .slot = anchor { new = true }
     draft = nil
     anchor = nil
     noteClosed()
-    if save { old.save(in: store) }
+    guard save else { return }
+    if new { create(old, in: store) } else { old.save(in: store) }
+  }
+  /// Saves a task made on the calendar and selects it, so that it can be resized right away.
+  func create(_ new: TaskDraft, in store: Store) {
+    selected = new.save(in: store)?.id
   }
 }
 
@@ -141,7 +151,7 @@ private struct TaskPopoverAnchor: ViewModifier {
         get: { editor.anchor == place },
         set: { if !$0 && editor.anchor == place { editor.close(in: store) } }), arrowEdge: edge
     ) {
-      TaskPopover(draft: editor.draft ?? TaskDraft(start: store.minute))
+      TaskPopover(place: place, draft: editor.draft ?? TaskDraft(start: store.minute))
         .environment(store).environment(editor)
     }
   }
@@ -155,6 +165,7 @@ extension View {
 struct TaskPopover: View {
   @Environment(Store.self) var store
   @Environment(TaskEditor.self) var editor
+  let place: TaskEditor.Anchor
   @State var draft: TaskDraft
   @FocusState private var titleFocused: Bool
 
@@ -248,6 +259,9 @@ struct TaskPopover: View {
       }
     }.font(.system(size: 13)).padding(14).frame(width: 320)
       .onExitCommand { editor.close(in: store, save: false) }
+      .onChange(of: editor.openings) {
+        if editor.anchor == place, let current = editor.draft { draft = current }
+      }
       .onChange(of: draft) { if editor.draft != nil { editor.draft = draft } }
       .onAppear { titleFocused = draft.taskID == nil }
   }

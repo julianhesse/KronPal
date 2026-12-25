@@ -406,6 +406,60 @@
       XCTAssertEqual(store.task(id)?.start, time(14, 3))
       XCTAssertEqual(store.task(id)?.minutes, 120)
     }
+    func testStretchingANewTask() async throws {
+      let count = store.data.tasks.count
+      func time(_ hours: Double, _ day: Int) -> Date {
+        store.day(day).addingTimeInterval(hours * 3600)
+      }
+      // Friday 11:00 to 12:00. 12:00 is at y 428, one hour is 64 points.
+      await click(600, 380)
+      // Without a name yet: pull the bottom edge to 13:00, then the top edge to 10:00.
+      await drag(CGPoint(x: 600, y: 424), CGPoint(x: 600, y: 488), name: "new-stretch")
+      XCTAssertNotNil(popover, "Goes on editing")
+      XCTAssertEqual(store.data.tasks.count, count)
+      await type("Walk")
+      await drag(CGPoint(x: 600, y: 367), CGPoint(x: 600, y: 303), name: "new-stretch-top")
+      image("new-stretched")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count, "Not saved by dragging")
+      // A quick drag of the whole task, one day to the left.
+      mouse(.leftMouseDown, 600, 390)
+      mouse(.leftMouseDragged, 540, 390)
+      mouse(.leftMouseDragged, 481, 390)
+      mouse(.leftMouseUp, 481, 390)
+      await settle(0.8)
+      image("new-moved")
+      XCTAssertNotNil(popover)
+      await type("\r")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Walk")
+      XCTAssertEqual(task.start, time(10, 2))
+      XCTAssertEqual(task.minutes, 180)
+      XCTAssertEqual(task.estimate, 180)
+      // It stays selected, so its edge still resizes it.
+      XCTAssertNotNil(resizeArea(in: try XCTUnwrap(window.contentView)))
+      // Quickly stretched in place, the popover opens again with the new time.
+      await click(600, 700)
+      await type("Tea")
+      let start = CGPoint(x: 600, y: 744)
+      mouse(.leftMouseDown, start.x, start.y)
+      mouse(.leftMouseDragged, start.x, start.y + 20)
+      mouse(.leftMouseDragged, start.x, start.y + 32)
+      mouse(.leftMouseUp, start.x, start.y + 32)
+      await settle(0.8)
+      XCTAssertNotNil(popover)
+      await type("!\r")
+      XCTAssertEqual(store.data.tasks.last?.minutes, 90)
+      // Clicking a new task finishes it.
+      await click(719, 700)
+      await type("Read")
+      await click(719, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Read")
+      XCTAssertEqual(store.data.tasks.count, count + 3)
+    }
     private func resizeArea(in view: NSView) -> ResizeArea.Area? {
       if let view = view as? ResizeArea.Area, view.area?.active == true { return view }
       return view.subviews.lazy.compactMap { self.resizeArea(in: $0) }.first
@@ -436,7 +490,8 @@
       XCTAssertNil(popover, "Clicking the task again closes its popover")
       XCTAssertNotNil(resizeArea(in: content), "It stays selected")
       await click(600, 700)
-      XCTAssertNil(resizeArea(in: content))
+      await type("\u{1b}")
+      XCTAssertNil(resizeArea(in: content), "Neither the task nor the canceled new one")
       XCTAssertEqual(NSCursor.current, .arrow, "Deselecting takes the pointer back")
     }
     /// Shows a project with the tasks A and B in place of the calendar.
