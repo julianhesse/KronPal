@@ -88,7 +88,7 @@ struct TaskDraft: Equatable {
 extension Store {
   /// The next quarter hour, a friendly default when a task gets a time.
   var nextSlot: Date {
-    Date(timeIntervalSinceReferenceDate: ceil(now.timeIntervalSinceReferenceDate / 900) * 900)
+    Date(timeIntervalSinceReferenceDate: ceil(clock.read().timeIntervalSinceReferenceDate / 900) * 900)
   }
 }
 
@@ -141,7 +141,7 @@ private struct TaskPopoverAnchor: ViewModifier {
         get: { editor.anchor == place },
         set: { if !$0 && editor.anchor == place { editor.close(in: store) } }), arrowEdge: edge
     ) {
-      TaskPopover(draft: editor.draft ?? TaskDraft(start: store.now))
+      TaskPopover(draft: editor.draft ?? TaskDraft(start: store.minute))
         .environment(store).environment(editor)
     }
   }
@@ -161,18 +161,25 @@ struct TaskPopover: View {
   private var hue: Tone { store.color(draft) }
 
   var body: some View {
+    let task = store.task(draft.taskID)
+    let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
-        TextField("New task", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
-          .font(.system(size: 17, weight: .semibold)).lineLimit(1...4).focused($titleFocused)
-          .onSubmit { editor.close(in: store) }
-          .onKeyPress(.return) {
-            editor.close(in: store)
-            return .handled
-          }
-          .padding(.vertical, 10)
-      }.fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
+        if let reminder {
+          Text(reminder.title).textSelection(.enabled).lineLimit(4).padding(.vertical, 10)
+        } else {
+          TextField("New task", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
+            .lineLimit(1...4).focused($titleFocused)
+            .onSubmit { editor.close(in: store) }
+            .onKeyPress(.return) {
+              editor.close(in: store)
+              return .handled
+            }
+            .padding(.vertical, 10)
+        }
+      }.font(.system(size: 17, weight: .semibold))
+        .fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
       VStack(alignment: .leading, spacing: 8) {
         ScheduleFields(draft: $draft)
       }.padding(.vertical, 10).modifier(PopoverCard())
@@ -196,16 +203,26 @@ struct TaskPopover: View {
         }
         Divider()
         HStack {
-          Toggle("Deadline", isOn: $draft.due)
-          Spacer()
-          if draft.due {
-            DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
-              .labelsHidden()
+          if let reminder {
+            Text("Deadline")
+            Spacer()
+            Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+          } else {
+            Toggle("Deadline", isOn: $draft.due)
+            Spacer()
+            if draft.due {
+              DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+                .labelsHidden()
+            }
           }
         }.frame(minHeight: 22)
       }.padding(.vertical, 10).modifier(PopoverCard())
+      if reminder != nil {
+        Text("Title and deadline come from Apple Reminders. Change them there.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       HStack {
-        if let task = store.task(draft.taskID) {
+        if let task {
           Button("Delete", role: .destructive) {
             editor.close(in: store, save: false)
             store.delete(task)

@@ -250,7 +250,7 @@ private struct DayColumn: View {
         if today {
           KP.now.frame(height: 2).overlay(alignment: .leading) {
             Circle().fill(KP.now).frame(width: 10, height: 10).offset(x: -5)
-          }.offset(y: y(store.now) - 1).allowsHitTesting(false)
+          }.offset(y: y(store.minute) - 1).allowsHitTesting(false)
         }
       }
     }

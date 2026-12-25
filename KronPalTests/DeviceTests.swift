@@ -33,6 +33,7 @@ import XCTest
     let data = try JSONEncoder().encode(records)
     for other in others {
       other.store.receive(try JSONDecoder().decode([Record].self, from: data))
+      XCTAssertNil(other.store.storageError)
       XCTAssertNil(other.store.errorMessage)
     }
     try from.database.markSent(records)
@@ -446,6 +447,7 @@ import XCTest
         }
       }
       for (i, device) in devices.enumerated() {
+        XCTAssertNil(device.store.storageError)
         XCTAssertNil(device.store.errorMessage)
         for table in Schema.tables {
           // Logged time has no order of its own.

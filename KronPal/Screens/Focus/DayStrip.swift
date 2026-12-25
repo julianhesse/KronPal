@@ -7,7 +7,7 @@ struct DayStrip: View {
     let first = store.data.openMinute / 60
     let end = (store.data.closeMinute + 59) / 60
     let items = store.agenda(on: store.today)
-    let now = minute(store.now)
+    let now = minute(store.minute)
     GeometryReader { geo in
       let step = (geo.size.width + 4) / CGFloat(max(1, end - first))
       HStack(spacing: 4) {

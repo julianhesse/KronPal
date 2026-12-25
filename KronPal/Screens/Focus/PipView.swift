@@ -154,10 +154,11 @@
 
     private var nextRow: some View {
       // Set only while it is nearly time to leave.
-      let alert = store.pipRow == .leave ? store.next.map { store.color($0) } : nil
+      let item = store.next
+      let alert = store.pipRow == .leave ? item.map { store.color($0) } : nil
       let soon = alert != nil
       return HStack(spacing: 8) {
-        if let next = store.next {
+        if let next = item {
           let title = title(next)
           Circle().fill(store.color(next).ink).frame(width: 8, height: 8)
           if !soon { Text("Next").foregroundStyle(KP.secondary) }
@@ -185,7 +186,7 @@
 
     private var awayRow: some View {
       HStack(spacing: 8) {
-        Text("Still working since " + KP.time(store.awaySince ?? store.now) + "?")
+        Text("Still working since " + KP.time(store.awaySince ?? store.minute) + "?")
           .font(.system(size: 13, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
           .help(store.awayMessage)
         Spacer(minLength: 0)
