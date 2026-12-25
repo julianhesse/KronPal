@@ -48,7 +48,22 @@ enum Feedback {
     #endif
   }
 
+  static func play(_ alarm: AlarmSound) {
+    #if os(macOS)
+      ringing = alarm.sound
+      play(ringing)
+    #endif
+  }
+  /// Leaves any other sound alone.
+  static func stopAlarm() {
+    #if os(macOS)
+      ringing?.stop()
+      ringing = nil
+    #endif
+  }
+
   #if os(macOS)
+    private static var ringing: NSSound?
     /// Sounds stop when nothing holds on to them.
     private static var playing: NSSound?
     private static func play(_ sound: NSSound?) {
@@ -233,10 +248,19 @@ struct DoneMark: View {
   let color: Color
   var size: CGFloat = 16
   var weight = Font.Weight.regular
+  /// Share of the subtasks that are done, drawn along the circle. Nil without subtasks.
+  var part: Double?
   @State private var hover = false
   var body: some View {
     ZStack {
-      Image(systemName: "circle").opacity(done ? 0 : 1)
+      Image(systemName: "circle").opacity(done ? 0 : (part ?? 0) > 0 ? 0.35 : 1).overlay {
+        if let part, part > 0, !done {
+          Circle().inset(by: size * 0.11).trim(from: 0, to: part)
+            .stroke(color, style: StrokeStyle(lineWidth: size * 0.15, lineCap: .round))
+            .rotationEffect(.degrees(-90))
+            .animation(KP.motion(.smooth(duration: 0.35)), value: part)
+        }
+      }
       Image(systemName: "checkmark").font(.system(size: size / 2, weight: .bold))
         .opacity(hover && !done ? 0.7 : 0)
       Image(systemName: "checkmark.circle.fill").scaleEffect(done ? 1 : 0.2).opacity(done ? 1 : 0)
@@ -316,6 +340,9 @@ extension View {
     let detail: String?
     /// When it was last touched before it was ticked off.
     let touched: Date
+    /// A habit loses its time when it is ticked off. Until it leaves, it is shown with it.
+    let start: Date?
+    let duration: Int?
   }
   private(set) var held: [Held] = []
   @ObservationIgnored private var timer: Task<Void, Never>?
@@ -328,7 +355,8 @@ extension View {
     held.removeAll { $0.id == task.id }
     if !task.done {
       held.append(
-        Held(id: task.id, list: list, index: index, detail: detail, touched: task.touched))
+        Held(id: task.id, list: list, index: index, detail: detail, touched: task.touched,
+          start: task.start, duration: task.duration))
     }
     timer?.cancel()
     timer = Task { [weak self] in
@@ -345,8 +373,10 @@ extension View {
   ) -> [Row] where Row.ID == UUID {
     var result = open
     for item in held.filter({ $0.list == list }).sorted(by: { $0.index < $1.index }) {
-      guard let task = store.task(item.id), task.done, !result.contains(where: { $0.id == task.id })
+      guard var task = store.task(item.id), store.ticked(task),
+        !result.contains(where: { $0.id == task.id })
       else { continue }
+      if task.start == nil { (task.start, task.duration) = (item.start, item.duration) }
       result.insert(make(task), at: min(item.index, result.count))
     }
     return result

@@ -51,10 +51,14 @@ extension Store {
   func color(_ event: Appointment) -> Tone {
     source(event.calendarID).map(tone) ?? Hue.purple.tone
   }
+  func color(_ block: TimeBlock) -> Tone {
+    project(block.projectID)?.color.tone ?? Hue.blue.tone
+  }
   func color(_ item: AgendaItem) -> Tone {
     switch item {
     case .task(let task): color(task)
     case .event(let event): color(event)
+    case .block(let block, _): color(block)
     }
   }
   func color(_ draft: TaskDraft) -> Tone {
@@ -88,16 +92,22 @@ struct TaskRow: View {
   var trailing: String? = nil
   var title: String? = nil
   var willToggle: () -> Void = {}
+  /// Shows a button to focus on this task.
+  var start: (() -> Void)?
   var body: some View {
     let hue = store.color(task)
+    let count = store.stepCount(of: task)
+    let habit = store.habit(task)
+    let ticked = store.ticked(task)
+    let steps = count.map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
     HStack(spacing: 10) {
       Button {
         willToggle()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink)
-      }.buttonStyle(PressStyle()).help(task.done ? "Reopen" : "Complete")
-        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+        DoneMark(done: ticked, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + steps)
+        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + steps)
       VStack(alignment: .leading, spacing: 0) {
         Text(title ?? task.title).lineLimit(1)
         if let subtitle {
@@ -107,7 +117,18 @@ struct TaskRow: View {
         }
       }
       Spacer(minLength: 2)
+      if let habit { HealthBar(habit: habit).help(store.dueLabel(habit)) }
       Text(trailing ?? KP.duration(task.minutes)).lineLimit(1)
+      if let start, !task.done {
+        Button(action: start) {
+          HStack(spacing: 5) {
+            Image(systemName: "play.fill").font(.system(size: 9))
+            Text("Start")
+          }.font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+            .padding(.horizontal, 10).frame(height: 26).background(KP.focus, in: Capsule())
+        }.buttonStyle(PressStyle()).help("Start this task now")
+          .accessibilityLabel("Start " + task.title)
+      }
     }.font(.system(size: 14)).padding(.horizontal, 11).frame(height: subtitle == nil ? 32 : 47)
       .foregroundStyle(task.done ? KP.secondary : hue.ink).background(
         task.done ? KP.surface : hue.tint, in: RoundedRectangle(cornerRadius: 10)
@@ -268,7 +289,7 @@ struct CapacityView: View {
           Text(
             "Today is filling up. Moving \(m.task.title) to \(name) "
               + (m.clears
-                ? "keeps your buffer free." : "gives you \(KP.duration(m.task.minutes)) back.")
+                ? "keeps your buffer free." : "gives you \(KP.duration(m.relief)) back.")
           )
           .fixedSize(horizontal: false, vertical: true)
           HStack {
@@ -293,14 +314,7 @@ struct CalendarBlock: View {
       return false
     }()
     let done = task?.done == true
-    let text =
-      title
-      ?? {
-        switch item {
-        case .task(let t): return t.title
-        case .event(let e): return e.title
-        }
-      }()
+    let text = title ?? item.label
     GeometryReader { g in
       HStack(alignment: .top, spacing: 5) {
         if let task {

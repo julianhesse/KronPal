@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
   @Environment(Store.self) private var store
+  #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+  #endif
   var body: some View {
     HStack(spacing: 0) {
       Sidebar()
@@ -26,10 +29,10 @@ struct ContentView: View {
               switch next {
               case .task(let task):
                 Text("Next: " + task.title + day)
-                PillButton(title: "Start", fill: KP.focus, ink: .black) {
-                  store.start(task)
-                  store.screen = .focus
-                }
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: task) }
+              case .block(let block, let name):
+                Text("Next: " + name + day)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: block) }
               case .event(let event):
                 Text("Next: " + event.title + (today ? " at " + KP.time(event.start) : day))
                 if store.leaveTime(event) < event.start {
@@ -64,23 +67,32 @@ struct ContentView: View {
       }
       .overlay { CelebrationOverlay() }
       .overlay(alignment: .top) {
-        if let message = store.storageError ?? store.errorMessage {
-          HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
-            Text(message).lineLimit(3)
-            if store.storageError == nil {
-              Button {
-                store.errorMessage = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).help("Dismiss")
-            }
-          }.font(.system(size: 13)).padding(14)
-            .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14)).padding(20)
-            .frame(maxWidth: 640)
-        }
+        VStack(spacing: 10) {
+          AlarmBanner()
+          errorBanner
+        }.padding(20)
+          .animation(KP.motion(.spring(duration: 0.4, bounce: 0.2)), value: store.alarm)
       }
-
+      #if os(macOS)
+        .onAppear { FocusPip.shared.openMain = { openWindow(id: "main") } }
+      #endif
+  }
+  @ViewBuilder private var errorBanner: some View {
+    if let message = store.storageError ?? store.errorMessage {
+      HStack(spacing: 12) {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
+        Text(message).lineLimit(3)
+        if store.storageError == nil {
+          Button {
+            store.errorMessage = nil
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).help("Dismiss")
+        }
+      }.font(.system(size: 13)).padding(14)
+        .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: 600)
+    }
   }
 }
 extension Store {
@@ -105,10 +117,7 @@ struct Sidebar: View {
     _ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil,
     count: Int? = nil
   ) -> some View {
-    Button {
-      store.screen = screen
-    } label: {
-      HStack(spacing: 10) {
+    HStack(spacing: 10) {
         if let icon {
           Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(
             store.screen == screen ? KP.focus : .white
@@ -127,12 +136,15 @@ struct Sidebar: View {
       }.padding(.horizontal, 9).frame(height: 32).background(
         store.screen == screen ? KP.control : .clear, in: RoundedRectangle(cornerRadius: 8)
       ).contentShape(Rectangle())
-    }
+      // Not a button, because a button would swallow the drag.
+      .onTapGesture { store.screen = screen }
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityAction { store.screen = screen }
   }
   var body: some View {
     VStack(spacing: 2) {
-      row("Overview", .overview, "calendar")
-      let waiting = store.inbox.openCount
+      row("Overview", .overview, "calendar").modifier(OpensCalendar())
+      let waiting = store.inbox.split().open.count(where: store.waits)
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
       row("Focus", .focus, "timer")
       HStack {
@@ -151,9 +163,12 @@ struct Sidebar: View {
         VStack(spacing: 2) {
           ForEach(store.data.projects) { p in
             let open = store.data.tasks.count {
-              $0.projectID == p.id && $0.parentID == nil && !$0.done
+              $0.projectID == p.id && $0.parentID == nil && store.waits($0)
             }
-            row(p.name, .project(p.id), nil, p, count: open).contextMenu {
+            row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
+              .contextMenu {
+              Button("Start focus…") { store.chooseFocus(in: FocusPlace(projectID: p.id)) }
+              Button("Reserve time") { store.reserveAndShow(p.id) }
               Button("Delete project…", role: .destructive) { deleting = p }
             }
           }
@@ -230,8 +245,9 @@ private struct SidebarTimer: View {
               .animation(KP.motion(.smooth(duration: 0.4)), value: store.planned)
           }
         }.frame(height: 4)
-      }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture
-      { store.screen = .focus }
+      }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture {
+        store.screen = .focus
+      }
     }
   }
 }

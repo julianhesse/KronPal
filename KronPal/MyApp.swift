@@ -21,6 +21,7 @@ struct MyApp: App {
   #if os(macOS)
     private let termination: AnyCancellable
     private let calendarChanges: AnyCancellable
+    private let switches: [AnyCancellable]
   #endif
   init() {
     let initial = Store.launch()
@@ -33,7 +34,21 @@ struct MyApp: App {
       if let sound = initial?.data.reminderSound { Feedback.play(sound) }
     }
     ticker = Timer.publish(every: 1, tolerance: 0.1, on: .main, in: .common)
-      .autoconnect().sink { _ in initial.tick() }
+      .autoconnect().sink { _ in
+        initial.tick()
+        initial.checkAlarm()
+      }
+    initial.onAlarm = { [weak initial] ringing in
+      guard let initial else { return }
+      if !ringing {
+        Feedback.stopAlarm()
+      } else if initial.data.alarmSounds {
+        Feedback.play(initial.data.alarmSound)
+      }
+      #if os(macOS)
+        if ringing { FocusPip.shared.alarmRang(initial) }
+      #endif
+    }
     #if os(macOS)
       termination = NotificationCenter.default.publisher(
         for: NSApplication.willTerminateNotification
@@ -44,6 +59,13 @@ struct MyApp: App {
       calendarChanges = NotificationCenter.default.publisher(for: .EKEventStoreChanged)
         .debounce(for: .seconds(1), scheduler: RunLoop.main)
         .sink { _ in Task { @MainActor in await initial.refreshConnection() } }
+      let center = NotificationCenter.default
+      switches = [
+        center.publisher(for: NSApplication.didResignActiveNotification)
+          .sink { _ in FocusPip.shared.leftApp(initial) },
+        center.publisher(for: NSApplication.didBecomeActiveNotification)
+          .sink { _ in FocusPip.shared.cameBack() },
+      ]
       Task { @MainActor in await initial.refreshConnection() }
       if initial.isSaved {
         AssistantLink.listen(at: AssistantLink.path()) { AssistantTools(store: initial).answer($0) }

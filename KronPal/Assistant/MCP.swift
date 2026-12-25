@@ -156,19 +156,23 @@ enum AssistantCatalog {
       "Lists all projects with their groups, deadline and progress.", reads: true, object([:])),
     tool(
       "list_tasks", "List tasks",
-      "Lists tasks. Shows open tasks unless status says otherwise.", reads: true,
+      "Lists tasks. Shows open tasks unless status says otherwise. Tasks with repeats are habits: "
+        + "they stay open and start over each time they are done. Their health_percent falls from "
+        + "100 to 0 until next_due.", reads: true,
       object([
         "project_id": text("Only tasks of this project"),
         "status": ["type": "string", "enum": ["open", "done", "all"]] as JSON,
         "unscheduled_only": flag("Only tasks without a time on the calendar"),
-        "needs_attention_only": flag("Only tasks that are overdue or untouched for three weeks"),
+        "needs_attention_only": flag(
+          "Only tasks that are overdue or untouched for three weeks, and habits that are nearly due"),
         "search": text("Only tasks whose title contains this"),
         "limit": number("Most tasks to return. 200 if left out", 1, 500),
       ])),
     tool(
       "get_agenda", "Get agenda",
       "Shows scheduled tasks, events, planned time and free slots within working hours for each "
-        + "day. Events may appear only as Busy.", reads: true,
+        + "day. Events may appear only as Busy. Items of type project_time are reserved for the "
+        + "tasks of that project or group, so plan those tasks there.", reads: true,
       object([
         "from": text("First date, like 2026-12-24. Today if left out"),
         "days": number("How many days. 7 if left out", 1, 31),

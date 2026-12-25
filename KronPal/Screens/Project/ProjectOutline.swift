@@ -119,6 +119,11 @@ extension ProjectDetail {
       minutes > 0
       ? KP.duration(minutes) + " invested"
       : KP.duration(roots.reduce(0) { $0 + $1.estimate }) + " planned"
+    let counted = roots.filter { store.habit($0) == nil }
+    let count =
+      counted.isEmpty && !roots.isEmpty
+      ? roots.count == 1 ? "1 habit, " : "\(roots.count) habits, "
+      : "\(counted.count(where: \.done)) of \(counted.count) done, "
     return HStack(spacing: 8) {
       // Not a button, because a button would swallow the drag.
       HStack(spacing: 8) {
@@ -128,20 +133,20 @@ extension ProjectDetail {
         )
         .font(.system(size: 13, weight: .semibold)).foregroundStyle(KP.secondary).frame(width: 16)
         Text(group.name).font(.system(size: 16, weight: .regular)).help(group.name)
-        let finished = !roots.isEmpty && roots.allSatisfy(\.done)
+        let finished = !counted.isEmpty && counted.allSatisfy(\.done)
         Image(systemName: "checkmark.circle.fill").font(.system(size: 14))
           .foregroundStyle(project.color.ink).scaleEffect(finished ? 1 : 0.2)
           .opacity(finished ? 1 : 0).burst(project.color.ink, on: finished ? 1 : 0)
           .animation(KP.motion(.spring(duration: 0.35, bounce: 0.5)), value: finished)
           .accessibilityHidden(true)
         Spacer(minLength: 4)
-        Text("\(roots.filter(\.done).count) of \(roots.count) done, " + time).font(
+        Text(count + time).font(
           .system(size: 13)
         ).foregroundStyle(KP.secondary)
       }.contentShape(Rectangle()).onTapGesture { toggle(group.id) }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         .accessibilityAction { toggle(group.id) }
-        .onDrag { drag(.group(group.id)) }
+        .planDrag(.group(group.id)) { drag(.group(group.id)) }
       if hovering == group.id {
         Button {
           add(to: group.id)
@@ -164,6 +169,11 @@ extension ProjectDetail {
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
     Button("Add task") { add(to: group.id) }
+    Button("Start focus…") {
+      endEditing()
+      store.chooseFocus(in: FocusPlace(projectID: project.id, groupID: group.id))
+    }
+    Button("Reserve time") { store.reserveAndShow(project.id, group: group.id) }
     Button("Rename group…") { edit(.group(group)) }
     Button("Remove group…") {
       endEditing()
@@ -252,12 +262,43 @@ extension ProjectDetail {
         ? KP.duration(abs(left)) + (left < 0 ? " over" : " left") : KP.duration(task.minutes)
     // The old subtitle keeps the height, so the checkbox stays under the pointer.
     let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : store.status(task)
-    return TaskRow(
-      task: task, subtitle: detail, trailing: trailing,
-      willToggle: {
-        lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
+    return Group {
+      if active, !task.done {
+        SelectedTaskRow(
+          task: task, trailing: spent > 0 || task.id == store.current?.id ? trailing : nil,
+          edit: { edit(task) },
+          deselect: { if selected == task.id, inline == nil { selected = nil } },
+          showDetails: { details(task) }
+        ) {
+          controls(task, expandable: expandable)
+        }
+      } else {
+        TaskRow(
+          task: task, subtitle: detail, trailing: trailing,
+          willToggle: {
+            lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
+          }
+        )
+          // Drawn over the row so hovering never changes its width.
+          .overlay(alignment: .trailing) {
+            if visible {
+              HStack(spacing: 10) {
+                if !task.done {
+                  Button {
+                    store.focus(on: task)
+                  } label: {
+                    Image(systemName: "play.fill")
+                  }.help("Start focus")
+                }
+                controls(task, expandable: expandable)
+              }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
+                .background(
+                  task.done ? KP.surface : store.color(task).tint,
+                  in: RoundedRectangle(cornerRadius: 10))
+            }
+          }
       }
-    )
+    }
       .contentShape(Rectangle()).onTapGesture {
         // While typing, one click is enough to go on in another row. A gesture for two clicks would
         // hold back single ones until it is too late for that.
@@ -271,35 +312,7 @@ extension ProjectDetail {
         searchFocus = false
       }
       .help(task.title)
-      // Drawn over the row so hovering never changes its width.
-      .overlay(alignment: .trailing) {
-        if visible {
-          HStack(spacing: 10) {
-            if expandable {
-              Button {
-                toggle(task.id)
-              } label: {
-                Image(systemName: folded.contains(task.id) ? "chevron.right" : "chevron.down")
-              }.help("Toggle subtasks")
-            }
-            if !task.done {
-              Button {
-                store.focus(on: task)
-              } label: {
-                Image(systemName: "play.fill")
-              }.help("Start focus")
-            }
-            Menu {
-              actions(task)
-            } label: {
-              Image(systemName: "ellipsis")
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
-          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-            .background(
-              task.done ? KP.surface : store.color(task).tint,
-              in: RoundedRectangle(cornerRadius: 10))
-        }
-      }.buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
+      .buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
         if dropMark == DropMark(item: .task(task.id), edge: nil) {
           DropFrame()
@@ -307,8 +320,23 @@ extension ProjectDetail {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }
       }
-      .onDrag { drag(.task(task.id)) }
+      .planDrag(.task(task.id)) { drag(.task(task.id)) }
       .contextMenu { actions(task) }
+  }
+  @ViewBuilder private func controls(_ task: WorkItem, expandable: Bool) -> some View {
+    if expandable {
+      Button {
+        toggle(task.id)
+      } label: {
+        Image(systemName: folded.contains(task.id) ? "chevron.right" : "chevron.down")
+          .contentShape(Rectangle())
+      }.help("Toggle subtasks")
+    }
+    Menu {
+      actions(task)
+    } label: {
+      Image(systemName: "ellipsis")
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
     if !store.isSyncedReminder(task) { Button("Edit title") { edit(task) } }
@@ -339,7 +367,7 @@ extension Store {
   }
   /// Starts or resumes a task and shows its timer.
   func focus(on task: WorkItem) {
-    if current?.id != task.id { start(task) } else if !running { resume() }
+    start(task)
     screen = .focus
   }
   /// One line about what is special right now: in focus, overdue, planned or due.
@@ -359,6 +387,7 @@ extension Store {
     }
   }
   func deadlineLabel(_ task: WorkItem) -> String? {
+    if let habit = habit(task) { return dueLabel(habit) }
     guard let date = task.deadline else { return nil }
     guard overdue(task) else { return "Due " + date.formatted(.dateTime.month().day()) }
     // A weekday alone is only clear within the last week.
@@ -367,15 +396,14 @@ extension Store {
         ? date.formatted(.dateTime.weekday(.wide))
         : date.formatted(.dateTime.month().day().year()))
   }
-  func sessionLabel(_ date: Date) -> String {
+  func sessionLabel(_ date: Date) -> String { dayName(date) + ", " + KP.time(date) }
+  func dayName(_ date: Date) -> String {
     let d = day(0, from: date)
-    let label =
-      d == today
+    return d == today
       ? "Today"
       : d == day(1)
         ? "Tomorrow"
         : d > today && d < day(7)
           ? date.formatted(.dateTime.weekday(.wide)) : date.formatted(.dateTime.month().day())
-    return label + ", " + KP.time(date)
   }
 }

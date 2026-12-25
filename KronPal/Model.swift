@@ -110,6 +110,10 @@ nonisolated struct Journal: Codable, Equatable {
   var projects: [Project] = []
   var tasks: [WorkItem] = []
   var events: [Appointment] = []
+  var blocks: [TimeBlock] = []
+  var habits: [Habit] = []
+  /// When habits were done.
+  var habitLog: [HabitEntry] = []
   var notes: [Note] = []
   var log: [Entry] = []
   var session: Session?
@@ -124,6 +128,15 @@ nonisolated struct Journal: Codable, Equatable {
   /// Minutes of focus between two reminders that the timer runs. Nil for none.
   var reminderInterval: Int?
   var reminderSound = ReminderSound.standard
+  /// Rings when a planned task is due and when the focus time is over.
+  var alarms = true
+  /// Without it, alarms are only seen.
+  var alarmSounds = true
+  var alarmSound = AlarmSound.standard
+  /// Seconds until an unanswered alarm rings again. Nil to ring once.
+  var alarmRepeat: Int? = 60
+  /// Opens picture in picture when the user switches to another app.
+  var autoPip = true
   var inboxOrder = InboxOrder.newest
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
@@ -148,6 +161,8 @@ nonisolated extension Journal {
     projects = try c.decode([Project].self, forKey: .projects)
     tasks = try c.decode([WorkItem].self, forKey: .tasks)
     events = try c.decode([Appointment].self, forKey: .events)
+    blocks = try c.decodeIfPresent([TimeBlock].self, forKey: .blocks) ?? []
+    // Habits came with the database, so these files have none.
     notes = try c.decode([Note].self, forKey: .notes)
     log = try c.decode([Entry].self, forKey: .log)
     session = try c.decodeIfPresent(Session.self, forKey: .session)
@@ -163,6 +178,12 @@ nonisolated extension Journal {
     reminderSound =
       try c.decodeIfPresent(String.self, forKey: .reminderSound).flatMap(ReminderSound.init)
       ?? .standard
+    alarms = try c.decodeIfPresent(Bool.self, forKey: .alarms) ?? true
+    alarmSounds = try c.decodeIfPresent(Bool.self, forKey: .alarmSounds) ?? true
+    alarmSound =
+      try c.decodeIfPresent(String.self, forKey: .alarmSound).flatMap(AlarmSound.init) ?? .standard
+    if c.contains(.alarms) { alarmRepeat = try c.decodeIfPresent(Int.self, forKey: .alarmRepeat) }
+    autoPip = try c.decodeIfPresent(Bool.self, forKey: .autoPip) ?? true
     dismissed = try c.decode(Set<Date>.self, forKey: .dismissed)
     hiddenReminders = try c.decode(Set<String>.self, forKey: .hiddenReminders)
     assistant =
@@ -190,11 +211,13 @@ struct AppClock {
     didSet {
       logTotals = nil
       agendaCache = nil
+      habitCache = nil
       if !holdsSaving { save() }
     }
   }
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
   @ObservationIgnored var agendaCache: AgendaCache?
+  @ObservationIgnored var habitCache: (day: Day, states: [UUID: HabitState])?
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
   /// Seconds per entry, from the same moment as `logTotals`.
   @ObservationIgnored private var logged: [UUID: Double] = [:]
@@ -223,6 +246,12 @@ struct AppClock {
   @ObservationIgnored var onSave: () -> Void = {}
   var service: any CalendarService
   var lastCompleted: WorkItem?
+  /// Where Focus looks for tasks. Nil until something was started or picked there.
+  var focusPlace: FocusPlace?
+  /// Shows the tasks to pick from in Focus while the timer goes on.
+  var choosing = false
+  /// A time block the calendar should scroll to and open.
+  var revealed: UUID?
   var history = UndoHistory()
   /// Shown for a moment when a whole group or project is finished.
   var celebration: Celebration?
@@ -232,6 +261,11 @@ struct AppClock {
   @ObservationIgnored var onComplete: (WorkItem, Celebration?) -> Void = { _, _ in }
   /// Runs each time another stretch of focus is over while the timer keeps running.
   @ObservationIgnored var onReminder: () -> Void = {}
+  /// The alarm waiting for an answer.
+  var alarm: Alarm?
+  @ObservationIgnored var alarmMemory = AlarmMemory()
+  /// Runs with true each time the alarm rings, and with false when it is over.
+  @ObservationIgnored var onAlarm: (Bool) -> Void = { _ in }
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, legacy: URL? = nil, service: any CalendarService
@@ -328,9 +362,7 @@ struct AppClock {
     // A failed load disables saving for the rest of the session.
     guard let database else { return storageError == nil }
     do {
-      var saved = journal
-      saved.tasks = withoutDraft(journal.tasks)
-      try database.commit(saved, replaced: replaced)
+      try database.commit(withoutDraft(journal), replaced: replaced)
       storageError = nil
       return true
     } catch {
@@ -358,6 +390,8 @@ struct AppClock {
   }
   func start(_ item: WorkItem) {
     guard let item = task(item.id), !item.done else { return }
+    choosing = false
+    if focusPlace?.covers(item) != true { focusPlace = place(of: item) }
     if current?.id == item.id {
       resume()
       return
@@ -368,6 +402,7 @@ struct AppClock {
       taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now,
       device: database?.device)
     update(item.id) { $0.touched = now }
+    settleAlarm()
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
@@ -397,7 +432,10 @@ struct AppClock {
     next.session = s
     data = next
   }
-  func pause() { checkpoint(pause: true) }
+  func pause() {
+    checkpoint(pause: true)
+    settleAlarm()
+  }
   func resume() {
     tick()
     guard !running, var s = data.session else { return }
@@ -415,6 +453,7 @@ struct AppClock {
     let delta = Double(minutes) * 60
     let change = max(-max(0, remaining), delta)
     data.session?.planned += change
+    settleTimeUp()
   }
   func invested(_ id: UUID, on date: Date? = nil) -> Double {
     let day = date.map { calendar.startOfDay(for: $0) }
@@ -444,10 +483,17 @@ struct AppClock {
   func toggleDone(_ item: WorkItem) {
     guard let item = task(item.id) else { return }
     tick()
-    if current?.id == item.id {
+    let wasFocused = current?.id == item.id
+    if wasFocused {
       checkpoint()
       data.session = nil
       lastCompleted = item
+    }
+    if let habit = habit(item) {
+      // Finishing another round on the same day never takes the first one back.
+      if habit.doneToday, !wasFocused { uncheck(item) } else { checkOff(item) }
+      settleAlarm()
+      return
     }
     undoable(item.done ? "Reopen" : "Complete") {
       update(item.id) {
@@ -465,6 +511,7 @@ struct AppClock {
       }
       syncCompletion(changed)
     }
+    settleAlarm()
   }
   func update(_ id: UUID, _ change: (inout WorkItem) -> Void) {
     guard let i = data.tasks.firstIndex(where: { $0.id == id }) else { return }
@@ -529,6 +576,8 @@ struct AppClock {
       copy.hiddenReminders.formUnion(
         copy.tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))
       copy.tasks.removeAll { ids.contains($0.id) }
+      copy.habits.removeAll { ids.contains($0.taskID) }
+      copy.habitLog.removeAll { ids.contains($0.taskID) }
       data = copy
     }
   }
@@ -569,7 +618,10 @@ struct AppClock {
     copy.projects.removeAll { $0.id == id }
     copy.tasks.removeAll { gone.contains($0.id) }
     copy.log.removeAll { gone.contains($0.taskID) }
+    copy.habits.removeAll { gone.contains($0.taskID) }
+    copy.habitLog.removeAll { gone.contains($0.taskID) }
     copy.notes.removeAll { $0.projectID == id }
+    copy.blocks.removeAll { $0.projectID == id }
     if screen == .project(id) { screen = .overview }
     data = copy
   }

@@ -20,10 +20,18 @@ import XCTest
     journal.openMinute = 480
     journal.sounds = false
     journal.reminderInterval = 25
+    journal.alarmSound = .sail
+    journal.alarmRepeat = nil
+    journal.autoPip = false
     journal.dismissed = [Calendar.current.startOfDay(for: Date())]
     journal.hiddenReminders = ["hidden"]
     journal.sync.excluded = ["work"]
     journal.assistant.enabled = true
+    journal.blocks = [
+      TimeBlock(
+        projectID: journal.projects[0].id, groupID: journal.projects[0].groups[1].id,
+        start: journal.events[0].start, duration: 90)
+    ]
     journal.dragScrollSpeed = 1.5
     journal.tasks[3].duration = 45
     journal.tasks[4].reminderID = "apple"

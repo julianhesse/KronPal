@@ -43,6 +43,8 @@ struct FocusPanel: View {
                   .padding(.leading, 20).overlay(alignment: .leading) { KP.control.frame(width: 2) }
                   .padding(.leading, 18)
               }
+              // A new one for each task, so nothing typed or suggested ends up at another.
+              BreakDown(task: task).id(task.id)
             }
           }
           VStack(alignment: .leading, spacing: 8) {
@@ -56,12 +58,14 @@ struct FocusPanel: View {
                   task: task, subtitle: focusRange(item.start, item.end, store),
                   willToggle: {
                     linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
-                  }
+                  },
+                  start: task.id == store.nextTask?.id ? { store.start(task) } : nil
                 )
                 .help(task.title).contextMenu {
                   if !task.done { Button("Start focus") { store.start(task) } }
                 }
               case .event(let event): eventRow(event)
+              case .block(let block, let name): blockRows(block, name)
               }
             }
           }
@@ -100,6 +104,35 @@ struct FocusPanel: View {
     }.background(KP.surface)
   }
 
+  /// Time set aside, with the tasks to do in it once it has begun.
+  private func blockRows(_ block: TimeBlock, _ name: String) -> some View {
+    let hue = store.color(block)
+    let list = block.id.uuidString
+    let open = block.start <= store.minute ? store.openTasks(in: block).prefix(3) : []
+    let rows = linger.rows(Array(open), in: list, store: store) { $0 }
+    return VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: 0) {
+        Text(name).font(.system(size: 14))
+        Text(focusRange(block.start, block.end, store)).font(.system(size: 12))
+      }.lineLimit(1).foregroundStyle(hue.ink).padding(.leading, 15).padding(.trailing, 11)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+        .background(alignment: .leading) { hue.ink.opacity(0.7).frame(width: 4) }
+        .background(hue.tint.opacity(0.5)).clipShape(RoundedRectangle(cornerRadius: 10))
+        .help("Time for " + name)
+      ForEach(rows) { task in
+        TaskRow(
+          task: task,
+          willToggle: {
+            linger.willToggle(task, in: list, at: rows.firstIndex { $0.id == task.id } ?? 0)
+          },
+          start: task.id == store.nextTask?.id ? { store.start(task) } : nil
+        ).help(task.title).padding(.leading, 14).contextMenu {
+          if !task.done { Button("Start focus") { store.start(task) } }
+        }
+      }
+    }
+  }
+
   private func eventRow(_ event: Appointment) -> some View {
     HStack(spacing: 10) {
       Image(systemName: "circle").font(.system(size: 16))
@@ -111,9 +144,11 @@ struct FocusPanel: View {
       if let leave = store.leaveText(event) {
         Text(leave).font(.system(size: 13)).fixedSize()
       }
-    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(store.color(event).ink)
-      .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
-      .help(event.title + " · " + event.focusTime(store))
+    }.lineLimit(1).padding(.horizontal, 11).frame(height: 46).foregroundStyle(
+      store.color(event).ink
+    )
+    .background(store.color(event).tint, in: RoundedRectangle(cornerRadius: 10))
+    .help(event.title + " · " + event.focusTime(store))
   }
 }
 

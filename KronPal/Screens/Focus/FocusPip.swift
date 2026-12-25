@@ -65,26 +65,76 @@ extension Store {
     static let compact = NSSize(width: 164, height: 64)
 
     private(set) var isOpen = false
-    private(set) var small = false
+    /// The size the user chose. An alarm always shows at full size.
+    private var prefersSmall = false
+    var small: Bool { prefersSmall && !alarming }
+    private(set) var alarming = false
     private(set) var hasSteps = false
     var hovering = false
     private(set) var writing = false
+    /// What is being written: a subtask, or a note.
+    private(set) var writesStep = false
+    /// Opened without being asked, so it also closes on its own.
+    private(set) var automatic = false
+    /// Opened by an alarm, although it would be closed otherwise.
+    @ObservationIgnored private var forAlarm = false
+    /// The task the user closed the window for. It stays closed until another one is in focus.
+    @ObservationIgnored private var closedFor: UUID?
+    /// Tests replace it, as they do not control which app is in front.
+    @ObservationIgnored var appIsVisible: () -> Bool = {
+      NSApp.isActive
+        && NSApp.windows.contains {
+          $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible && !$0.isMiniaturized
+        }
+    }
     @ObservationIgnored private(set) var panel: NSPanel?
-    @ObservationIgnored private var openMain: () -> Void = {}
+    @ObservationIgnored var openMain: () -> Void = {}
     private let autosaveName: String?
 
     /// Without a name the window does not remember its place.
     init(autosaveName: String? = nil) { self.autosaveName = autosaveName }
 
     var size: NSSize { small ? Self.compact : large }
-    private var large: NSSize { hasSteps ? Self.withSteps : Self.full }
+    private var large: NSSize { hasSteps && !alarming ? Self.withSteps : Self.full }
 
     func toggle(_ store: Store, openMain: @escaping () -> Void) {
-      if isOpen { close() } else { open(store, openMain: openMain) }
+      if isOpen { dismiss(store) } else { open(store, openMain: openMain) }
+    }
+
+    /// Closed by hand.
+    func dismiss(_ store: Store) {
+      closedFor = store.current?.id
+      close()
+      if store.alarm != nil { store.dismissAlarm() }
+    }
+
+    /// The user switched to another app.
+    func leftApp(_ store: Store) {
+      if store.alarm != nil {
+        alarmRang(store)
+      } else if store.data.autoPip, let current = store.current, current.id != closedFor {
+        openAlone(store)
+      }
+    }
+    func cameBack() { if automatic { close() } }
+    func alarmRang(_ store: Store) {
+      guard !isOpen, !appIsVisible() else { return }
+      forAlarm = !store.data.autoPip || store.current?.id == closedFor
+      openAlone(store)
+    }
+    private func openAlone(_ store: Store) {
+      guard !isOpen else { return }
+      show(store)
+      automatic = true
     }
 
     func open(_ store: Store, openMain: @escaping () -> Void) {
       self.openMain = openMain
+      closedFor = nil
+      show(store)
+    }
+    private func show(_ store: Store) {
+      setAlarming(store.alarm != nil)
       setHasSteps(store.steps != nil)
       if panel == nil { makePanel(store) }
       hovering = false
@@ -94,6 +144,8 @@ extension Store {
 
     func close() {
       writing = false
+      automatic = false
+      forAlarm = false
       isOpen = false
       panel?.orderOut(nil)
     }
@@ -105,8 +157,9 @@ extension Store {
       NSApp.activate(ignoringOtherApps: true)
     }
 
-    func startWriting() {
+    func startWriting(step: Bool = false) {
       if small { setSmall(false) }
+      writesStep = step
       writing = true
       panel?.makeKeyAndOrderFront(nil)
     }
@@ -120,8 +173,15 @@ extension Store {
     }
 
     func setSmall(_ value: Bool) {
-      small = value
+      prefersSmall = value
       fit()
+    }
+
+    func setAlarming(_ value: Bool) {
+      guard alarming != value else { return }
+      alarming = value
+      fit()
+      if !value, forAlarm { close() }
     }
 
     func setHasSteps(_ value: Bool) {
@@ -183,7 +243,7 @@ extension Store {
     /// There are two sizes. Dragging an edge snaps between them.
     func windowWillResize(_ sender: NSWindow, to size: NSSize) -> NSSize {
       let target = size.width < Self.threshold && !writing
-      if small != target { small = target }
+      if small != target, !alarming { prefersSmall = target }
       return self.size
     }
   }

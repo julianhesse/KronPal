@@ -34,9 +34,7 @@ extension Store {
     guard let database, let backupFolder else { return }
     let files = FileManager.default
     try files.createDirectory(at: backupFolder, withIntermediateDirectories: true)
-    var saved = data
-    saved.tasks = withoutDraft(saved.tasks)
-    try Portable.encode(saved, database.format).write(
+    try Portable.encode(withoutDraft(data), database.format).write(
       to: backupFolder.appending(path: name), options: .atomic)
     let isImport = { (url: URL) in url.lastPathComponent.contains(" before import") }
     let old =
@@ -45,7 +43,7 @@ extension Store {
     for url in old { try files.removeItem(at: url) }
   }
 
-  /// Replaces all projects, tasks, notes and logged time with those of a file. What is there now is
+  /// Replaces all projects, tasks, time blocks, notes and logged time with those of a file. What is there now is
   /// backed up first.
   func importFile(_ url: URL) throws {
     guard let database else { throw DataError("Your data could not be loaded, see above.") }
@@ -102,6 +100,8 @@ extension Store {
     }
     var next = next
     next.tasks.insert(data.tasks[i], at: min(i, next.tasks.count))
+    next.habits += data.habits.filter { $0.taskID == draftID }
+    next.habitLog += data.habitLog.filter { $0.taskID == draftID }
     next.repair()
     return next
   }
@@ -130,7 +130,7 @@ extension Store {
       // Loading it again takes out what overlaps, which must not be saved itself.
       if isLogging, save() { data = keepingDraft(try database.load()) }
       if case .project(let id) = screen, project(id) == nil { screen = .overview }
-      if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
+      forgetCompleted()
     } catch { errorMessage = error.localizedDescription }
   }
 }
@@ -270,8 +270,7 @@ extension Journal {
   }
   private func write() {
     guard let store, let target else { return }
-    var journal = store.data
-    journal.tasks = store.withoutDraft(journal.tasks)
+    var journal = store.withoutDraft(store.data)
     // None of the files contain these, and the timer changes every minute.
     journal.session = nil
     journal.events.removeAll { $0.externalID != nil }

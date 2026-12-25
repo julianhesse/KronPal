@@ -47,7 +47,7 @@ nonisolated struct Table {
         }
       return "\($0.name) \(type)"
     }
-    return "CREATE TABLE \(name) (id TEXT PRIMARY KEY NOT NULL, "
+    return "CREATE TABLE IF NOT EXISTS \(name) (id TEXT PRIMARY KEY NOT NULL, "
       + fields.joined(separator: ", ") + ", stamps TEXT NOT NULL) STRICT"
   }
 }
@@ -81,6 +81,23 @@ nonisolated enum Schema {
       Column(name: "minutes", kind: .int), Column(name: "kind", kind: .text),
       Column(name: "all_day", kind: .bool),
     ])
+  static let block = Table(
+    name: "time_block",
+    columns: [
+      Column(name: "project_id", kind: .text), Column(name: "group_id", kind: .text),
+      Column(name: "start", kind: .text), Column(name: "minutes", kind: .int),
+    ])
+  /// `every` with `unit`, or `weekdays`. They only make sense together.
+  static let habit = Table(
+    name: "habit",
+    columns: [
+      Column(name: "task_id", kind: .text), Column(name: "every", kind: .int),
+      Column(name: "unit", kind: .text), Column(name: "weekdays", kind: .text),
+      Column(name: "since", kind: .text),
+    ], whole: true)
+  static let habitEntry = Table(
+    name: "habit_entry",
+    columns: [Column(name: "task_id", kind: .text), Column(name: "day", kind: .text)])
   static let note = Table(
     name: "note",
     columns: [Column(name: "text", kind: .text), Column(name: "project_id", kind: .text)],
@@ -104,7 +121,8 @@ nonisolated enum Schema {
   static let hidden = Table(name: "hidden_reminder", columns: [])
 
   static let tables = [
-    project, group, task, event, note, time, timer, setting, dismissed, hidden,
+    project, group, task, event, block, habit, habitEntry, note, time, timer, setting, dismissed,
+    hidden,
   ]
   static let named = Dictionary(uniqueKeysWithValues: tables.map { ($0.name, $0) })
 }

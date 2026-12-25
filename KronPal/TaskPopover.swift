@@ -18,6 +18,11 @@ struct TaskDraft: Equatable {
   }
   var due = false
   var deadline: Date
+  /// Nil for a task that is done once.
+  var rhythm: Rhythm?
+  var lastDone: Day?
+  private var oldRhythm: Rhythm?
+  private var oldLastDone: Day?
 
   init(start: Date) {
     self.start = start
@@ -32,10 +37,30 @@ struct TaskDraft: Equatable {
     parentID = task.parentID
     estimate = String(task.estimate)
     scheduled = task.start != nil
-    start = task.start ?? store.nextSlot
+    start = task.start ?? store.freeSlot(task.minutes)
     length = task.minutes
     due = task.deadline != nil
     deadline = task.deadline ?? store.today
+    rhythm = store.data.habits.first { $0.taskID == task.id }?.rhythm
+    lastDone = store.habitDays(task.id).last
+    (oldRhythm, oldLastDone) = (rhythm, lastDone)
+  }
+
+  /// Subtasks and tasks from Apple Reminders cannot repeat.
+  func canRepeat(in store: Store) -> Bool {
+    store.task(taskID).map(store.canRepeat) ?? true
+  }
+  /// How the habit is going with what was changed here.
+  func habit(_ rhythm: Rhythm, in store: Store) -> HabitState {
+    let today = Day(store.today, in: store.calendar)
+    var days = taskID.map(store.habitDays) ?? []
+    if lastDone != oldLastDone {
+      days.removeAll { $0 == oldLastDone || $0 == lastDone }
+      if let lastDone { days.append(lastDone) }
+      days.sort()
+    }
+    let since = store.data.habits.first { $0.taskID == taskID && $0.rhythm == rhythm }?.since
+    return HabitState(rhythm, since: since ?? today, days: days, today: today)
   }
 
   var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -61,6 +86,7 @@ struct TaskDraft: Equatable {
         name, projectID: projectID, groupID: groupID, parentID: parentID,
         estimate: validEstimate ?? length)
       store.update(item.id) { $0 = applied(to: $0, in: store) }
+      saveHabit(item.id, in: store)
       return store.task(item.id)
     }
     // A task deleted while its popover was open must not come back.
@@ -72,7 +98,12 @@ struct TaskDraft: Equatable {
     let old = TaskDraft(original, store: store).applied(to: original, in: store)
     let new = applied(to: original, in: store)
     if old != new { store.update(original.id) { $0.apply(from: old, to: new) } }
+    saveHabit(original.id, in: store)
     return store.task(original.id)
+  }
+  private func saveHabit(_ id: UUID, in store: Store) {
+    if rhythm != oldRhythm { store.setRhythm(id, rhythm) }
+    if lastDone != oldLastDone { store.moveHabitEntry(id, from: oldLastDone, to: lastDone) }
   }
   private func applied(to item: WorkItem, in store: Store) -> WorkItem {
     var item = item
@@ -80,7 +111,8 @@ struct TaskDraft: Equatable {
     item.estimate = validEstimate ?? item.estimate
     item.start = scheduled ? start : nil
     item.duration = scheduled && length != item.estimate ? length : nil
-    item.deadline = due ? store.day(0, from: deadline) : nil
+    // The rhythm says when a habit is due.
+    item.deadline = due && rhythm == nil ? store.day(0, from: deadline) : nil
     return item
   }
 }
@@ -104,6 +136,8 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The time block whose popover is open. Its changes are saved right away.
+  private(set) var openBlock: Anchor?
   /// Counts openings, so a popover that is still closing notices when it is opened again.
   private(set) var openings = 0
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
@@ -123,8 +157,18 @@ extension Store {
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  func showBlock(_ id: UUID, on day: Date, in store: Store) {
+    close(in: store)
+    selected = id
+    openBlock = .block(id, day)
+  }
+  func select(_ id: UUID) { selected = id }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
+    if openBlock != nil {
+      openBlock = nil
+      noteClosed()
+    }
     guard let old = draft else { return }
     var new = false
     if case .slot = anchor { new = true }
@@ -156,7 +200,27 @@ private struct TaskPopoverAnchor: ViewModifier {
     }
   }
 }
+private struct BlockPopoverAnchor: ViewModifier {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  let id: UUID
+  let day: Date
+  func body(content: Content) -> some View {
+    let place = TaskEditor.Anchor.block(id, day)
+    content.popover(
+      isPresented: Binding(
+        get: { editor.openBlock == place },
+        set: { if !$0 && editor.openBlock == place { editor.close(in: store) } }),
+      arrowEdge: .trailing
+    ) {
+      TimeBlockPopover(id: id).environment(store).environment(editor)
+    }
+  }
+}
 extension View {
+  func blockPopover(_ id: UUID, on day: Date) -> some View {
+    modifier(BlockPopoverAnchor(id: id, day: day))
+  }
   func taskPopover(_ place: TaskEditor.Anchor, edge: Edge = .trailing) -> some View {
     modifier(TaskPopoverAnchor(place: place, edge: edge))
   }
@@ -174,6 +238,9 @@ struct TaskPopover: View {
   var body: some View {
     let task = store.task(draft.taskID)
     let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
+    let canRepeat = draft.canRepeat(in: store)
+    let isHabit = canRepeat && draft.rhythm != nil
+    let ticked = task.map(store.ticked) == true
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
@@ -212,22 +279,29 @@ struct TaskPopover: View {
           Text("Use whole minutes, for example 45.").font(.system(size: 11))
             .foregroundStyle(KP.urgent).frame(maxWidth: .infinity, alignment: .leading)
         }
-        Divider()
-        HStack {
-          if let reminder {
-            Text("Deadline")
-            Spacer()
-            Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
-          } else {
-            Toggle("Deadline", isOn: $draft.due)
-            Spacer()
-            if draft.due {
-              DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
-                .labelsHidden()
+        if !isHabit {
+          Divider()
+          HStack {
+            if let reminder {
+              Text("Deadline")
+              Spacer()
+              Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+            } else {
+              Toggle("Deadline", isOn: $draft.due)
+              Spacer()
+              if draft.due {
+                DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+                  .labelsHidden()
+              }
             }
-          }
-        }.frame(minHeight: 22)
+          }.frame(minHeight: 22)
+        }
       }.padding(.vertical, 10).modifier(PopoverCard())
+      if canRepeat {
+        VStack(alignment: .leading, spacing: 8) {
+          RepeatFields(draft: $draft)
+        }.padding(.vertical, 10).modifier(PopoverCard())
+      }
       if reminder != nil {
         Text("Title and deadline come from Apple Reminders. Change them there.")
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -239,7 +313,7 @@ struct TaskPopover: View {
             store.delete(task)
           }
           Spacer()
-          Button(task.done ? "Reopen" : "Complete") {
+          Button(ticked ? "Reopen" : "Complete") {
             editor.close(in: store)
             withAnimation(KP.motion(.smooth(duration: 0.35))) { store.toggleDone(task) }
           }
@@ -288,6 +362,10 @@ struct TaskPopover: View {
 struct ScheduleFields: View {
   @Environment(Store.self) private var store
   @Binding var draft: TaskDraft
+  /// Shows free times to pick from.
+  @State var picking = false
+  /// The day whose times are shown. The others stay closed.
+  @State private var section: TimeSection.Day?
   var body: some View {
     if draft.scheduled {
       HStack {
@@ -315,13 +393,87 @@ struct ScheduleFields: View {
       }
     } else {
       Button {
-        draft.length = draft.validEstimate ?? 30
-        draft.scheduled = true
+        withAnimation(KP.motion(.smooth(duration: 0.2))) { picking.toggle() }
       } label: {
-        Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
+        HStack {
+          Label("Add time", systemImage: "clock")
+          Spacer()
+          Image(systemName: picking ? "chevron.up" : "chevron.down").font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
       }.buttonStyle(.plain)
+      if picking { options }
     }
+  }
+
+  private var options: some View {
+    let minutes = draft.validEstimate ?? 30
+    let sections = store.timeOptions(
+      minutes, project: draft.projectID, group: draft.groupID, except: draft.taskID)
+    // Today, unless it is full already.
+    let open = section ?? sections.first { !$0.options.isEmpty }?.id
+    return VStack(alignment: .leading, spacing: 4) {
+      ForEach(sections) { section in
+        let isOpen = section.id == open && !section.options.isEmpty
+        Button {
+          withAnimation(KP.motion(.smooth(duration: 0.2))) { self.section = section.id }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+              .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 12)
+            Text(section.id.rawValue).fontWeight(.medium)
+            Spacer(minLength: 4)
+            if section.options.isEmpty { Text("No free time") }
+          }.foregroundStyle(isOpen ? .primary : .secondary).frame(height: 26)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(section.options.isEmpty)
+          .accessibilityAddTraits(isOpen ? .isSelected : [])
+        if isOpen {
+          ForEach(section.options, id: \.self) { option in
+            let end = option.start.addingTimeInterval(Double(minutes) * 60)
+            TimeOptionButton(
+              title: KP.time(option.start) + "–" + KP.time(end),
+              day: section.id == .later ? store.dayName(option.start) : nil, block: option.block
+            ) { plan(option.start, minutes) }
+          }
+        }
+      }
+      TimeOptionButton(title: "Other time…") {
+        let free = store.isFree(draft.start, minutes, except: draft.taskID)
+        plan(free ? draft.start : store.freeSlot(minutes, except: draft.taskID), minutes)
+      }.padding(.top, 4)
+    }
+  }
+  private func plan(_ start: Date, _ minutes: Int) {
+    draft.length = minutes
+    draft.start = start
+    draft.scheduled = true
+    picking = false
+  }
+}
+
+private struct TimeOptionButton: View {
+  let title: String
+  var day: String?
+  var block: String?
+  let action: () -> Void
+  @State private var hovering = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        if let day {
+          Text(day)
+          Spacer(minLength: 4)
+        }
+        if let block { Text(block).foregroundStyle(.secondary) }
+        Text(title).monospacedDigit().layoutPriority(1)
+        if day == nil { Spacer(minLength: 0) }
+      }.lineLimit(1).padding(.horizontal, 9).frame(height: 26)
+        .background(
+          .quaternary.opacity(hovering ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 6)
+        ).contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { hovering = $0 }
+      .help(block.map { "In the time set aside for " + $0 } ?? "")
   }
 }
 
@@ -358,7 +510,7 @@ struct EventPopover: View {
 }
 
 /// Stays readable when the window is inactive, unlike the system's prominent style.
-private struct FocusButtonStyle: ButtonStyle {
+struct FocusButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.fontWeight(.medium).foregroundStyle(.black)
@@ -368,7 +520,7 @@ private struct FocusButtonStyle: ButtonStyle {
   }
 }
 
-private struct PopoverCard: ViewModifier {
+struct PopoverCard: ViewModifier {
   func body(content: Content) -> some View {
     content.padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
       .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))

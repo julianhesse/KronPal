@@ -16,7 +16,9 @@ extension Store {
   /// everywhere else, and neither does a single task, because then every tick would be a party.
   func celebration(for item: WorkItem) -> Celebration? {
     guard item.done, item.parentID == nil, let project = project(item.projectID) else { return nil }
-    let all = data.tasks.filter { $0.projectID == project.id && $0.parentID == nil }
+    let all = data.tasks.filter {
+      $0.projectID == project.id && $0.parentID == nil && habit($0) == nil
+    }
     func finished(_ tasks: [WorkItem]) -> Bool { tasks.count > 1 && tasks.allSatisfy(\.done) }
     if finished(all) {
       return Celebration(

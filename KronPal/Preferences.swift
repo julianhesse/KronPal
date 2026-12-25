@@ -39,6 +39,14 @@ import SwiftUI
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
         }
         Section {
+          Toggle("Open picture in picture when I switch apps", isOn: $store.data.autoPip)
+        } header: {
+          Text("Focus")
+        } footer: {
+          Text("Shows your timer while a task is in focus, and closes when you come back.")
+            .foregroundStyle(.secondary)
+        }
+        Section {
           LabeledContent("Scroll speed while dragging") {
             HStack {
               Slider(value: $store.data.dragScrollSpeed, in: 0.25...2.5, step: 0.25) {

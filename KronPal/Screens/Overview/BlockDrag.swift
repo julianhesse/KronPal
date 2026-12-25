@@ -15,6 +15,10 @@ import SwiftUI
   var draft: TaskDraft?
   /// Stands for the new task in a preview.
   static let newTask = UUID()
+  /// Stands for a project or group dragged in from outside.
+  static let newBlock = UUID()
+  /// What is being dragged in from outside the calendar.
+  var planned: PlanDrag?
   /// The selected task was pressed while its popover was open. `ResizeArea` handles that press,
   /// so the gesture of the task must not.
   @ObservationIgnored var followed = false
