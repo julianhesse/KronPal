@@ -8,8 +8,9 @@ import SwiftUI
         Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
+        Tab("Data", systemImage: "externaldrive") { DataPreferences() }
         Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
-      }.frame(width: 460, height: 460)
+      }.frame(width: 520, height: 460)
     }
   }
   private struct GeneralPreferences: View {

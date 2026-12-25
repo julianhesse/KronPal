@@ -1,0 +1,321 @@
+import Foundation
+
+/// Backups, import, restoring deleted items and changes from other devices.
+extension Store {
+  private static let dailyBackups = 30
+  private static let importBackups = 10
+  var backupFolder: URL? {
+    database?.url.deletingLastPathComponent().appending(path: "Backups")
+  }
+  /// Newest first.
+  var backups: [URL] {
+    guard let backupFolder else { return [] }
+    let files = try? FileManager.default.contentsOfDirectory(
+      at: backupFolder, includingPropertiesForKeys: nil)
+    return (files ?? []).filter { $0.pathExtension == "json" }.sorted {
+      $0.lastPathComponent > $1.lastPathComponent
+    }
+  }
+  /// Keeps one backup per day, with everything as it was when the app first ran that day.
+  func backUp() {
+    guard let database, !data.projects.isEmpty || !data.tasks.isEmpty || !data.notes.isEmpty
+    else { return }
+    do {
+      let name = database.format.day(now) + ".json"
+      if !backups.contains(where: { $0.lastPathComponent == name }) { try writeBackup(name) }
+      lastBackup = today
+      backupError = nil
+    } catch {
+      nextBackup = now.addingTimeInterval(600)
+      backupError = error.localizedDescription
+    }
+  }
+  private func writeBackup(_ name: String) throws {
+    guard let database, let backupFolder else { return }
+    let files = FileManager.default
+    try files.createDirectory(at: backupFolder, withIntermediateDirectories: true)
+    var saved = data
+    if let draftID { saved.tasks.removeAll { $0.id == draftID } }
+    try Portable.encode(saved, database.format).write(
+      to: backupFolder.appending(path: name), options: .atomic)
+    let isImport = { (url: URL) in url.lastPathComponent.contains(" before import") }
+    let old =
+      backups.filter { !isImport($0) }.dropFirst(Self.dailyBackups)
+      + backups.filter(isImport).dropFirst(Self.importBackups)
+    for url in old { try files.removeItem(at: url) }
+  }
+
+  /// Replaces all projects, tasks, notes and logged time with those of a file. What is there now is
+  /// backed up first.
+  func importFile(_ url: URL) throws {
+    guard let database else { throw DataError("Your data could not be loaded, see above.") }
+    let accessing = url.startAccessingSecurityScopedResource()
+    defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+    var next = try Portable.decode(Data(contentsOf: url), database.format)
+    finishDraft("")
+    if ownsTimer { checkpoint() }
+    let time = DateFormat.instant(clock.read()).prefix(19).replacingOccurrences(of: ":", with: "-")
+    try writeBackup(time + " before import.json")
+    // These belong to this device or come from Apple's apps.
+    next.events = next.events.filter { $0.externalID == nil }
+    next.events += data.events.filter { $0.externalID != nil }
+    next.sync = data.sync
+    next.assistant = data.assistant
+    next.dragScrollSpeed = data.dragScrollSpeed
+    next.unlinkLostReminders(Set(next.tasks.map(\.id)))
+    // Merging keeps the longer version of an entry, so a corrected one has to be a new entry.
+    let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for i in next.log.indices {
+      if let old = logged[next.log[i].id], old.seconds > next.log[i].seconds {
+        next.log[i].id = UUID()
+      }
+    }
+    try database.commit(next)
+    show(next)
+  }
+  func restore(_ deletion: Database.Deletion) throws {
+    guard let database, save() else { return }
+    let before = Set(data.tasks.map(\.id))
+    try database.restore(deletion)
+    var next = keepingDraft(try database.load())
+    next.unlinkLostReminders(Set(next.tasks.map(\.id)).subtracting(before))
+    show(next)
+  }
+  private func show(_ next: Journal) {
+    history = UndoHistory()
+    lastCompleted = nil
+    celebration = nil
+    data = next
+    if case .project(let id) = screen, project(id) == nil { screen = .overview }
+  }
+  /// A task that is still being typed is not in the database.
+  private func keepingDraft(_ next: Journal) -> Journal {
+    guard let draftID, let i = data.tasks.firstIndex(where: { $0.id == draftID }) else {
+      return next
+    }
+    var next = next
+    next.tasks.insert(data.tasks[i], at: min(i, next.tasks.count))
+    next.repair()
+    return next
+  }
+
+  /// Takes over changes from other devices.
+  func receive(_ records: [Record]) {
+    // Local changes first, so they are part of the comparison.
+    guard let database, !records.isEmpty, save() else { return }
+    tick()
+    do {
+      let old = data.session
+      let timerChanged = try database.merge(records)
+      var next = keepingDraft(try database.load())
+      var isLogging = false
+      // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
+      if let old, old.since != nil, ownsTimer,
+        next.session?.taskID != old.taskID || next.session?.since != old.since
+      {
+        var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
+        // Finished before it was started here, so all of the time was spent afterwards.
+        if !timerChanged, let since = old.since, let time = end, time <= since { end = nil }
+        next.add(entries(until: min(now, end ?? now)))
+        isLogging = true
+      }
+      data = next
+      // Loading it again takes out what overlaps, which must not be saved itself.
+      if isLogging, save() { data = keepingDraft(try database.load()) }
+      if case .project(let id) = screen, project(id) == nil { screen = .overview }
+      if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
+    } catch { errorMessage = error.localizedDescription }
+  }
+}
+
+extension Journal {
+  /// Restored tasks can come from reminders that were deleted in Apple Reminders since. They stay
+  /// as normal tasks. If the reminder does turn up again, it is linked again.
+  fileprivate mutating func unlinkLostReminders(_ ids: Set<UUID>) {
+    guard let seen = sync.reminderIDs else { return }
+    let known = Set(seen.keys).union(seen.values)
+    for i in tasks.indices where ids.contains(tasks[i].id) {
+      guard let key = tasks[i].reminderID, !known.contains(key) else { continue }
+      tasks[i].reminderID = nil
+      tasks[i].listID = nil
+    }
+  }
+}
+
+/// Keeps a readable copy of everything in a folder the user picked. Changes made to those files are
+/// not read back.
+@Observable final class OpenFolder {
+  private(set) var url: URL?
+  private(set) var error: String?
+  @ObservationIgnored private weak var store: Store?
+  @ObservationIgnored private var waiting: Task<Void, Never>?
+  @ObservationIgnored private let queue = DispatchQueue(label: "KronPal.OpenFolder")
+  private static let key = "open_folder"
+
+  @ObservationIgnored private var name = "KronPal"
+  @ObservationIgnored private var written: Journal?
+  private static let nameKey = "open_folder_name"
+  /// Where the files go, so they never mix with others in the chosen folder.
+  var target: URL? { url?.appending(path: name) }
+
+  /// "KronPal", unless something else has that name.
+  static func freeName(in folder: URL) -> String {
+    let files = FileManager.default
+    func isFree(_ name: String) -> Bool {
+      let target = folder.appending(path: name)
+      guard files.fileExists(atPath: target.path) else { return true }
+      if let content = try? files.contentsOfDirectory(atPath: target.path),
+        content.allSatisfy({ $0 == ".DS_Store" })
+      {
+        return true
+      }
+      let export = try? JSONSerialization.jsonObject(
+        with: Data(contentsOf: target.appending(path: "kronpal.json")))
+      return (export as? [String: Any])?["format"] as? String == "kronpal"
+    }
+    var name = "KronPal"
+    var n = 2
+    while !isFree(name) {
+      name = "KronPal \(n)"
+      n += 1
+    }
+    return name
+  }
+
+  #if os(macOS)
+    private static let access: URL.BookmarkCreationOptions = .withSecurityScope
+    private static let resolving: URL.BookmarkResolutionOptions = .withSecurityScope
+  #else
+    private static let access: URL.BookmarkCreationOptions = []
+    private static let resolving: URL.BookmarkResolutionOptions = []
+  #endif
+
+  func start(_ store: Store) {
+    self.store = store
+    store.onSave = { [weak self] in self?.changed() }
+    do {
+      guard let text = try store.database?.deviceSetting(Self.key), let data = Data(base64Encoded: text)
+      else { return }
+      var isStale = false
+      let folder = try URL(
+        resolvingBookmarkData: data, options: Self.resolving, bookmarkDataIsStale: &isStale)
+      _ = folder.startAccessingSecurityScopedResource()
+      name = try store.database?.deviceSetting(Self.nameKey) ?? name
+      url = folder
+      if isStale { try remember(folder) }
+      changed()
+    } catch { self.error = "The folder could not be opened. \(error.localizedDescription)" }
+  }
+  private func remember(_ folder: URL) throws {
+    try store?.database?.setDeviceSetting(
+      Self.key, folder.bookmarkData(options: Self.access).base64EncodedString())
+  }
+  func choose(_ folder: URL) {
+    stop()
+    _ = folder.startAccessingSecurityScopedResource()
+    do {
+      // Possibly the only copy from another Mac, so it is kept.
+      name = Self.freeName(in: folder)
+      let old = folder.appending(path: name + "/kronpal.json")
+      if FileManager.default.fileExists(atPath: old.path) {
+        let time = DateFormat.instant(Date()).prefix(19).replacingOccurrences(of: ":", with: "-")
+        try FileManager.default.copyItem(
+          at: old,
+          to: old.deletingLastPathComponent().appending(path: "kronpal until \(time).json"))
+      }
+      try remember(folder)
+      try store?.database?.setDeviceSetting(Self.nameKey, name)
+      url = folder
+      written = nil
+      finish(always: true)
+    } catch {
+      folder.stopAccessingSecurityScopedResource()
+      self.error = error.localizedDescription
+    }
+  }
+  /// The files stay where they are.
+  func stop() {
+    waiting?.cancel()
+    waiting = nil
+    queue.sync {}
+    url?.stopAccessingSecurityScopedResource()
+    url = nil
+    error = nil
+    try? store?.database?.setDeviceSetting(Self.key, nil)
+  }
+
+  private func changed() {
+    guard url != nil else { return }
+    waiting?.cancel()
+    waiting = Task { [weak self] in
+      guard (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+      self?.waiting = nil
+      self?.write()
+    }
+  }
+  /// Writes what is still waiting, before the app quits.
+  func finish(always: Bool = false) {
+    let isWaiting = waiting != nil
+    waiting?.cancel()
+    waiting = nil
+    if isWaiting || always { write() }
+    if !always { queue.sync {} }
+  }
+  private func write() {
+    guard let store, let target else { return }
+    var journal = store.data
+    if let draft = store.draftID { journal.tasks.removeAll { $0.id == draft } }
+    // None of the files contain these, and the timer changes every minute.
+    journal.session = nil
+    journal.events.removeAll { $0.externalID != nil }
+    journal.sync = SyncSettings()
+    guard journal != written else { return }
+    written = journal
+    let files = OpenFiles(journal: journal, calendar: store.calendar)
+    // Writing years of data takes a moment, and folders in a cloud drive can be slow.
+    queue.async { [weak self] in
+      var problem: String?
+      do { try Self.write(files.all(), to: target) } catch { problem = error.localizedDescription }
+      DispatchQueue.main.async { [problem] in
+        self?.error = problem
+        // Try again with the next change.
+        if problem != nil { self?.written = nil }
+      }
+    }
+  }
+  nonisolated static func write(_ files: [String: Data], to folder: URL) throws {
+    let disk = FileManager.default
+    let projects = folder.appending(path: "projects")
+    try disk.createDirectory(at: projects, withIntermediateDirectories: true)
+    // Files in there that we did not make are left alone.
+    let marker = Data("---\nkronpal_id: ".utf8)
+    func isForeign(_ path: String) -> Bool {
+      let url = folder.appending(path: path)
+      guard disk.fileExists(atPath: url.path) else { return false }
+      return (try? Data(contentsOf: url))?.starts(with: marker) != true
+    }
+    let wanted = files
+    var files = wanted
+    // Most Mac disks do not tell upper from lower case.
+    var used = Set(wanted.keys.map { $0.lowercased() })
+    for path in wanted.keys.sorted() where path.hasPrefix("projects/") && isForeign(path) {
+      var name = path
+      var n = 1
+      while used.contains(name.lowercased()) || isForeign(name) {
+        name = path.dropLast(3) + (n == 1 ? " (KronPal).md" : " (KronPal \(n)).md")
+        n += 1
+      }
+      used.insert(name.lowercased())
+      files[name] = files.removeValue(forKey: path)
+    }
+    // Outlines of projects that were renamed or deleted.
+    for url in try disk.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)
+    where url.pathExtension == "md" && files["projects/" + url.lastPathComponent] == nil {
+      if try Data(contentsOf: url).starts(with: marker) { try disk.removeItem(at: url) }
+    }
+    for (path, data) in files {
+      let url = folder.appending(path: path)
+      if (try? Data(contentsOf: url)) != data { try data.write(to: url, options: .atomic) }
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// What AI apps may do. Kept per journal and off until the user turns it on.
-struct AssistantSettings: Codable, Equatable {
+nonisolated struct AssistantSettings: Codable, Equatable {
   var enabled = false
   /// When off, events only show up as busy time without their name.
   var eventNames = false

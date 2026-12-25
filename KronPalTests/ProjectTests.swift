@@ -135,17 +135,17 @@ import XCTest
     let a = store.addTask("A", projectID: project.id)
     store.addTask("B", projectID: project.id)
     store.addTask("Child", parentID: a.id)
-    func saved() throws -> [String] {
-      try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)).tasks.map(\.title)
+    func saved() -> [String] {
+      Store(file: file, service: FakeCalendarService()).data.tasks.map(\.title)
     }
     let id = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
     store.change(id) { store.indent(store.task(id)!) }
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", ""], "It becomes the last one")
-    XCTAssertEqual(try saved(), ["A", "B", "Child"])
+    XCTAssertEqual(saved(), ["A", "B", "Child"])
     XCTAssertFalse(store.canUndo)
     XCTAssertTrue(store.finishDraft("New"))
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "New"])
-    XCTAssertEqual(try saved().sorted(), ["A", "B", "Child", "New"])
+    XCTAssertEqual(saved().sorted(), ["A", "B", "Child", "New"])
     XCTAssertEqual(store.history.undo.map(\.name), ["New Task"])
     store.undo()
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child"])

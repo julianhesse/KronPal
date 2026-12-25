@@ -1,0 +1,684 @@
+import Foundation
+
+/// The app's data in one SQLite file. The app works with a `Journal` in memory and hands over a new
+/// one after each change. Only the fields that differ are written, each with a stamp of when and
+/// where it changed, so changes from several devices can be merged.
+final class Database {
+  let url: URL
+  let format: DateFormat
+  private(set) var device = ""
+  private let sql: SQLite
+  private let now: () -> Date
+  /// What the file contains, to find out what changed.
+  private var saved = Journal()
+  private var positions: [String: [String: Double]] = [:]
+  private var clock = StampClock(device: "")
+
+  /// Opens the file or creates it. Data from before there was a database is taken over from
+  /// `legacy`, which stays as it is.
+  init(
+    _ url: URL, legacy: URL? = nil, calendar: Calendar = .current,
+    now: @escaping () -> Date = { Date() }
+  ) throws {
+    self.url = url
+    self.now = now
+    format = DateFormat(calendar)
+    let files = FileManager.default
+    try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if let legacy, !files.fileExists(atPath: url.path), files.fileExists(atPath: legacy.path) {
+      try Self.convert(legacy, to: url, calendar: calendar, now: now)
+    }
+    sql = try SQLite(url.path)
+    let version = try sql.run("PRAGMA user_version").first?["user_version"]?.int ?? 0
+    guard version <= Schema.version else {
+      throw DataError("It was saved by a newer version of KronPal.")
+    }
+    try sql.run("PRAGMA journal_mode = WAL")
+    if version == 0 {
+      try sql.transaction {
+        for table in Schema.tables { try sql.run(table.sql) }
+        try sql.run(
+          """
+          CREATE TABLE calendar_cache (id TEXT PRIMARY KEY NOT NULL, title TEXT, start TEXT,
+          minutes INTEGER, all_day INTEGER, event_key TEXT, calendar_id TEXT) STRICT
+          """)
+        try sql.run("CREATE TABLE device_setting (id TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT")
+        try sql.run(
+          """
+          CREATE TABLE pending_change (table_name TEXT NOT NULL, row_id TEXT NOT NULL,
+          PRIMARY KEY (table_name, row_id)) STRICT
+          """)
+        try sql.run("PRAGMA user_version = \(Schema.version)")
+      }
+    }
+    if let known = try deviceSetting("device_id") {
+      device = known
+    } else {
+      device = String(UUID().uuidString.lowercased().suffix(12))
+      try setDeviceSetting("device_id", device)
+    }
+    clock = StampClock(device: device, last: try deviceSetting("last_stamp") ?? "")
+    try forgetOldDeletions()
+  }
+  func close() { sql.close() }
+
+  /// Builds the database next to its final place and only moves it there once it is proven to
+  /// contain everything.
+  private static func convert(
+    _ legacy: URL, to url: URL, calendar: Calendar, now: @escaping () -> Date
+  ) throws {
+    let files = FileManager.default
+    let draft = url.appendingPathExtension("new")
+    func clean() { for end in ["", "-wal", "-shm"] { try? files.removeItem(atPath: draft.path + end) } }
+    clean()
+    let original = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: legacy))
+    let journal = original.cleaned(DateFormat(calendar))
+    guard journal.projects.count == original.projects.count,
+      journal.tasks.count == original.tasks.count, journal.notes.count == original.notes.count,
+      journal.log.count == original.log.count, journal.events.count == original.events.count
+    else { throw DataError("Your data could not be converted to the new format.") }
+    let database = try Database(draft, calendar: calendar, now: now)
+    defer {
+      database.close()
+      clean()
+    }
+    try database.commit(journal)
+    let copy = try database.load()
+    guard copy.rows(database.format) == journal.rows(database.format), copy.sync == journal.sync,
+      copy.assistant == journal.assistant, copy.dragScrollSpeed == journal.dragScrollSpeed,
+      copy.events.count == journal.events.count
+    else { throw DataError("Your data could not be converted to the new format.") }
+    // Puts everything into the one file that is moved.
+    try database.sql.run("PRAGMA journal_mode = DELETE")
+    database.close()
+    try files.moveItem(at: draft, to: url)
+  }
+
+  // MARK: Reading
+
+  private func row(_ table: Table, _ raw: [String: Value]) -> Row {
+    var values: [String: Value] = [:]
+    for column in table.all { values[column.name] = raw[column.name].flatMap(column.cast) ?? .null }
+    return Row(id: raw["id"]?.text ?? "", values: values)
+  }
+  private func stamps(_ raw: [String: Value]) -> [String: String] {
+    let data = Data((raw["stamps"]?.text ?? "").utf8)
+    return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+  }
+  private func encode(_ stamps: [String: String]) throws -> Value {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return .text(String(decoding: try encoder.encode(stamps), as: UTF8.self))
+  }
+  private func record(_ table: Table, _ id: String) throws -> Record? {
+    guard let raw = try sql.run("SELECT * FROM \(table.name) WHERE id = ?", [.text(id)]).first
+    else { return nil }
+    return Record(table: table.name, id: id, values: row(table, raw).values, stamps: stamps(raw))
+  }
+
+  func load() throws -> Journal {
+    var rows: Rows = [:]
+    var positions: [String: [String: Double]] = [:]
+    for table in Schema.tables {
+      let order = table.ordered ? "position, id" : "rowid"
+      let list = try sql.run(
+        "SELECT * FROM \(table.name) WHERE deleted_at IS NULL ORDER BY \(order)"
+      ).map { row(table, $0) }
+      rows[table.name] = list
+      if table.ordered {
+        positions[table.name] = Dictionary(
+          list.map { ($0.id, $0["position"].real ?? 0) }, uniquingKeysWith: { first, _ in first })
+      }
+    }
+    var journal = Journal(rows, format)
+    func decode<T: Decodable>(_ key: String, _ type: T.Type) throws -> T? {
+      try deviceSetting(key).flatMap { try? JSONDecoder().decode(type, from: Data($0.utf8)) }
+    }
+    journal.dragScrollSpeed = try decode("drag_scroll_speed", Double.self) ?? 1
+    journal.sync = try decode("apple_sync", SyncSettings.self) ?? SyncSettings()
+    journal.assistant = try decode("assistant", AssistantSettings.self) ?? AssistantSettings()
+    journal.session?.seen = try deviceSetting("timer_seen").flatMap(DateFormat.instant)
+    journal.events += try sql.run("SELECT * FROM calendar_cache ORDER BY rowid").compactMap { raw in
+      guard let id = raw["id"]?.text.flatMap(UUID.init),
+        let start = raw["start"]?.text.flatMap(DateFormat.instant)
+      else { return nil }
+      return Appointment(
+        id: id, title: raw["title"]?.text ?? "", start: start, duration: raw["minutes"]?.int ?? 0,
+        allDay: raw["all_day"]?.bool ?? false, externalID: raw["event_key"]?.text,
+        calendarID: raw["calendar_id"]?.text)
+    }
+    // The timer can arrive before its task, and shows up with it.
+    if let id = journal.session?.taskID, try record(Schema.task, id.uuidString) == nil {
+      journal.session = nil
+    }
+    saved = journal
+    self.positions = positions
+    // A task that was finished or deleted elsewhere cannot keep running. This is not in `saved`, so
+    // the next commit ends the timer everywhere.
+    journal.endFinishedSession()
+    return journal
+  }
+
+  // MARK: Saving
+
+  private struct Change {
+    let table: Table
+    var rows: [(id: String, old: Row?, new: Row?)] = []
+    /// IDs in their new order. Groups have one list per project.
+    var orders: [[String]] = []
+    /// All new rows.
+    var all: () -> [Row] = { [] }
+  }
+  /// Finds what differs without formatting what does not, as this runs on every change.
+  private func compare<T: Equatable>(
+    _ table: Table, _ old: [T], _ new: [T], id: (T) -> String, row: @escaping (T) -> Row
+  ) -> Change {
+    var change = Change(table: table)
+    guard old != new else { return change }
+    let head = zip(old, new).prefix { $0 == $1 }.count
+    let tail = zip(old.dropFirst(head).reversed(), new.dropFirst(head).reversed())
+      .prefix { $0 == $1 }.count
+    let from = Dictionary(
+      old[head..<(old.count - tail)].map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+    var left = Set(from.keys)
+    for item in new[head..<(new.count - tail)] {
+      let key = id(item)
+      left.remove(key)
+      if from[key] != item { change.rows.append((key, from[key].map(row), row(item))) }
+    }
+    for key in left.sorted() { change.rows.append((key, row(from[key]!), nil)) }
+    if table.ordered {
+      change.orders = [new.map(id)]
+      change.all = { new.map(row) }
+    }
+    return change
+  }
+  private func changes(from old: Journal, to new: Journal) -> [Change] {
+    func own(_ events: [Appointment]) -> [Appointment] { events.filter { $0.externalID == nil } }
+    func same(_ id: String) -> Row { Row(id: id, values: [:]) }
+    var groups = compare(
+      Schema.group, old.ownedGroups, new.ownedGroups, id: { $0.group.id.uuidString },
+      row: format.row)
+    if !groups.orders.isEmpty {
+      groups.orders = new.projects.map { $0.groups.map(\.id.uuidString) }
+    }
+    var result = [
+      compare(
+        Schema.project, old.projects, new.projects, id: { $0.id.uuidString }, row: format.row),
+      groups,
+      compare(Schema.task, old.tasks, new.tasks, id: { $0.id.uuidString }, row: format.row),
+      compare(Schema.note, old.notes, new.notes, id: { $0.id.uuidString }, row: format.row),
+      compare(Schema.time, old.log, new.log, id: { $0.id.uuidString }, row: format.row),
+      compare(
+        Schema.timer, old.session.map { [$0] } ?? [], new.session.map { [$0] } ?? [],
+        id: { _ in "timer" }, row: format.row),
+      compare(Schema.setting, old.settings, new.settings, id: \.id, row: { $0 }),
+    ]
+    if old.events != new.events {
+      result.append(
+        compare(
+          Schema.event, own(old.events), own(new.events), id: { $0.id.uuidString }, row: format.row))
+    }
+    if old.dismissed != new.dismissed {
+      result.append(
+        compare(
+          Schema.dismissed, old.dismissed.map(format.day).sorted(),
+          new.dismissed.map(format.day).sorted(), id: { $0 }, row: same))
+    }
+    if old.hiddenReminders != new.hiddenReminders {
+      result.append(
+        compare(
+          Schema.hidden, old.hiddenReminders.sorted(), new.hiddenReminders.sorted(), id: { $0 },
+          row: same))
+    }
+    return result
+  }
+
+  /// Saves what changed since the last time, all of it or nothing. Tasks in `replaced` continue
+  /// under another ID, so their old rows go away without a trace.
+  func commit(_ journal: Journal, replaced: Set<UUID> = []) throws {
+    // SQLite would keep writing to a deleted file without complaining.
+    guard FileManager.default.fileExists(atPath: url.path) else {
+      throw DataError("The file with your data is missing.")
+    }
+    let new = journal
+    var old = saved
+    old.tasks.removeAll { replaced.contains($0.id) }
+    var positions = positions
+    var clock = clock
+    let date = now()
+    try sql.transaction {
+      for id in replaced {
+        try forget(id.uuidString)
+        positions["task"]?[id.uuidString] = nil
+      }
+      // One stamp for everything done at once, so it can also be restored at once.
+      var stamp: String?
+      func mark() -> String {
+        if let stamp { return stamp }
+        let next = clock.next(date)
+        stamp = next
+        return next
+      }
+      var used: Set<String> = []
+      for change in changes(from: old, to: new) {
+        let table = change.table
+        var rows = change.rows
+        var moved: [String: Double] = [:]
+        if !change.orders.isEmpty {
+          for (id, _, new) in rows where new == nil { positions[table.name]?[id] = nil }
+          for order in change.orders {
+            moved.merge(Order.fix(order, positions[table.name] ?? [:])) { $1 }
+          }
+          positions[table.name, default: [:]].merge(moved) { $1 }
+          let listed = Set(rows.map(\.id))
+          let others = moved.keys.filter { !listed.contains($0) }.sorted()
+          if !others.isEmpty {
+            let full = Dictionary(
+              change.all().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            // Complete, as a group that `repair` made up is not in the database yet.
+            for id in others { rows.append((id, full[id], full[id])) }
+          }
+        }
+        for (id, old, new) in rows {
+          if let new {
+            used.formUnion(["parent_id", "task_id", "step_id"].compactMap { new[$0].text })
+            // Pausing because the user was away is not their choice. It dates from when they left,
+            // so it does not override a timer they started on another device since.
+            if table.name == "timer", old?["away_since"] == .null,
+              let left = new["away_since"].text.flatMap(DateFormat.instant)
+            {
+              let last = try record(table, id)?.stamp("away_since") ?? ""
+              var past = StampClock(device: device, last: last)
+              let stamp = past.next(left)
+              clock.observe(stamp)
+              try write(table, id, old, new, position: nil, stamp: { stamp }, date)
+            } else {
+              try write(table, id, old, new, position: moved[id], stamp: mark, date)
+            }
+          } else if let old, !(try forgetImport(table, old, journal)) {
+            try save(table, id, ["deleted_at": .text(DateFormat.instant(date))], stamp: mark())
+          }
+        }
+      }
+      // Anything that refers to an imported reminder makes it more than a copy.
+      for id in used.sorted() {
+        guard let task = try record(Schema.task, id), task.isBase else { continue }
+        try update(Schema.task, id, [:], ["*": mark()])
+        try markPending(Schema.task, id)
+      }
+      if old.events != new.events { try cache(new.events.filter { $0.externalID != nil }) }
+      try saveDevice(old, new)
+      if clock.last != self.clock.last { try setDeviceSetting("last_stamp", clock.last) }
+    }
+    saved = new
+    self.positions = positions
+    self.clock = clock
+  }
+
+  /// Reminders are imported by each device itself. As long as the user did nothing with one here, it
+  /// is only a copy: it is not synced, and it goes away without a trace.
+  private func isCopy(_ row: Row) -> Bool {
+    row["reminder_key"] != .null && row["project_id"] == .null && row["parent_id"] == .null
+      && row["planned_start"] == .null
+      && row["estimate_minutes"] == .int(WorkItem.defaultEstimate)
+  }
+  private static let copiedFields: Set = ["title", "done", "deadline", "last_touched"]
+
+  private func write(
+    _ table: Table, _ id: String, _ old: Row?, _ new: Row, position: Double?,
+    stamp: () -> String, _ date: Date
+  ) throws {
+    let existing = try record(table, id)
+    var fields = new.values
+    if let existing {
+      let before = old?.values ?? existing.values
+      fields = fields.filter { before[$0.key] != $0.value }
+      if existing.values["deleted_at"] != .null { fields["deleted_at"] = .null }
+    }
+    if let position { fields["position"] = .real(position) }
+    guard existing == nil || !fields.isEmpty else { return }
+    let local = Set(table.columns.filter(\.local).map(\.name))
+    let shared = Set(fields.keys).subtracting(local)
+    if let existing {
+      let copied =
+        table.name == "task" && existing.isBase && shared.isSubset(of: Self.copiedFields)
+      if shared.isEmpty || copied {
+        try update(table, id, fields, existing.stamps)
+      } else {
+        try save(table, id, fields, stamp: stamp())
+      }
+    } else {
+      let copied =
+        table.name == "task" && isCopy(new)
+        && id == new["reminder_key"].text.map { WorkItem.id(reminder: $0).uuidString }
+      try insert(table, id, fields, ["*": copied ? StampClock.base : stamp()])
+      if !copied { try markPending(table, id) }
+    }
+  }
+  /// Writes fields the user changed.
+  private func save(
+    _ table: Table, _ id: String, _ fields: [String: Value], stamp: String
+  ) throws {
+    guard let existing = try record(table, id) else { return }
+    var stamps = existing.stamps
+    if table.whole {
+      stamps = ["*": stamp]
+    } else {
+      let local = Set(table.columns.filter(\.local).map(\.name))
+      for name in fields.keys where !local.contains(name) { stamps[name] = stamp }
+    }
+    try update(table, id, fields, stamps)
+    try markPending(table, id)
+  }
+  private func insert(
+    _ table: Table, _ id: String, _ fields: [String: Value], _ stamps: [String: String]
+  ) throws {
+    let columns = table.all.map(\.name).filter { fields[$0] != nil }
+    try sql.run(
+      "INSERT INTO \(table.name) (\((["id"] + columns + ["stamps"]).joined(separator: ", "))) "
+        + "VALUES (\(Array(repeating: "?", count: columns.count + 2).joined(separator: ", ")))",
+      [.text(id)] + columns.map { fields[$0]! } + [encode(stamps)])
+  }
+  private func update(
+    _ table: Table, _ id: String, _ fields: [String: Value], _ stamps: [String: String]
+  ) throws {
+    let columns = table.all.map(\.name).filter { fields[$0] != nil }
+    try sql.run(
+      "UPDATE \(table.name) SET \((columns + ["stamps"]).map { $0 + " = ?" }.joined(separator: ", "))"
+        + " WHERE id = ?",
+      columns.map { fields[$0]! } + [encode(stamps), .text(id)])
+  }
+  private func markPending(_ table: Table, _ id: String) throws {
+    try sql.run(
+      "INSERT OR IGNORE INTO pending_change (table_name, row_id) VALUES (?, ?)",
+      [.text(table.name), .text(id)])
+  }
+  /// Removes an unused copy of a reminder that is gone from Apple Reminders or not wanted here.
+  /// False if the deletion has to be remembered, because the user did it or other devices know the
+  /// task. Turning off its list only concerns this device, though.
+  private func forgetImport(_ table: Table, _ row: Row, _ new: Journal) throws -> Bool {
+    guard table.name == "task", isCopy(row), let key = row["reminder_key"].text,
+      !new.hiddenReminders.contains(key)
+    else { return false }
+    let isWanted = new.sync.includes(.reminders, row["reminder_list_id"].text)
+    guard try !isWanted || record(table, row.id)?.isBase == true else { return false }
+    try forget(row.id)
+    return true
+  }
+  private func forget(_ task: String) throws {
+    try sql.run("DELETE FROM task WHERE id = ?", [.text(task)])
+    try sql.run(
+      "DELETE FROM pending_change WHERE table_name = 'task' AND row_id = ?", [.text(task)])
+  }
+
+  private func cache(_ events: [Appointment]) throws {
+    try sql.run("DELETE FROM calendar_cache")
+    for e in events {
+      try sql.run(
+        "INSERT OR IGNORE INTO calendar_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+          .text(e.id.uuidString), .text(e.title), .text(DateFormat.instant(e.start)),
+          .int(e.duration), .bool(e.allDay), e.externalID.map(Value.text) ?? .null,
+          e.calendarID.map(Value.text) ?? .null,
+        ])
+    }
+  }
+
+  // MARK: Settings of this device
+
+  func deviceSetting(_ key: String) throws -> String? {
+    try sql.run("SELECT value FROM device_setting WHERE id = ?", [.text(key)]).first?["value"]?.text
+  }
+  func setDeviceSetting(_ key: String, _ value: String?) throws {
+    try sql.run(
+      "INSERT OR REPLACE INTO device_setting VALUES (?, ?)",
+      [.text(key), value.map(Value.text) ?? .null])
+  }
+  private func saveDevice(_ old: Journal, _ new: Journal) throws {
+    func put<T: Encodable>(_ key: String, _ value: T) throws {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+      try setDeviceSetting(key, String(decoding: encoder.encode(value), as: UTF8.self))
+    }
+    if old.dragScrollSpeed != new.dragScrollSpeed {
+      try put("drag_scroll_speed", new.dragScrollSpeed)
+    }
+    if old.sync != new.sync { try put("apple_sync", new.sync) }
+    if old.assistant != new.assistant { try put("assistant", new.assistant) }
+    if old.session?.seen != new.session?.seen {
+      try setDeviceSetting("timer_seen", new.session?.seen.map(DateFormat.instant))
+    }
+  }
+
+  // MARK: Sync
+
+  /// Rows other devices need: only those not sent yet, or all of them for a new device.
+  func outgoing(all: Bool = false) throws -> [Record] {
+    try Schema.tables.flatMap { table in
+      let shared = Set(table.shared.map(\.name))
+      return try sql.run(
+        "SELECT * FROM \(table.name)"
+          + (all
+            ? "" : " WHERE id IN (SELECT row_id FROM pending_change WHERE table_name = '\(table.name)')")
+      ).compactMap { raw in
+        let row = row(table, raw)
+        let record = Record(
+          table: table.name, id: row.id, values: row.values.filter { shared.contains($0.key) },
+          stamps: stamps(raw))
+        return record.isBase ? nil : record
+      }
+    }
+  }
+  /// Call after the records arrived. Rows changed since then stay on the list.
+  func markSent(_ records: [Record]) throws {
+    try sql.transaction {
+      for sent in records {
+        guard let table = Schema.named[sent.table],
+          try record(table, sent.id)?.stamps == sent.stamps
+        else { continue }
+        try sql.run(
+          "DELETE FROM pending_change WHERE table_name = ? AND row_id = ?",
+          [.text(sent.table), .text(sent.id)])
+      }
+    }
+  }
+  /// Takes over changes from other devices. For each field the latest change wins, so the order in
+  /// which records arrive does not matter, and neither does receiving one twice.
+  /// Returns true if the timer changed.
+  @discardableResult func merge(_ records: [Record]) throws -> Bool {
+    var clock = clock
+    var timerChanged = false
+    try sql.transaction {
+      for remote in records {
+        guard let table = Schema.named[remote.table] else { continue }
+        remote.stamps.values.forEach { clock.observe($0) }
+        let local = try record(table, remote.id)
+        var values: [String: Value] = [:]
+        var stamps: [String: String] = [:]
+        var isNewer = false
+        for column in table.shared {
+          let mine = local?.stamp(column.name) ?? ""
+          if let local { stamps[column.name] = local.stamp(column.name) }
+          // A field this version or the other one does not know stays as it is.
+          guard let value = remote.values[column.name].flatMap(column.cast) else { continue }
+          let theirs = remote.stamp(column.name)
+          let kept = local?.values[column.name] ?? .null
+          // Two devices can see different parts of the same stretch of work. The longer one counts.
+          if column.name == table.growing, local != nil, value != kept {
+            if (value.real ?? 0) > (kept.real ?? 0) {
+              values[column.name] = value
+            } else {
+              isNewer = true
+            }
+            stamps[column.name] = max(mine, theirs)
+            continue
+          }
+          if local == nil || theirs > mine || (theirs == mine && value.rank > kept.rank) {
+            values[column.name] = value
+            stamps[column.name] = theirs
+          } else if theirs < mine || value.rank < kept.rank {
+            isNewer = true
+          }
+        }
+        if local == nil {
+          try insert(table, remote.id, values, stamps)
+        } else if !values.isEmpty {
+          try update(table, remote.id, values, stamps)
+        }
+        if table.name == "timer", !values.isEmpty { timerChanged = true }
+        if isNewer { try markPending(table, remote.id) }
+      }
+      try setDeviceSetting("last_stamp", clock.last)
+    }
+    self.clock = clock
+    return timerChanged
+  }
+  /// When the timer was last changed, on any device.
+  func timerChange() throws -> Date? {
+    try record(Schema.timer, "timer").flatMap { StampClock.date($0.stamp("task_id")) }
+  }
+  /// When a task was finished or deleted, if it is.
+  func taskEnd(_ id: UUID) throws -> Date? {
+    guard let task = try record(Schema.task, id.uuidString) else { return nil }
+    let field = task.values["deleted_at"] != .null ? "deleted_at" : "done"
+    return field == "done" && task.values["done"] != .bool(true)
+      ? nil : StampClock.date(task.stamp(field))
+  }
+
+  // MARK: Deleted items
+
+  /// Things that were deleted together.
+  struct Deletion: Identifiable, Equatable {
+    /// The stamp of the deletion.
+    let id: String
+    let title: String
+    let count: Int
+    let date: Date
+  }
+  static let keepsDeletedFor: Double = 30 * 86400
+  private static let restorable = [Schema.project, Schema.group, Schema.task, Schema.note, Schema.time]
+
+  func deletions() throws -> [Deletion] {
+    var found: [String: (titles: [String], count: Int, date: Date)] = [:]
+    for (table, name) in [(Schema.project, "name"), (Schema.task, "title"), (Schema.note, "text")] {
+      let order = table.name == "task" ? "parent_id IS NOT NULL, position" : "position"
+      for raw in try sql.run(
+        "SELECT * FROM \(table.name) WHERE deleted_at IS NOT NULL ORDER BY \(order)")
+      {
+        let row = row(table, raw)
+        guard let date = row["deleted_at"].text.flatMap(DateFormat.instant),
+          now().timeIntervalSince(date) < Self.keepsDeletedFor
+        else { continue }
+        let stamp = Record(table: table.name, id: row.id, values: [:], stamps: stamps(raw))
+          .stamp("deleted_at")
+        found[stamp, default: ([], 0, date)].titles.append(row[name].text ?? "")
+        found[stamp]!.count += 1
+      }
+    }
+    return found.map {
+      Deletion(id: $0, title: $1.titles[0], count: $1.count, date: $1.date)
+    }.sorted { $0.id > $1.id }
+  }
+  /// Brings back everything that was deleted together, on all devices.
+  func restore(_ deletion: Deletion) throws {
+    var clock = clock
+    try sql.transaction {
+      let stamp = clock.next(now())
+      for table in Self.restorable {
+        for raw in try sql.run("SELECT * FROM \(table.name) WHERE deleted_at IS NOT NULL") {
+          let row = row(table, raw)
+          let record = Record(table: table.name, id: row.id, values: [:], stamps: stamps(raw))
+          guard record.stamp("deleted_at") == deletion.id else { continue }
+          try save(table, row.id, ["deleted_at": .null], stamp: stamp)
+          if let key = row["reminder_key"].text {
+            try save(
+              Schema.hidden, key, ["deleted_at": .text(DateFormat.instant(now()))], stamp: stamp)
+          }
+        }
+      }
+      try setDeviceSetting("last_stamp", stamp)
+    }
+    self.clock = clock
+  }
+  /// Erases the text of what was deleted long ago. The empty rows stay, so that a device that was
+  /// offline for months cannot bring them back.
+  private func forgetOldDeletions() throws {
+    let limit = DateFormat.instant(now().addingTimeInterval(-Self.keepsDeletedFor))
+    for (table, name) in [
+      ("project", "name"), ("task_group", "name"), ("task", "title"), ("note", "text"),
+    ] {
+      try sql.run(
+        "UPDATE \(table) SET \(name) = '' WHERE deleted_at < ? AND \(name) != ''", [.text(limit)])
+    }
+  }
+}
+
+/// Positions are plain numbers with room in between, so moving one item changes only that item.
+enum Order {
+  /// New positions for the items that need one to sort in this order.
+  static func fix(_ ids: [String], _ current: [String: Double]) -> [String: Double] {
+    var seen = Set<String>()
+    let ids = ids.filter { seen.insert($0).inserted }
+    let known = ids.map { current[$0] }
+    let kept = longestRun(ids, known)
+    var result: [String: Double] = [:]
+    var last: Double?
+    var i = 0
+    while i < ids.count {
+      if kept[i] {
+        last = known[i]
+        i += 1
+        continue
+      }
+      // Items i..<end are placed between two that stay. Without room, the next one moves too.
+      var end = i
+      var step = 1.0
+      var start = (last ?? 0) + 1
+      while end < ids.count {
+        if kept[end], let high = known[end] {
+          let count = Double(end - i)
+          guard let low = last else {
+            start = high - count
+            break
+          }
+          step = (high - low) / (count + 1)
+          start = low + step
+          if step > max(high.magnitude, low.magnitude).ulp * 4 { break }
+          step = 1
+          start = low + 1
+        }
+        end += 1
+      }
+      for n in i..<end {
+        let position = start + Double(n - i) * step
+        result[ids[n]] = position
+        last = position
+      }
+      i = end
+    }
+    return result
+  }
+  /// The most items that are already in order and can stay where they are.
+  private static func longestRun(_ ids: [String], _ known: [Double?]) -> [Bool] {
+    func before(_ a: Int, _ b: Int) -> Bool { (known[a]!, ids[a]) < (known[b]!, ids[b]) }
+    var ends: [Int] = []
+    var previous = [Int?](repeating: nil, count: ids.count)
+    for i in ids.indices where known[i] != nil {
+      var (low, high) = (0, ends.count)
+      while low < high {
+        let middle = (low + high) / 2
+        if before(ends[middle], i) { low = middle + 1 } else { high = middle }
+      }
+      previous[i] = low > 0 ? ends[low - 1] : nil
+      if low == ends.count { ends.append(i) } else { ends[low] = i }
+    }
+    var kept = [Bool](repeating: false, count: ids.count)
+    var next = ends.last
+    while let i = next {
+      kept[i] = true
+      next = previous[i]
+    }
+    return kept
+  }
+}

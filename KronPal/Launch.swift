@@ -22,7 +22,12 @@ extension Store {
       #else
         let service = FakeCalendarService()
       #endif
-      store = Store(file: dir.appending(path: "journal.json"), service: service)
+      store = Store(
+        file: dir.appending(path: "kronpal.sqlite"), legacy: dir.appending(path: "journal.json"),
+        service: service)
+      #if os(macOS)
+        store.openFolder.start(store)
+      #endif
     }
     if value("--screen") == "focus" { store.screen = .focus }
     if value("--screen") == "inbox" { store.screen = .inbox }
