@@ -262,7 +262,7 @@ private struct InlineTaskRow: View {
   @ViewBuilder private var title: some View {
     #if os(macOS)
       InlineTitleField(
-        text: $edit.title, caret: edit.caret, color: NSColor(hue.ink), paused: edit.detail != nil,
+        task: task.id, text: $edit.title, caret: $edit.caret, color: NSColor(hue.ink), paused: edit.detail != nil,
         perform: perform, end: end)
     #else
       TextField("New task", text: $edit.title).textFieldStyle(.plain)
@@ -475,31 +475,33 @@ private struct InlineDetailEditor: View {
 }
 
 #if os(macOS)
+  final class InlineTitleInput: NSTextField {
+    var task: UUID?
+    var caret: NSRange?
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      focus()
+    }
+    func focus() {
+      guard let window, currentEditor() != nil || window.makeFirstResponder(self) else { return }
+      // Focusing selects everything, and the next key would replace the title.
+      let length = (stringValue as NSString).length
+      let end = NSRange(location: length, length: 0)
+      currentEditor()?.selectedRange = caret.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? end
+    }
+  }
   /// A plain text field that hands over the keys an outline needs. Being a real AppKit field, it
   /// leaves Return and Tab to input methods while they are composing.
   private struct InlineTitleField: NSViewRepresentable {
+    let task: UUID
     @Binding var text: String
-    let caret: NSRange?
+    @Binding var caret: NSRange?
     let color: NSColor
     /// A popover has the focus for now. The field takes it back afterwards.
     let paused: Bool
     let perform: (InlineCommand, NSRange?) -> Void
     let end: () -> Void
 
-    final class Field: NSTextField {
-      var caret: NSRange?
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        focus()
-      }
-      func focus() {
-        guard let window, currentEditor() != nil || window.makeFirstResponder(self) else { return }
-        // Focusing selects everything, and the next key would replace the title.
-        let length = (stringValue as NSString).length
-        let end = NSRange(location: length, length: 0)
-        currentEditor()?.selectedRange = caret.flatMap { NSMaxRange($0) <= length ? $0 : nil } ?? end
-      }
-    }
     final class Coordinator: NSObject, NSTextFieldDelegate {
       var parent: InlineTitleField
       var alive = true
@@ -508,6 +510,8 @@ private struct InlineDetailEditor: View {
       func controlTextDidChange(_ note: Notification) {
         guard let field = note.object as? NSTextField else { return }
         parent.text = field.stringValue
+        // The row may be about to move, and typing goes on in its next field.
+        if parent.caret != nil { parent.caret = field.currentEditor()?.selectedRange }
       }
       func controlTextDidEndEditing(_ note: Notification) {
         // Also sent when the row moves and its field is replaced. Only a real loss of focus counts.
@@ -533,8 +537,9 @@ private struct InlineDetailEditor: View {
       }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
-    func makeNSView(context: Context) -> Field {
-      let field = Field()
+    func makeNSView(context: Context) -> InlineTitleInput {
+      let field = InlineTitleInput()
+      field.task = task
       field.stringValue = text
       field.caret = caret
       field.placeholderString = "New task"
@@ -551,14 +556,15 @@ private struct InlineDetailEditor: View {
       field.delegate = context.coordinator
       return field
     }
-    func updateNSView(_ field: Field, context: Context) {
+    func updateNSView(_ field: InlineTitleInput, context: Context) {
       let resumes = context.coordinator.parent.paused && !paused
       context.coordinator.parent = self
+      field.task = task
       if resumes { Task { @MainActor in field.focus() } }
       if field.stringValue != text { field.stringValue = text }
       if field.textColor != color { field.textColor = color }
     }
-    static func dismantleNSView(_ field: Field, coordinator: Coordinator) {
+    static func dismantleNSView(_ field: InlineTitleInput, coordinator: Coordinator) {
       coordinator.alive = false
     }
   }

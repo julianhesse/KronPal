@@ -123,7 +123,7 @@
     private static let keyCodes: [Character: UInt16] = [
       "\r": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
     ]
-    private func type(_ text: String) async {
+    private func type(_ text: String, pause: Double = 0.03) async {
       for character in text {
         for kind in [NSEvent.EventType.keyDown, .keyUp] {
           NSApp.postEvent(
@@ -135,9 +135,9 @@
               isARepeat: false, keyCode: Self.keyCodes[character] ?? 0)!,
             atStart: false)
         }
-        await settle(0.03)
+        if pause > 0 { await settle(pause) }
       }
-      await settle()
+      await settle(pause > 0 ? 0.3 : 1)
     }
 
     func testClickTypeReturnCreatesTask() async throws {
@@ -773,6 +773,16 @@
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
       while store.canUndo { store.undo() }
       XCTAssertEqual(outline(project), ["A", "B"])
+    }
+    func testTypingFasterThanRowsAppear() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("1\rC\t2\rD\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "-", "B"])
+      await type("E\u{19}3\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
+      await type("\r\r\u{7f}4\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
     }
     func testActionButtonsWhileTyping() async throws {
       let project = await openProject()
