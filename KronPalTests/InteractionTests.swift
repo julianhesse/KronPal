@@ -256,34 +256,6 @@
       XCTAssertNotNil(popover, "The rest of the block still opens the task")
       XCTAssertEqual(store.task(id)?.done, false)
     }
-    /// What the pointer carries, and where the pointer was when the drag began.
-    private static var carried: (frame: NSRect, pointer: NSPoint)?
-    private static let watchDrags: Void = {
-      // SwiftUI begins drags with an event or, on newer systems, with a gesture.
-      for (name, isEvent) in [("event", true), ("gesture", false)] {
-        let selector = NSSelectorFromString("beginDraggingSessionWithItems:\(name):source:")
-        guard let method = class_getInstanceMethod(NSView.self, selector) else { continue }
-        typealias Begin = @convention(c) (
-          NSView, Selector, [NSDraggingItem], NSObject, AnyObject
-        ) -> NSDraggingSession
-        let original = unsafeBitCast(method_getImplementation(method), to: Begin.self)
-        let replacement:
-          @convention(block) (NSView, [NSDraggingItem], NSObject, AnyObject) -> NSDraggingSession =
-            { view, items, origin, source in
-              let pointer =
-                isEvent
-                ? (origin as? NSEvent)?.locationInWindow
-                : (origin as? NSGestureRecognizer)?.location(in: nil)
-              if let item = items.first, let pointer, let picture = item.imageComponents?.first {
-                let row = view.convert(item.draggingFrame, to: nil)
-                carried = (picture.frame.offsetBy(dx: row.minX, dy: row.minY), pointer)
-              }
-              return original(view, selector, items, origin, source)
-            }
-        method_setImplementation(method, imp_implementationWithBlock(replacement))
-      }
-    }()
-
     private func show(_ view: some View) async {
       window.contentView = HostView(
         rootView: view.environment(store).preferredColorScheme(.dark)
@@ -333,11 +305,16 @@
       await settle(0.4)
       image("time-options")
       XCTAssertGreaterThan(try XCTUnwrap(popover).frame.height, height + 100)
-      try await clickPopover(80, 126)
+      // Tomorrow opens and today closes.
+      try await clickPopover(80, 274)
+      await settle(0.4)
+      image("time-tomorrow")
+      try await clickPopover(80, 184)
       image("time-picked")
       await click(500, 860)
       let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
-      XCTAssertNotNil(task.start)
+      XCTAssertEqual(
+        task.start, store.day(1).addingTimeInterval(Double(store.data.openMinute) * 60))
     }
     /// Points from the top left of the open popover.
     private func clickPopover(_ x: CGFloat, _ y: CGFloat) async throws {
@@ -353,34 +330,79 @@
       await settle()
     }
 
+    private func dropArea(in view: NSView) -> PlanDropArea.Area? {
+      if let view = view as? PlanDropArea.Area { return view }
+      return view.subviews.lazy.compactMap { self.dropArea(in: $0) }.first
+    }
     func testSidePanelRowsCanBePickedUp() async throws {
-      _ = Self.watchDrags
       let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
-      // Near the top and near the bottom of the row.
-      for y in [CGFloat(325), 355] {
-        Self.carried = nil
+      // The same row twice.
+      for _ in 0..<2 {
         PlanDrag.item = nil
-        // The system does not track the pointer for an inactive app, so tell the view directly.
-        window.contentView?.mouseMoved(
-          with: NSEvent.mouseEvent(
-            with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
-        await settle(0.1)
-        mouse(.leftMouseDown, 1000, y)
+        mouse(.leftMouseDown, 1000, 340)
         await settle(0.05)
         for x in stride(from: 995, through: 940, by: -5) {
-          mouse(.leftMouseDragged, CGFloat(x), y)
+          mouse(.leftMouseDragged, CGFloat(x), 340)
           await settle(0.02)
         }
-        mouse(.leftMouseUp, 940, y)
+        mouse(.leftMouseUp, 940, 340)
         await settle(0.6)
         XCTAssertEqual(PlanDrag.item, .task(task.id))
-        let carried = try XCTUnwrap(Self.carried)
-        XCTAssertEqual(
-          carried.frame.maxY - carried.pointer.y, 38, accuracy: 4, "Stays above the pointer")
       }
       PlanDrag.item = nil
+    }
+    func testCalendarLiftsWhatIsDragged() async throws {
+      let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
+      let content = try XCTUnwrap(window.contentView)
+      let area = try XCTUnwrap(dropArea(in: content))
+      XCTAssertEqual(
+        Set(area.registeredDraggedTypes.map(\.rawValue)), Set(PlanDrop.types.map(\.identifier)))
+      PlanDrag.item = .task(task.id)
+      defer { PlanDrag.item = nil }
+      let info = DragInfo(window: window, location: NSPoint(x: 600, y: 900 - 700))
+      let pointer = area.convert(info.draggingLocation, from: nil)
+      XCTAssertEqual(area.draggingEntered(info), .move)
+      XCTAssertNotNil(info.item.imageComponents?.first?.contents)
+      XCTAssertEqual(info.item.draggingFrame.maxY, pointer.y - 12, "Above the pointer")
+      XCTAssertEqual(info.item.draggingFrame.midX, pointer.x)
+      await settle()
+      image("drag-over")
+      let start = try XCTUnwrap(area.drop?.drag.preview?.start)
+      area.draggingExited(info)
+      XCTAssertNil(area.drop?.drag.preview)
+      XCTAssertEqual(area.draggingUpdated(info), .move)
+      XCTAssertTrue(area.performDragOperation(info))
+      XCTAssertEqual(store.task(task.id)?.start, start)
+    }
+    /// A drag over the window. The system does not deliver real ones during tests.
+    private final class DragInfo: NSObject, NSDraggingInfo {
+      let item = NSDraggingItem(pasteboardWriter: NSPasteboardItem())
+      let draggingDestinationWindow: NSWindow?
+      let draggingLocation: NSPoint
+      let draggingSourceOperationMask: NSDragOperation = [.copy, .move]
+      let draggedImageLocation = NSPoint.zero
+      let draggedImage: NSImage? = nil
+      let draggingPasteboard = NSPasteboard(name: .init("KronPalTests"))
+      let draggingSource: Any? = nil
+      let draggingSequenceNumber = 1
+      var draggingFormation = NSDraggingFormation.none
+      var animatesToDestination = false
+      var numberOfValidItemsForDrop = 1
+      let springLoadingHighlight = NSSpringLoadingHighlight.none
+      init(window: NSWindow, location: NSPoint) {
+        draggingDestinationWindow = window
+        draggingLocation = location
+      }
+      func slideDraggedImage(to screenPoint: NSPoint) {}
+      func resetSpringLoading() {}
+      func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+        using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+      ) {
+        var stop = ObjCBool(false)
+        block(item, 0, &stop)
+      }
     }
     func testTimeBlockOpensMovesAndResizes() async throws {
       let project = store.data.projects[2]
@@ -709,7 +731,8 @@
       await click(156, 257)
       image("outline-time")
       XCTAssertNil(task("A")?.start)
-      try await clickPopover(80, 60)
+      // Other time, the last entry. How many there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
       image("outline-time-picked")
       await click(400, 700)
       XCTAssertNil(popover)
@@ -725,7 +748,8 @@
       image("outline-new")
       await click(156, 341)
       image("outline-new-time")
-      try await clickPopover(80, 60)
+      // Other time, the last entry. How many there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
       await click(400, 700)
       await type("3")
       await click(400, 700)

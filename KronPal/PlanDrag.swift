@@ -49,72 +49,27 @@ extension Store {
   }
 }
 
-/// What the pointer carries. It floats above it, so that the time below stays visible.
-private struct PlanDragChip: View {
-  let store: Store
-  let item: PlanDrag
-  /// Where the pointer is, seen from the middle of the row.
-  let point: CGPoint
-  private static let height: CGFloat = 26
-  private static let gap: CGFloat = 12
-  var body: some View {
-    if let (title, hue) = store.look(item) {
-      let y = point.y - Self.gap - Self.height / 2
-      Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(hue.ink)
-        .padding(.horizontal, 10).frame(height: Self.height)
-        .background(hue.tint, in: RoundedRectangle(cornerRadius: 7))
-        .frame(maxWidth: 220)
-        // The system puts the middle of this picture over the middle of the row.
-        .padding(point.x > 0 ? .leading : .trailing, 2 * abs(point.x))
-        .padding(y > 0 ? .top : .bottom, 2 * abs(y)).fixedSize()
-    }
-  }
-}
-
 private struct PlanDraggable: ViewModifier {
-  @Environment(Store.self) private var store
-  let item: PlanDrag
   let provider: () -> NSItemProvider
-  @State private var size = CGSize.zero
-  @State private var pointer: CGPoint?
   @State private var drags = 0
   func body(content: Content) -> some View {
-    content
-      .onGeometryChange(for: CGSize.self) {
-        $0.size
-      } action: {
-        size = $0
-      }
-      // The picture is drawn before the drag begins, so it has to follow the pointer until then.
-      .onContinuousHover { phase in
-        guard case .active(let point) = phase else { return }
-        // A few points more or less make no difference.
-        let near = CGPoint(x: (point.x / 4).rounded() * 4, y: (point.y / 4).rounded() * 4)
-        if pointer != near { pointer = near }
-      }
-      .onDrag {
-        // SwiftUI asks only once what is dragged, until something changes.
-        Task { @MainActor in drags += 1 }
-        return provider()
-      } preview: { [drags] in
-        PlanDragChip(
-          store: store, item: item,
-          point: pointer.map { CGPoint(x: $0.x - size.width / 2, y: $0.y - size.height / 2) }
-            ?? .zero
-        ).id(drags)
-      }
+    content.onDrag { [drags] in
+      // SwiftUI asks only once what is dragged, until something changes.
+      Task { @MainActor in self.drags = drags + 1 }
+      return provider()
+    }
   }
 }
 
 extension View {
   /// Can be picked up and dropped on the calendar.
   func planDrag(_ item: PlanDrag, provider: (() -> NSItemProvider)? = nil) -> some View {
-    modifier(PlanDraggable(item: item, provider: provider ?? { .planItem(item) }))
+    modifier(PlanDraggable(provider: provider ?? { .planItem(item) }))
   }
 }
 
 /// Lets tasks, groups and projects be dropped on the visible days.
-struct PlanDrop: DropDelegate {
+struct PlanDrop {
   let store: Store
   let drag: BlockDrag
   /// The time at a point, nil outside of the days.
@@ -127,15 +82,6 @@ struct PlanDrop: DropDelegate {
   static func minute(at y: CGFloat, hour: CGFloat) -> Int {
     min(1425, max(0, Int(y / hour * 4) * 15))
   }
-
-  func validateDrop(info: DropInfo) -> Bool { PlanDrag.item.flatMap(store.planLength) != nil }
-  func dropEntered(info: DropInfo) { hover(info.location) }
-  func dropUpdated(info: DropInfo) -> DropProposal? {
-    hover(info.location)
-    return DropProposal(operation: drag.preview == nil ? .forbidden : .move)
-  }
-  func dropExited(info: DropInfo) { clear() }
-  func performDrop(info: DropInfo) -> Bool { drop(at: info.location) }
 
   func drop(at point: CGPoint) -> Bool {
     defer {
@@ -160,9 +106,95 @@ struct PlanDrop: DropDelegate {
     drag.planned = item
     drag.preview = next
   }
-  private func clear() {
+  func clear() {
     if drag.preview != nil { drag.preview = nil }
     if drag.planned != nil { drag.planned = nil }
+  }
+}
+
+#if os(macOS)
+  /// Takes the drops for the calendar. SwiftUI cannot change what the pointer carries, but AppKit
+  /// lets the view below do that. Elsewhere it goes back to the row that was picked up.
+  struct PlanDropArea: NSViewRepresentable {
+    let drop: PlanDrop
+
+    final class Area: NSView {
+      var drop: PlanDrop?
+      override var isFlipped: Bool { true }
+      /// Clicks go to the tasks below.
+      override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+      override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let operation = draggingUpdated(sender)
+        lift(sender)
+        return operation
+      }
+      override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        drop?.hover(point(sender))
+        guard drop?.drag.preview != nil else { return [] }
+        return sender.draggingSourceOperationMask.contains(.move) ? .move : .copy
+      }
+      override func draggingExited(_ sender: NSDraggingInfo?) { drop?.clear() }
+      override func draggingEnded(_ sender: NSDraggingInfo) { drop?.clear() }
+      override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        drop?.drop(at: point(sender)) ?? false
+      }
+      private func point(_ sender: NSDraggingInfo) -> CGPoint {
+        convert(sender.draggingLocation, from: nil)
+      }
+      /// Shows a small label above the pointer, so that the time below stays visible.
+      private func lift(_ sender: NSDraggingInfo) {
+        guard let (title, hue) = PlanDrag.item.flatMap({ drop?.store.look($0) }) else { return }
+        let renderer = ImageRenderer(content: PlanDragChip(title: title, hue: hue))
+        renderer.scale = window?.backingScaleFactor ?? 2
+        guard let image = renderer.nsImage else { return }
+        let point = point(sender)
+        let frame = NSRect(
+          x: point.x - image.size.width / 2, y: point.y - image.size.height - 12,
+          width: image.size.width, height: image.size.height)
+        sender.enumerateDraggingItems(for: self, classes: [NSPasteboardItem.self]) { item, _, _ in
+          item.setDraggingFrame(frame, contents: image)
+        }
+      }
+    }
+    func makeNSView(context: Context) -> Area {
+      let view = Area()
+      view.registerForDraggedTypes(PlanDrop.types.map { .init($0.identifier) })
+      return view
+    }
+    func updateNSView(_ view: Area, context: Context) { view.drop = drop }
+  }
+
+  private struct PlanDragChip: View {
+    let title: String
+    let hue: Tone
+    var body: some View {
+      Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(hue.ink)
+        .padding(.horizontal, 10).frame(height: 26)
+        .background(hue.tint, in: RoundedRectangle(cornerRadius: 7))
+        .frame(maxWidth: 220).fixedSize()
+    }
+  }
+#else
+  extension PlanDrop: DropDelegate {
+    func validateDrop(info: DropInfo) -> Bool { PlanDrag.item.flatMap(store.planLength) != nil }
+    func dropEntered(info: DropInfo) { hover(info.location) }
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+      hover(info.location)
+      return DropProposal(operation: drag.preview == nil ? .forbidden : .move)
+    }
+    func dropExited(info: DropInfo) { clear() }
+    func performDrop(info: DropInfo) -> Bool { drop(at: info.location) }
+  }
+#endif
+
+extension View {
+  func planDrop(_ drop: PlanDrop) -> some View {
+    #if os(macOS)
+      overlay { PlanDropArea(drop: drop) }
+    #else
+      onDrop(of: PlanDrop.types, delegate: drop)
+    #endif
   }
 }
 

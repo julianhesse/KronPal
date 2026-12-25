@@ -31,6 +31,11 @@ struct TimeOption: Hashable {
   /// The name of the time block it is in.
   var block: String?
 }
+struct TimeSection: Identifiable {
+  enum Day: String { case today = "Today", tomorrow = "Tomorrow", later = "Later" }
+  let id: Day
+  let options: [TimeOption]
+}
 
 extension Store {
   func block(_ id: UUID?) -> TimeBlock? { data.blocks.first { $0.id == id } }
@@ -112,35 +117,54 @@ extension Store {
         .rounded(.up) * 900)
     return start.addingTimeInterval(Double(minutes) * 60) <= gap.end ? start : nil
   }
-  /// Times to pick from. First those already set aside for its project, then the next free ones,
-  /// one in the morning and one in the afternoon of each day.
+  /// Times to pick from. In each section, those already set aside for its project come first.
   func timeOptions(
     _ minutes: Int, project: UUID? = nil, group: UUID? = nil, except id: UUID? = nil
-  ) -> [TimeOption] {
-    let last = day(14)
+  ) -> [TimeSection] {
     let reserved = data.blocks.filter {
       $0.projectID == project && ($0.groupID == nil || $0.groupID == group) && $0.end > now
-        && $0.start < last
     }.sorted { $0.start < $1.start }.compactMap { block in
       room(for: minutes, in: block, except: id).map {
         TimeOption(start: $0, block: data.name(of: block))
       }
-    }.prefix(2)
-    var result = Array(reserved)
-    for offset in 0..<14 {
-      let date = day(offset)
-      let gaps = free(on: date, except: id)
-      let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)!
-      let morning = gaps.lazy.compactMap { self.fit(minutes, in: $0) }.first { $0 < noon }
-      let afternoon = gaps.lazy.filter { $0.end > noon }.compactMap {
-        self.fit(minutes, in: DateInterval(start: max($0.start, noon), end: $0.end))
-      }.first
-      for start in [morning, afternoon].compactMap({ $0 }) {
-        guard result.count < 6 else { return result }
-        result.append(TimeOption(start: start))
-      }
     }
-    return result
+    func section(_ name: TimeSection.Day, _ days: Range<Int>, _ free: [Date]) -> TimeSection {
+      let (from, to) = (day(days.lowerBound), day(days.upperBound))
+      return TimeSection(
+        id: name,
+        options: reserved.filter { $0.start >= from && $0.start < to }.prefix(2)
+          + free.map { TimeOption(start: $0) })
+    }
+    // One in the morning and one in the afternoon are enough for the days further ahead.
+    var later: [Date] = []
+    for offset in 2..<14 where later.count < 6 {
+      let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: day(offset))!
+      let starts = freeStarts(minutes, on: day(offset), except: id)
+      later += [starts.first { $0 < noon }, starts.first { $0 >= noon }].compactMap { $0 }
+    }
+    return [
+      section(.today, 0..<1, spread(freeStarts(minutes, on: today, except: id))),
+      section(.tomorrow, 1..<2, spread(freeStarts(minutes, on: day(1), except: id))),
+      section(.later, 2..<14, Array(later.prefix(6))),
+    ]
+  }
+  /// Where each gap of the day begins, and every two hours in long ones.
+  private func freeStarts(_ minutes: Int, on date: Date, except id: UUID?) -> [Date] {
+    free(on: date, except: id).flatMap { gap in
+      var result: [Date] = []
+      var rest = gap
+      while let start = fit(minutes, in: rest) {
+        result.append(start)
+        let next = start.addingTimeInterval(max(7200, Double(minutes) * 60))
+        guard next < gap.end else { break }
+        rest = DateInterval(start: next, end: gap.end)
+      }
+      return result
+    }
+  }
+  /// At most four, from the first to the last.
+  private func spread(_ dates: [Date]) -> [Date] {
+    dates.count <= 4 ? dates : (0..<4).map { dates[$0 * (dates.count - 1) / 3] }
   }
   /// Where it fits between what is already planned inside of a time block.
   private func room(for minutes: Int, in block: TimeBlock, except id: UUID?) -> Date? {

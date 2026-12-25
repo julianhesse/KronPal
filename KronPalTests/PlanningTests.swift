@@ -204,21 +204,28 @@ import XCTest
   func testTimeOptions() {
     let s = make()
     let p = project(s)
-    let noon = instant + 3 * 3600
     s.data.events = [Appointment(title: "Call", start: instant, duration: 60)]
-    let options = s.timeOptions(30)
-    XCTAssertEqual(
-      options.prefix(3).map(\.start), [instant + 3600, noon, s.day(1) + Double(s.data.openMinute) * 60])
-    XCTAssertEqual(options.count, 6)
-    XCTAssertTrue(options.allSatisfy { s.isFree($0.start, 30) })
+    func options(_ minutes: Int, _ group: Int? = nil) -> [[TimeOption]] {
+      s.timeOptions(
+        minutes, project: group.map { _ in p.id }, group: group.map { p.groups[$0].id }
+      ).map(\.options)
+    }
+    let free = options(30)
+    XCTAssertEqual(free.map(\.count), [4, 4, 6])
+    XCTAssertEqual(free[0].first?.start, instant + 3600)
+    XCTAssertEqual(free[1].first?.start, s.day(1) + Double(s.data.openMinute) * 60)
+    XCTAssertEqual(free[2].first?.start, s.day(2) + Double(s.data.openMinute) * 60)
+    XCTAssertTrue(free.joined().allSatisfy { s.isFree($0.start, 30) })
+    XCTAssertEqual(free.joined().map(\.start), free.joined().map(\.start).sorted())
     // Time set aside for the project comes first, after what is planned in it.
-    let block = s.reserve(p.id, group: p.groups[0].id, start: s.day(2) + 10 * 3600)
+    let block = s.reserve(p.id, group: p.groups[0].id, start: s.day(1) + 10 * 3600)
     s.addTask("Inside", estimate: 15, start: block.start)
-    XCTAssertEqual(
-      s.timeOptions(30, project: p.id, group: p.groups[0].id).first,
-      TimeOption(start: block.start + 900, block: "Search"))
-    XCTAssertNil(s.timeOptions(30, project: p.id, group: p.groups[1].id).first?.block)
-    XCTAssertNil(s.timeOptions(60, project: p.id, group: p.groups[0].id).first?.block, "Too long")
+    XCTAssertEqual(options(30, 0)[1].first, TimeOption(start: block.start + 900, block: "Search"))
+    XCTAssertNil(options(30, 1)[1].first?.block)
+    XCTAssertNil(options(60, 0)[1].first?.block, "Too long")
+    instant = s.today + Double(s.data.closeMinute) * 60
+    s.tick()
+    XCTAssertEqual(options(30)[0], [])
   }
 
   func testTasksInATimeBlockCountOnce() throws {

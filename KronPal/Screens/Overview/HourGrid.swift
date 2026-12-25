@@ -59,9 +59,8 @@ struct HourGrid: View {
             gutter
             row(columns, width: width) { DayColumn(date: $0, days: count, strip: strip) }
               .coordinateSpace(.named(Self.space))
-              .onDrop(
-                of: PlanDrop.types,
-                delegate: PlanDrop(store: store, drag: drag, time: { time(at: $0, width: width) }) {
+              .planDrop(
+                PlanDrop(store: store, drag: drag, time: { time(at: $0, width: width) }) {
                   dropped($0)
                 })
           }.frame(height: Self.hour * 24)

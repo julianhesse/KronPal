@@ -322,6 +322,8 @@ struct ScheduleFields: View {
   @Binding var draft: TaskDraft
   /// Shows free times to pick from.
   @State var picking = false
+  /// The day whose times are shown. The others stay closed.
+  @State private var section: TimeSection.Day?
   var body: some View {
     if draft.scheduled {
       HStack {
@@ -364,20 +366,40 @@ struct ScheduleFields: View {
 
   private var options: some View {
     let minutes = draft.validEstimate ?? 30
-    let all = store.timeOptions(
+    let sections = store.timeOptions(
       minutes, project: draft.projectID, group: draft.groupID, except: draft.taskID)
-    return VStack(spacing: 4) {
-      ForEach(all, id: \.self) { option in
-        let end = option.start.addingTimeInterval(Double(minutes) * 60)
-        TimeOptionButton(
-          title: store.dayName(option.start), detail: option.block,
-          time: KP.time(option.start) + "–" + KP.time(end)
-        ) { plan(option.start, minutes) }
+    // Today, unless it is full already.
+    let open = section ?? sections.first { !$0.options.isEmpty }?.id
+    return VStack(alignment: .leading, spacing: 4) {
+      ForEach(sections) { section in
+        let isOpen = section.id == open && !section.options.isEmpty
+        Button {
+          withAnimation(KP.motion(.smooth(duration: 0.2))) { self.section = section.id }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+              .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 12)
+            Text(section.id.rawValue).fontWeight(.medium)
+            Spacer(minLength: 4)
+            if section.options.isEmpty { Text("No free time") }
+          }.foregroundStyle(isOpen ? .primary : .secondary).frame(height: 26)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(section.options.isEmpty)
+          .accessibilityAddTraits(isOpen ? .isSelected : [])
+        if isOpen {
+          ForEach(section.options, id: \.self) { option in
+            let end = option.start.addingTimeInterval(Double(minutes) * 60)
+            TimeOptionButton(
+              title: KP.time(option.start) + "–" + KP.time(end),
+              day: section.id == .later ? store.dayName(option.start) : nil, block: option.block
+            ) { plan(option.start, minutes) }
+          }
+        }
       }
       TimeOptionButton(title: "Other time…") {
         let free = store.isFree(draft.start, minutes, except: draft.taskID)
         plan(free ? draft.start : store.freeSlot(minutes, except: draft.taskID), minutes)
-      }
+      }.padding(.top, 4)
     }
   }
   private func plan(_ start: Date, _ minutes: Int) {
@@ -390,23 +412,26 @@ struct ScheduleFields: View {
 
 private struct TimeOptionButton: View {
   let title: String
-  var detail: String?
-  var time: String?
+  var day: String?
+  var block: String?
   let action: () -> Void
   @State private var hovering = false
   var body: some View {
     Button(action: action) {
       HStack(spacing: 6) {
-        Text(title)
-        if let detail { Text(detail).foregroundStyle(.secondary) }
-        Spacer(minLength: 4)
-        if let time { Text(time).monospacedDigit() }
+        if let day {
+          Text(day)
+          Spacer(minLength: 4)
+        }
+        if let block { Text(block).foregroundStyle(.secondary) }
+        Text(title).monospacedDigit().layoutPriority(1)
+        if day == nil { Spacer(minLength: 0) }
       }.lineLimit(1).padding(.horizontal, 9).frame(height: 26)
         .background(
           .quaternary.opacity(hovering ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 6)
         ).contentShape(Rectangle())
     }.buttonStyle(.plain).onHover { hovering = $0 }
-      .help(detail.map { "In the time set aside for " + $0 } ?? "")
+      .help(block.map { "In the time set aside for " + $0 } ?? "")
   }
 }
 
