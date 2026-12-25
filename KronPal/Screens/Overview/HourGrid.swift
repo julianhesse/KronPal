@@ -5,10 +5,12 @@ extension AgendaItem {
     if case .event(let event) = self { return event.allDay }
     return false
   }
+  var isBlock: Bool { if case .block = self { true } else { false } }
   var label: String {
     switch self {
     case .task(let t): t.title
     case .event(let e): e.title
+    case .block(_, let name): name
     }
   }
 }
@@ -57,6 +59,11 @@ struct HourGrid: View {
             gutter
             row(columns, width: width) { DayColumn(date: $0, days: count, strip: strip) }
               .coordinateSpace(.named(Self.space))
+              .onDrop(
+                of: PlanDrop.types,
+                delegate: PlanDrop(store: store, drag: drag, time: { time(at: $0, width: width) }) {
+                  dropped($0)
+                })
           }.frame(height: Self.hour * 24)
         }.scrollPosition($vertical)
           .onScrollGeometryChange(for: Int.self) { geometry in
@@ -93,6 +100,23 @@ struct HourGrid: View {
       let day = index(first)
       guard Double(day) != strip.target ?? strip.days else { return }
       strip.glide(to: day, animated: abs(Double(day) - strip.days) <= 15)
+    }
+  }
+
+  private func time(at point: CGPoint, width: CGFloat) -> Date? {
+    guard point.x >= 0, point.x < width * CGFloat(count) else { return nil }
+    let day = date(Int(floor(Double(point.x / width) + strip.days)))
+    let minute = PlanDrop.minute(at: point.y, hour: Self.hour)
+    return store.calendar.date(
+      bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day)
+  }
+  /// Selected right away, so that it can be resized. A new time block also shows its options.
+  private func dropped(_ id: UUID) {
+    editor.close(in: store)
+    if let block = store.block(id) {
+      editor.showBlock(id, on: store.day(0, from: block.start), in: store)
+    } else {
+      editor.select(id)
     }
   }
 
@@ -233,16 +257,13 @@ private struct DayColumn: View {
           KP.line.frame(width: 1)
           ForEach(0..<24) { i in KP.line.frame(height: 1).offset(y: CGFloat(i) * hour) }
         }.allowsHitTesting(false)
-        ForEach(Placement.layout(store.agenda(on: date).filter { !$0.allDay })) { p in
-          let top = y(p.item.start)
-          let height = max(1, y(p.item.end) - top - 2)
-          let width = g.size.width / CGFloat(p.columns)
-          block(
-            p.item, left: CGFloat(p.column) * width + 3, top: top, height: height,
-            width: width - 6, column: g.size.width
-          )
-            .frame(width: max(1, width - 6), height: height)
-            .offset(x: CGFloat(p.column) * width + 3, y: top + 1)
+        let items = store.agenda(on: date).filter { !$0.allDay }
+        // Time set aside lies behind what is planned in it.
+        let reserved = items.filter(\.isBlock)
+        ForEach(Placement.layout(reserved)) { place($0, inset: 0, in: g.size.width) }
+        ForEach(Placement.layout(items.filter { !$0.isBlock })) { p in
+          let covered = reserved.contains { $0.start < p.item.end && $0.end > p.item.start }
+          place(p, inset: covered ? 9 : 0, in: g.size.width)
         }
         ghost(g.size.width - 6, column: g.size.width)
         if let preview = drag.preview, let (title, hue) = look(preview.task),
@@ -260,6 +281,18 @@ private struct DayColumn: View {
         }
       }
     }
+  }
+
+  /// Something on the calendar. The inset keeps the time block behind it in reach.
+  private func place(_ p: Placement, inset: CGFloat, in column: CGFloat) -> some View {
+    let top = y(p.item.start)
+    let height = max(1, y(p.item.end) - top - 2)
+    let width = (column - inset) / CGFloat(p.columns)
+    let left = inset + CGFloat(p.column) * width + 3
+    return block(
+      p.item, left: left, top: top, height: height, width: width - 6, column: column
+    )
+    .frame(width: max(1, width - 6), height: height).offset(x: left, y: top + 1)
   }
 
   private var create: some Gesture {
@@ -343,6 +376,8 @@ private struct DayColumn: View {
   /// Title and color of the task in a preview.
   private func look(_ id: UUID) -> (String, Tone)? {
     if id == BlockDrag.newTask { return drag.draft.map { (title($0), store.color($0)) } }
+    if let item = drag.planned { return store.look(item) }
+    if let block = store.block(id) { return (store.data.name(of: block), store.color(block)) }
     return store.task(id).map { ($0.title, store.color($0)) }
   }
   private func shape(_ title: String, from: Date, to: Date, hue: Tone, width: CGFloat) -> some View {
@@ -413,6 +448,38 @@ private struct DayColumn: View {
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
       EventButton(event: event) { label }.help(item.label + " · " + range)
+    case .block(let block, let name):
+      // Moves and resizes like a task.
+      let stand = WorkItem(
+        id: block.id, title: name, projectID: block.projectID, start: block.start,
+        duration: block.duration, touched: block.start)
+      let selected = editor.selected == block.id
+      let open = { editor.showBlock(block.id, on: date, in: store) }
+      BlockLabel(
+        name: name, range: range, hue: store.color(block), selected: selected, height: height
+      )
+      .frame(width: max(1, width), height: height).contentShape(Rectangle())
+      .opacity(drag.preview?.task == block.id ? 0.35 : 1)
+      .overlay {
+        handles(
+          stand, active: selected, top: top, height: height, column: column,
+          press: {
+            drag.followed = editor.openBlock != nil
+            editor.close(in: store)
+            return drag.followed
+          }, drop: { drop(stand, at: $0) })
+      }
+      .gesture(change(stand, top: top, height: height, column: column) { _ in open() })
+      .contextMenu {
+        Button("Delete", role: .destructive) {
+          editor.close(in: store)
+          store.deleteBlock(block.id)
+        }
+      }
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityLabel("Time for " + name + ", " + range)
+      .accessibilityAction(.default, open)
+      .help("Time for " + name + " · " + range).blockPopover(block.id, on: date)
     }
   }
 
@@ -515,6 +582,14 @@ private struct DayColumn: View {
   private func drop(_ task: WorkItem, at result: BlockDrag.Preview?) {
     guard drag.preview != nil else { return }
     drag.preview = nil
+    if let result, let block = store.block(task.id) {
+      return store.updateBlock(
+        block.id, as: result.length == block.duration ? "Move" : "Resize"
+      ) {
+        $0.start = result.start
+        $0.duration = result.length
+      }
+    }
     // The task may have been edited or synced while it was being dragged.
     guard let result, let latest = store.task(task.id) else { return }
     var draft = TaskDraft(latest, store: store)
@@ -564,6 +639,30 @@ private struct MarkLayout {
   }
 }
 
+/// Time set aside, lighter than a task because it is still open what happens in it.
+private struct BlockLabel: View {
+  let name: String
+  let range: String
+  let hue: Tone
+  let selected: Bool
+  let height: CGFloat
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: 7)
+    VStack(alignment: .leading, spacing: 1) {
+      Text(name).font(.system(size: height < 16 ? 9 : 12, weight: .medium))
+        .lineLimit(height >= 59 ? 2 : 1)
+      if height >= 44 { Text(range).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8) }
+    }.foregroundStyle(hue.ink).padding(.leading, 11).padding(.trailing, 5)
+      .padding(.vertical, min(7, max(0, (height - 15) / 2)))
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(alignment: .leading) { hue.ink.opacity(0.7).frame(width: 4) }
+      .background(hue.tint.opacity(0.5)).clipShape(shape)
+      .overlay {
+        shape.strokeBorder(hue.ink.opacity(selected ? 1 : 0.4), lineWidth: selected ? 1.5 : 1)
+      }
+  }
+}
+
 private struct GridLabel: View {
   @Environment(Store.self) var store
   let item: AgendaItem
@@ -595,7 +694,9 @@ private struct GridLabel: View {
     } else {
       HStack(alignment: .top, spacing: narrow ? 2 : 5) {
         if task != nil {
-          DoneMark(done: done, color: hue.ink, size: layout.size, weight: .medium)
+          DoneMark(
+            done: done, color: hue.ink, size: layout.size, weight: .medium,
+            part: task.flatMap { store.stepCount(of: $0)?.part })
         } else {
           Capsule().fill(hue.ink).frame(width: 3)
         }

@@ -8,7 +8,7 @@ KronPal keeps this folder up to date with a copy of everything you have in it. T
 | `projects/*.md` | Each project as an outline with its tasks and notes |
 | `inbox.md` | Tasks and notes without a project |
 | `time.csv` | Logged time, for spreadsheets |
-| `plan.ics` | Planned tasks, for calendar apps |
+| `plan.ics` | Planned tasks and time blocks, for calendar apps |
 
 Events from Apple Calendar are not included, as they belong to your calendar.
 
@@ -52,6 +52,13 @@ Entries of KronPal's own calendar.
 - `title`, `start` (exact time), `minutes` (required)
 - `kind`: `event`, `travel` or `rest`
 - `all_day`: true or false
+
+### time_block
+
+Time set aside for a project, without picking the tasks yet.
+
+- `project_id`, `start` (exact time), `minutes` (required)
+- `group_id`: empty for the whole project
 
 ### note
 

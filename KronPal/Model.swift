@@ -110,6 +110,7 @@ nonisolated struct Journal: Codable, Equatable {
   var projects: [Project] = []
   var tasks: [WorkItem] = []
   var events: [Appointment] = []
+  var blocks: [TimeBlock] = []
   var notes: [Note] = []
   var log: [Entry] = []
   var session: Session?
@@ -157,6 +158,7 @@ nonisolated extension Journal {
     projects = try c.decode([Project].self, forKey: .projects)
     tasks = try c.decode([WorkItem].self, forKey: .tasks)
     events = try c.decode([Appointment].self, forKey: .events)
+    blocks = try c.decodeIfPresent([TimeBlock].self, forKey: .blocks) ?? []
     notes = try c.decode([Note].self, forKey: .notes)
     log = try c.decode([Entry].self, forKey: .log)
     session = try c.decodeIfPresent(Session.self, forKey: .session)
@@ -238,6 +240,12 @@ struct AppClock {
   @ObservationIgnored var onSave: () -> Void = {}
   var service: any CalendarService
   var lastCompleted: WorkItem?
+  /// Where Focus looks for tasks. Nil until something was started or picked there.
+  var focusPlace: FocusPlace?
+  /// Shows the tasks to pick from in Focus while the timer goes on.
+  var choosing = false
+  /// A time block the calendar should scroll to and open.
+  var revealed: UUID?
   var history = UndoHistory()
   /// Shown for a moment when a whole group or project is finished.
   var celebration: Celebration?
@@ -378,6 +386,8 @@ struct AppClock {
   }
   func start(_ item: WorkItem) {
     guard let item = task(item.id), !item.done else { return }
+    choosing = false
+    if focusPlace?.covers(item) != true { focusPlace = place(of: item) }
     if current?.id == item.id {
       resume()
       return
@@ -596,6 +606,7 @@ struct AppClock {
     copy.tasks.removeAll { gone.contains($0.id) }
     copy.log.removeAll { gone.contains($0.taskID) }
     copy.notes.removeAll { $0.projectID == id }
+    copy.blocks.removeAll { $0.projectID == id }
     if screen == .project(id) { screen = .overview }
     data = copy
   }

@@ -32,7 +32,7 @@ struct TaskDraft: Equatable {
     parentID = task.parentID
     estimate = String(task.estimate)
     scheduled = task.start != nil
-    start = task.start ?? store.nextSlot
+    start = task.start ?? store.freeSlot(task.minutes)
     length = task.minutes
     due = task.deadline != nil
     deadline = task.deadline ?? store.today
@@ -104,6 +104,8 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The time block whose popover is open. Its changes are saved right away.
+  private(set) var openBlock: Anchor?
   /// Counts openings, so a popover that is still closing notices when it is opened again.
   private(set) var openings = 0
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
@@ -123,8 +125,18 @@ extension Store {
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  func showBlock(_ id: UUID, on day: Date, in store: Store) {
+    close(in: store)
+    selected = id
+    openBlock = .block(id, day)
+  }
+  func select(_ id: UUID) { selected = id }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
+    if openBlock != nil {
+      openBlock = nil
+      noteClosed()
+    }
     guard let old = draft else { return }
     var new = false
     if case .slot = anchor { new = true }
@@ -156,7 +168,27 @@ private struct TaskPopoverAnchor: ViewModifier {
     }
   }
 }
+private struct BlockPopoverAnchor: ViewModifier {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  let id: UUID
+  let day: Date
+  func body(content: Content) -> some View {
+    let place = TaskEditor.Anchor.block(id, day)
+    content.popover(
+      isPresented: Binding(
+        get: { editor.openBlock == place },
+        set: { if !$0 && editor.openBlock == place { editor.close(in: store) } }),
+      arrowEdge: .trailing
+    ) {
+      TimeBlockPopover(id: id).environment(store).environment(editor)
+    }
+  }
+}
 extension View {
+  func blockPopover(_ id: UUID, on day: Date) -> some View {
+    modifier(BlockPopoverAnchor(id: id, day: day))
+  }
   func taskPopover(_ place: TaskEditor.Anchor, edge: Edge = .trailing) -> some View {
     modifier(TaskPopoverAnchor(place: place, edge: edge))
   }
@@ -288,6 +320,10 @@ struct TaskPopover: View {
 struct ScheduleFields: View {
   @Environment(Store.self) private var store
   @Binding var draft: TaskDraft
+  /// Shows free times to pick from.
+  @State var picking = false
+  /// The day whose times are shown. The others stay closed.
+  @State private var section: TimeSection.Day?
   var body: some View {
     if draft.scheduled {
       HStack {
@@ -315,13 +351,87 @@ struct ScheduleFields: View {
       }
     } else {
       Button {
-        draft.length = draft.validEstimate ?? 30
-        draft.scheduled = true
+        withAnimation(KP.motion(.smooth(duration: 0.2))) { picking.toggle() }
       } label: {
-        Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
+        HStack {
+          Label("Add time", systemImage: "clock")
+          Spacer()
+          Image(systemName: picking ? "chevron.up" : "chevron.down").font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
       }.buttonStyle(.plain)
+      if picking { options }
     }
+  }
+
+  private var options: some View {
+    let minutes = draft.validEstimate ?? 30
+    let sections = store.timeOptions(
+      minutes, project: draft.projectID, group: draft.groupID, except: draft.taskID)
+    // Today, unless it is full already.
+    let open = section ?? sections.first { !$0.options.isEmpty }?.id
+    return VStack(alignment: .leading, spacing: 4) {
+      ForEach(sections) { section in
+        let isOpen = section.id == open && !section.options.isEmpty
+        Button {
+          withAnimation(KP.motion(.smooth(duration: 0.2))) { self.section = section.id }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+              .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 12)
+            Text(section.id.rawValue).fontWeight(.medium)
+            Spacer(minLength: 4)
+            if section.options.isEmpty { Text("No free time") }
+          }.foregroundStyle(isOpen ? .primary : .secondary).frame(height: 26)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(section.options.isEmpty)
+          .accessibilityAddTraits(isOpen ? .isSelected : [])
+        if isOpen {
+          ForEach(section.options, id: \.self) { option in
+            let end = option.start.addingTimeInterval(Double(minutes) * 60)
+            TimeOptionButton(
+              title: KP.time(option.start) + "–" + KP.time(end),
+              day: section.id == .later ? store.dayName(option.start) : nil, block: option.block
+            ) { plan(option.start, minutes) }
+          }
+        }
+      }
+      TimeOptionButton(title: "Other time…") {
+        let free = store.isFree(draft.start, minutes, except: draft.taskID)
+        plan(free ? draft.start : store.freeSlot(minutes, except: draft.taskID), minutes)
+      }.padding(.top, 4)
+    }
+  }
+  private func plan(_ start: Date, _ minutes: Int) {
+    draft.length = minutes
+    draft.start = start
+    draft.scheduled = true
+    picking = false
+  }
+}
+
+private struct TimeOptionButton: View {
+  let title: String
+  var day: String?
+  var block: String?
+  let action: () -> Void
+  @State private var hovering = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        if let day {
+          Text(day)
+          Spacer(minLength: 4)
+        }
+        if let block { Text(block).foregroundStyle(.secondary) }
+        Text(title).monospacedDigit().layoutPriority(1)
+        if day == nil { Spacer(minLength: 0) }
+      }.lineLimit(1).padding(.horizontal, 9).frame(height: 26)
+        .background(
+          .quaternary.opacity(hovering ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 6)
+        ).contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { hovering = $0 }
+      .help(block.map { "In the time set aside for " + $0 } ?? "")
   }
 }
 
@@ -358,7 +468,7 @@ struct EventPopover: View {
 }
 
 /// Stays readable when the window is inactive, unlike the system's prominent style.
-private struct FocusButtonStyle: ButtonStyle {
+struct FocusButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.fontWeight(.medium).foregroundStyle(.black)
@@ -368,7 +478,7 @@ private struct FocusButtonStyle: ButtonStyle {
   }
 }
 
-private struct PopoverCard: ViewModifier {
+struct PopoverCard: ViewModifier {
   func body(content: Content) -> some View {
     content.padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
       .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))

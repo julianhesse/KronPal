@@ -45,7 +45,7 @@ extension Store {
     for url in old { try files.removeItem(at: url) }
   }
 
-  /// Replaces all projects, tasks, notes and logged time with those of a file. What is there now is
+  /// Replaces all projects, tasks, time blocks, notes and logged time with those of a file. What is there now is
   /// backed up first.
   func importFile(_ url: URL) throws {
     guard let database else { throw DataError("Your data could not be loaded, see above.") }

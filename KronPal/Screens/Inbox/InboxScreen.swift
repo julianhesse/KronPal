@@ -77,7 +77,7 @@ struct InboxScreen: View {
       Spacer()
       if !inbox.roots.isEmpty { orderMenu(inbox) }
       PillButton(title: "New task", icon: "plus", fill: KP.focus, ink: .black) {
-        editor.open(TaskDraft(start: store.nextSlot), at: .button, in: store)
+        editor.open(TaskDraft(start: store.freeSlot(WorkItem.defaultEstimate)), at: .button, in: store)
       }.keyboardShortcut("n").taskPopover(.button, edge: .bottom)
     }
   }
@@ -163,6 +163,8 @@ struct InboxScreen: View {
       .onHover { inside in
         if inside { hovering = task.id } else if hovering == task.id { hovering = nil }
       }
+      // Held over Overview in the sidebar, it can be dropped on the calendar.
+      .planDrag(.task(task.id))
       .contextMenu {
         Button("Edit task…") { edit(task) }
         if !task.done { Button("Start focus") { store.focus(on: task) } }

@@ -18,7 +18,21 @@ struct StepProgress {
   let total: Int
 }
 
+/// How many of the steps right below a task are done.
+struct StepCount: Equatable {
+  let done: Int
+  let total: Int
+  var part: Double { Double(done) / Double(total) }
+}
+
 extension Store {
+  /// Only for open tasks at the top level that have subtasks.
+  func stepCount(of task: WorkItem) -> StepCount? {
+    guard task.parentID == nil, !task.done else { return nil }
+    let steps = children(task.id)
+    return steps.isEmpty ? nil : StepCount(done: steps.count(where: \.done), total: steps.count)
+  }
+
   /// Nil for a task without subtasks. Nested subtasks come before the subtask that holds them.
   func steps(of task: WorkItem) -> StepProgress? {
     var rows: [StepProgress.Row] = []
@@ -103,8 +117,9 @@ private struct Reorderable: ViewModifier {
             .allowsHitTesting(false)
         }
       }
-      .onDrag {
+      .planDrag(.task(task.id)) {
         Self.dragged = task.id
+        PlanDrag.item = .task(task.id)
         return .outlineItem
       }
       .onDrop(

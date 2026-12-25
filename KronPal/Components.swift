@@ -51,10 +51,14 @@ extension Store {
   func color(_ event: Appointment) -> Tone {
     source(event.calendarID).map(tone) ?? Hue.purple.tone
   }
+  func color(_ block: TimeBlock) -> Tone {
+    project(block.projectID)?.color.tone ?? Hue.blue.tone
+  }
   func color(_ item: AgendaItem) -> Tone {
     switch item {
     case .task(let task): color(task)
     case .event(let event): color(event)
+    case .block(let block, _): color(block)
     }
   }
   func color(_ draft: TaskDraft) -> Tone {
@@ -92,14 +96,16 @@ struct TaskRow: View {
   var start: (() -> Void)?
   var body: some View {
     let hue = store.color(task)
+    let count = store.stepCount(of: task)
+    let steps = count.map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
     HStack(spacing: 10) {
       Button {
         willToggle()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink)
-      }.buttonStyle(PressStyle()).help(task.done ? "Reopen" : "Complete")
-        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+        DoneMark(done: task.done, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help((task.done ? "Reopen" : "Complete") + steps)
+        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title + steps)
       VStack(alignment: .leading, spacing: 0) {
         Text(title ?? task.title).lineLimit(1)
         if let subtitle {
@@ -280,7 +286,7 @@ struct CapacityView: View {
           Text(
             "Today is filling up. Moving \(m.task.title) to \(name) "
               + (m.clears
-                ? "keeps your buffer free." : "gives you \(KP.duration(m.task.minutes)) back.")
+                ? "keeps your buffer free." : "gives you \(KP.duration(m.relief)) back.")
           )
           .fixedSize(horizontal: false, vertical: true)
           HStack {
@@ -305,14 +311,7 @@ struct CalendarBlock: View {
       return false
     }()
     let done = task?.done == true
-    let text =
-      title
-      ?? {
-        switch item {
-        case .task(let t): return t.title
-        case .event(let e): return e.title
-        }
-      }()
+    let text = title ?? item.label
     GeometryReader { g in
       HStack(alignment: .top, spacing: 5) {
         if let task {

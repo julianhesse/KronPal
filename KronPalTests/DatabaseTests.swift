@@ -27,6 +27,11 @@ import XCTest
     journal.hiddenReminders = ["hidden"]
     journal.sync.excluded = ["work"]
     journal.assistant.enabled = true
+    journal.blocks = [
+      TimeBlock(
+        projectID: journal.projects[0].id, groupID: journal.projects[0].groups[1].id,
+        start: journal.events[0].start, duration: 90)
+    ]
     journal.dragScrollSpeed = 1.5
     journal.tasks[3].duration = 45
     journal.tasks[4].reminderID = "apple"

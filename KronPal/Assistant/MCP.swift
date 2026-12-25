@@ -168,7 +168,8 @@ enum AssistantCatalog {
     tool(
       "get_agenda", "Get agenda",
       "Shows scheduled tasks, events, planned time and free slots within working hours for each "
-        + "day. Events may appear only as Busy.", reads: true,
+        + "day. Events may appear only as Busy. Items of type project_time are reserved for the "
+        + "tasks of that project or group, so plan those tasks there.", reads: true,
       object([
         "from": text("First date, like 2026-12-24. Today if left out"),
         "days": number("How many days. 7 if left out", 1, 31),

@@ -13,6 +13,9 @@ struct UndoHistory {
     let name: String
     let before: [Slot]
     let after: [Slot]
+    /// Time blocks that changed. Their order means nothing.
+    var oldBlocks: [TimeBlock] = []
+    var newBlocks: [TimeBlock] = []
   }
   var undo: [Step] = []
   var redo: [Step] = []
@@ -31,6 +34,7 @@ extension Store {
     guard !history.recording else { return change() }
     history.recording = true
     let old = withoutDraft(data.tasks)
+    let oldBlocks = data.blocks
     let result = change()
     history.recording = false
     let new = withoutDraft(data.tasks)
@@ -42,12 +46,15 @@ extension Store {
     }
     let (from, to) = (map(old), map(new))
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
-    guard !changed.isEmpty else { return result }
+    let blocks = data.blocks
+    guard !changed.isEmpty || oldBlocks != blocks else { return result }
     let none = { UndoHistory.Slot(id: $0, index: 0, item: nil) }
     history.undo.append(
       .init(
         name: name, before: changed.map { from[$0] ?? none($0) },
-        after: changed.map { to[$0] ?? none($0) }))
+        after: changed.map { to[$0] ?? none($0) },
+        oldBlocks: oldBlocks.filter { !blocks.contains($0) },
+        newBlocks: blocks.filter { !oldBlocks.contains($0) }))
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
     return result
@@ -55,14 +62,33 @@ extension Store {
   func undo() {
     guard let step = history.undo.popLast() else { return }
     restore(step.before, from: step.after)
+    restore(step.oldBlocks, from: step.newBlocks)
     history.redo.append(step)
   }
   func redo() {
     guard let step = history.redo.popLast() else { return }
     restore(step.after, from: step.before)
+    restore(step.newBlocks, from: step.oldBlocks)
     history.undo.append(step)
   }
 
+  private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
+    guard !target.isEmpty || !replaced.isEmpty else { return }
+    let present = Set(data.blocks.map(\.id))
+    let edited = Set(replaced.map(\.id))
+    var blocks = data.blocks.filter { !edited.contains($0.id) }
+    for var block in target {
+      // Deleted elsewhere since, which wins over bringing back an older edit.
+      guard present.contains(block.id) || !edited.contains(block.id),
+        let owner = project(block.projectID)
+      else { continue }
+      if let group = block.groupID, !owner.groups.contains(where: { $0.id == group }) {
+        block.groupID = owner.groups.first?.id
+      }
+      blocks.append(block)
+    }
+    data.blocks = blocks
+  }
   private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
     let edited = Dictionary(
       replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
