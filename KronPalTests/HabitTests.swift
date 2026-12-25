@@ -249,6 +249,32 @@ import XCTest
     XCTAssertTrue(s.data.tasks.isEmpty)
   }
 
+  func testNewTaskInAProjectCanRepeat() throws {
+    let s = make("a")
+    let p = Project(name: "Home", color: .green)
+    s.data.projects = [p]
+    func begin() throws -> UUID {
+      let id = s.beginDraft(in: p.id, at: DropMark(item: .group(p.groups[0].id), edge: nil))
+      let draft = TaskDraft(try XCTUnwrap(s.task(id)), detail: .habit, store: s)
+      XCTAssertEqual(draft.rhythm, .after(1, .week))
+      s.change(id) { _ = draft.save(in: s) }
+      XCTAssertNotNil(s.habit(try XCTUnwrap(s.task(id))))
+      XCTAssertEqual(try s.database?.load().habits, [], "Nothing is saved while typing")
+      return id
+    }
+    _ = try begin()
+    s.finishDraft("")
+    XCTAssertTrue(s.data.habits.isEmpty, "Goes away with the empty task")
+    let id = try begin()
+    s.finishDraft("Clean")
+    XCTAssertEqual(try s.database?.load().habits.map(\.taskID), [id])
+    XCTAssertEqual(s.undoTitle, "Undo New Task")
+    s.undo()
+    XCTAssertTrue(s.data.habits.isEmpty)
+    s.redo()
+    XCTAssertEqual(s.habit(try XCTUnwrap(s.task(id)))?.rhythm, .after(1, .week))
+  }
+
   // MARK: Where habits show up
 
   func testLowHealthNeedsAttention() throws {

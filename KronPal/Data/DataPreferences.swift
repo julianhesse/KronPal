@@ -114,9 +114,7 @@ import UniformTypeIdentifiers
       panel.nameFieldStringValue = "kronpal.json"
       guard panel.runModal() == .OK, let url = panel.url, let database = store.database else { return }
       attempt {
-        var journal = store.data
-        journal.tasks = store.withoutDraft(journal.tasks)
-        try Portable.encode(journal, database.format).write(to: url, options: .atomic)
+        try Portable.encode(store.withoutDraft(store.data), database.format).write(to: url, options: .atomic)
       }
     }
   }

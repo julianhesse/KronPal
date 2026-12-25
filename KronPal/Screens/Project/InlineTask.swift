@@ -17,10 +17,11 @@ struct InlineEdit: Equatable {
   }
 }
 extension TaskDraft {
-  /// For one of the little editors. Opening the deadline sets one.
+  /// For one of the little editors. Opening the deadline or the rhythm sets one.
   init(_ task: WorkItem, detail: InlineEdit.Detail, store: Store) {
     self.init(task, store: store)
     if detail == .deadline { due = true }
+    if detail == .habit, rhythm == nil { rhythm = .standard }
   }
 }
 /// What a key does while a title is being edited.
@@ -54,13 +55,21 @@ extension Store {
     tasks.replaceSubrange(i...i, with: lifted)
     return tasks
   }
+  func withoutDraft(_ journal: Journal) -> Journal {
+    guard let id = draftID else { return journal }
+    var copy = journal
+    copy.tasks = withoutDraft(journal.tasks)
+    copy.habits.removeAll { $0.taskID == id }
+    copy.habitLog.removeAll { $0.taskID == id }
+    return copy
+  }
   /// Keeps the new task under this name, as one step to undo. Without a name it disappears.
   @discardableResult func finishDraft(_ title: String) -> Bool {
     guard let id = draftID else { return false }
     guard !title.isEmpty, let i = data.tasks.firstIndex(where: { $0.id == id }) else {
-      let tasks = withoutDraft(data.tasks)
+      let rest = withoutDraft(data)
       draftID = nil
-      data.tasks = tasks
+      data = rest
       return false
     }
     var item = data.tasks[i]
@@ -358,16 +367,8 @@ private struct TaskChips: View {
       }.help("Plan a time").accessibilityLabel("Plan a time").popover(isPresented: shows(.time)) {
         detailEditor(.time)
       }
-      if let habit = store.habit(task) {
-        Button {
-          open(.habit)
-        } label: {
-          chip("repeat", labels ? store.dueLabel(habit) : nil)
-        }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
-          .help("Repeat").accessibilityLabel("Repeat").popover(isPresented: shows(.habit)) {
-            detailEditor(.habit)
-          }
-      } else {
+      let habit = store.habit(task)
+      if habit == nil {
         Button {
           open(.deadline)
         } label: {
@@ -380,6 +381,17 @@ private struct TaskChips: View {
           .popover(isPresented: shows(.deadline)) {
             detailEditor(.deadline)
           }
+      }
+      if store.canRepeat(task) {
+        Button {
+          open(.habit)
+        } label: {
+          chip("repeat", labels ? habit.map(store.dueLabel) ?? "Repeat" : nil)
+        }.foregroundStyle(
+          habit != nil && store.overdue(task) ? KP.urgent : store.color(task).ink
+        ).help("Repeat").accessibilityLabel("Repeat").popover(isPresented: shows(.habit)) {
+          detailEditor(.habit)
+        }
       }
       Menu {
         ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180, 240], id: \.self) { minutes in

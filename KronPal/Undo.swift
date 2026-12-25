@@ -37,11 +37,13 @@ extension Store {
   @discardableResult func undoable<T>(_ name: String, _ change: () -> T) -> T {
     guard !history.recording else { return change() }
     history.recording = true
-    let old = withoutDraft(data.tasks)
-    let (oldBlocks, oldHabits, oldEntries) = (data.blocks, data.habits, data.habitLog)
+    let before = withoutDraft(data)
+    let (old, oldBlocks) = (before.tasks, before.blocks)
+    let (oldHabits, oldEntries) = (before.habits, before.habitLog)
     let result = change()
     history.recording = false
-    let new = withoutDraft(data.tasks)
+    let after = withoutDraft(data)
+    let (new, blocks, habits, entries) = (after.tasks, after.blocks, after.habits, after.habitLog)
     func map(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
       Dictionary(
         tasks.enumerated().map {
@@ -50,7 +52,6 @@ extension Store {
     }
     let (from, to) = (map(old), map(new))
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
-    let (blocks, habits, entries) = (data.blocks, data.habits, data.habitLog)
     guard
       !changed.isEmpty || oldBlocks != blocks || oldHabits != habits || oldEntries != entries
     else { return result }

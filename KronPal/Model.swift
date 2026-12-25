@@ -363,9 +363,7 @@ struct AppClock {
     // A failed load disables saving for the rest of the session.
     guard let database else { return storageError == nil }
     do {
-      var saved = journal
-      saved.tasks = withoutDraft(journal.tasks)
-      try database.commit(saved, replaced: replaced)
+      try database.commit(withoutDraft(journal), replaced: replaced)
       storageError = nil
       return true
     } catch {

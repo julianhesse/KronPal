@@ -667,6 +667,25 @@
       await settle(0.8)
       return project.id
     }
+    func testNewTaskRepeats() async throws {
+      _ = await openProject()
+      await doubleClick(200, 270)
+      await type("\r")
+      await type("C")
+      image("repeat-new")
+      // The third button, after the time and the deadline.
+      await click(328, 331)
+      image("repeat-new-open")
+      XCTAssertNotNil(popover)
+      await click(400, 700)
+      XCTAssertNil(popover)
+      await type("lean")
+      image("repeat-new-set")
+      await click(400, 700)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Clean")
+      XCTAssertEqual(store.habit(task)?.rhythm, .after(1, .week))
+    }
     func testHabitsInTheOutline() async throws {
       let id = await openProject()
       let group = store.data.projects[0].groups[0].id
