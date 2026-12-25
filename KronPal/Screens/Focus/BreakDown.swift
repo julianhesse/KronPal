@@ -22,10 +22,12 @@ struct BreakDown: View {
             draft = ""
             typing = true
           }
-          .onExitCommand {
-            draft = ""
-            typing = false
-          }
+          #if os(macOS)
+            .onExitCommand {
+              draft = ""
+              typing = false
+            }
+          #endif
         if StepIdeas.isPossible {
           Button {
             ideas.load(for: task, in: store)
