@@ -1,4 +1,4 @@
-"""Generate and audit KronPal reminders by default, or completion sounds with --completions. Requires numpy, scipy and ffmpeg."""
+"""Generate and audit KronPal reminders by default, or use --completions or --alarms. Requires numpy, scipy and ffmpeg."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -194,12 +194,75 @@ def reminder(name):
     return np.pad(y, (round(.015*RATE), 0))
 
 
-def make_reminders():
+# Duration, root frequency and (start, semitones, strength) for each call.
+ALARMS = {
+    "stride": (2.6, 349.23, [(0, 0, 1), (.23, 0, .74), (.57, 7, 1),
+                             (1.14, 4, .85), (1.37, 7, .94)]),
+    "lark": (2.8, 523.25, [(0, 4, .92), (.31, 7, 1), (.96, 4, .86),
+                            (1.27, 2, .78), (1.58, 0, .9)]),
+    "conga": (2.3, 220, [(0, 0, 1), (.36, 12, .87), (.54, 7, .71),
+                          (.9, 0, 1), (1.26, 12, .8), (1.44, 12, .94)]),
+    "sail": (3.1, 293.66, [(0, 0, 1), (0, 7, .65), (.74, 2, .9), (.74, 9, .63),
+                            (1.48, 7, .85), (1.48, 12, .66)]),
+    "prism": (2.9, 659.26, [(0, 0, 1), (.18, -5, .82), (.36, -9, .77),
+                             (1, 0, .95), (1.18, -5, .8), (1.36, -2, .84)]),
+}
+
+
+def alarm(name):
+    duration, root, notes = ALARMS[name]
+    y = np.zeros(round(duration*RATE))
+    rng = np.random.default_rng(814)
+    for start, step, gain in notes:
+        part = y[round(start*RATE):]
+        t = np.arange(len(part))/RATE
+        f = root*2**(step/12)
+        p = 2*pi*f*t
+        if name == "stride":
+            # Plucked strings with a bright, quickly muted pick attack.
+            tone = sum(a*sin(n*p)*exp(-(3.8+1.6*n)*t)
+                       for n, a in enumerate((1, .53, .25, .16, .08), 1))
+            attack = .004
+        elif name == "lark":
+            # Flute tonguing, then a small upward scoop and vibrato.
+            q = p-2*pi*f*.002*(1-exp(-28*t))+.09*sin(2*pi*5*t)
+            band = signal.butter(2, [750, 2400], fs=RATE, btype="bandpass", output="sos")
+            air = signal.sosfilt(band, rng.standard_normal(len(t)))
+            tone = (sin(q)+.15*sin(2*q)+.23*air)*exp(-14*t*t)
+            attack = .023
+        elif name == "conga":
+            # A drumhead drops in pitch as the skin relaxes.
+            q = p+2*pi*f*.006*(1-exp(-48*t))
+            tone = (sin(q)+.78*sin(1.59*q)+.44*sin(2.14*q)*exp(-9*t))*exp(-9*t)
+            attack = .003
+        elif name == "sail":
+            # Swelling pairs of reeds, slightly out of tune.
+            tone = (sin(p)+.68*sin(1.004*p)+.34*sin(2*p)+.26*sin(3*p))*exp(-4*t*t)
+            attack = .044
+        else:
+            # Glass bars with a brief shimmer above the ringing note.
+            tone = sin(p+.67*exp(-14*t)*sin(2.41*p))*exp(-4*t)
+            attack = .006
+        part += gain*(1-exp(-t/attack))**2*tone
+
+    # Two short reflections and a silent tail.
+    for delay, gain in [(.061, .14), (.103, .08)]:
+        offset = round(delay*RATE)
+        y[offset:] += gain*y[:-offset]
+    y[-RATE//3:] *= np.cos(np.linspace(0, pi/2, RATE//3))**2
+    return np.pad(y, (441, 2205))
+
+
+def make_alerts(alarms=False):
+    sounds = ALARMS if alarms else REMINDERS
+    prefix = "alarm" if alarms else "reminder"
+    low, high_limit = (2, 5) if alarms else (1, 3.5)
     total = 0
     print("seconds, dBTP, max 400 ms K, onset ms, last 10 ms, edge, % power above 300 Hz")
-    for name, (_, target) in REMINDERS.items():
-        path = OUT/f"reminder-{name}.m4a"
-        source = reminder(name)
+    for name in sounds:
+        target = -20 if alarms else REMINDERS[name][1]
+        path = OUT/f"{prefix}-{name}.m4a"
+        source = alarm(name) if alarms else reminder(name)
         y = encode(path, source*10**((target-level(source))/20))
         total += path.stat().st_size
         duration = len(y)/RATE
@@ -211,19 +274,25 @@ def make_reminders():
         high = 100*power[np.fft.rfftfreq(len(y), 1/RATE)>300].sum()/power.sum()
         loudness = level(y)
         print(name, np.round([duration, peak, loudness, onset, end, edge, high], 3))
-        assert 1 <= duration <= 3.5 and peak <= -3 and onset < 30
+        if alarms:
+            # Flag abrupt sample jumps inside the phrase as well as at the edges.
+            assert abs(np.diff(y)).max() < .08
+        assert low <= duration <= high_limit and peak <= -3 and onset < 30
         assert end < -65 and edge < -70 and high > 40 and abs(loudness-target) < .5
     print(total, "bytes")
-    assert total < 250000
+    assert total < (400000 if alarms else 250000)
 
 
 def main():
     OUT.mkdir(exist_ok=True, parents=True)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--completions", action="store_true",
-                        help="regenerate only the 70 completion sounds")
-    if not parser.parse_args().completions:
-        return make_reminders()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--alarms", action="store_true", help="regenerate only the 5 alarms")
+    mode.add_argument("--completions", action="store_true",
+                      help="regenerate only the 70 completion sounds")
+    args = parser.parse_args()
+    if not args.completions:
+        return make_alerts(args.alarms)
 
     t = np.arange(RATE//2)/RATE
     p = 2*pi*587.33*t

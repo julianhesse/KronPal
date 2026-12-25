@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
   @Environment(Store.self) private var store
+  #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+  #endif
   var body: some View {
     HStack(spacing: 0) {
       Sidebar()
@@ -64,23 +67,32 @@ struct ContentView: View {
       }
       .overlay { CelebrationOverlay() }
       .overlay(alignment: .top) {
-        if let message = store.storageError ?? store.errorMessage {
-          HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
-            Text(message).lineLimit(3)
-            if store.storageError == nil {
-              Button {
-                store.errorMessage = nil
-              } label: {
-                Image(systemName: "xmark")
-              }.buttonStyle(.plain).help("Dismiss")
-            }
-          }.font(.system(size: 13)).padding(14)
-            .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14)).padding(20)
-            .frame(maxWidth: 640)
-        }
+        VStack(spacing: 10) {
+          AlarmBanner()
+          errorBanner
+        }.padding(20)
+          .animation(KP.motion(.spring(duration: 0.4, bounce: 0.2)), value: store.alarm)
       }
-
+      #if os(macOS)
+        .onAppear { FocusPip.shared.openMain = { openWindow(id: "main") } }
+      #endif
+  }
+  @ViewBuilder private var errorBanner: some View {
+    if let message = store.storageError ?? store.errorMessage {
+      HStack(spacing: 12) {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
+        Text(message).lineLimit(3)
+        if store.storageError == nil {
+          Button {
+            store.errorMessage = nil
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).help("Dismiss")
+        }
+      }.font(.system(size: 13)).padding(14)
+        .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: 600)
+    }
   }
 }
 extension Store {
@@ -230,8 +242,9 @@ private struct SidebarTimer: View {
               .animation(KP.motion(.smooth(duration: 0.4)), value: store.planned)
           }
         }.frame(height: 4)
-      }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture
-      { store.screen = .focus }
+      }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture {
+        store.screen = .focus
+      }
     }
   }
 }

@@ -48,7 +48,22 @@ enum Feedback {
     #endif
   }
 
+  static func play(_ alarm: AlarmSound) {
+    #if os(macOS)
+      ringing = alarm.sound
+      play(ringing)
+    #endif
+  }
+  /// Leaves any other sound alone.
+  static func stopAlarm() {
+    #if os(macOS)
+      ringing?.stop()
+      ringing = nil
+    #endif
+  }
+
   #if os(macOS)
+    private static var ringing: NSSound?
     /// Sounds stop when nothing holds on to them.
     private static var playing: NSSound?
     private static func play(_ sound: NSSound?) {

@@ -10,15 +10,19 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsControls: Bool { pip.hovering && store.current != nil }
+    private var isEmpty: Bool {
+      store.current == nil && store.lastCompleted == nil && store.alarm == nil
+    }
 
     var body: some View {
       let shape = RoundedRectangle(cornerRadius: pip.small ? 20 : 22)
       Group {
-        if pip.small { compact } else { full }
+        if pip.small { compact } else if store.alarm != nil { alarm } else { full }
       }
       .frame(width: pip.size.width, height: pip.size.height)
       .background(KP.surface, in: shape)
       .overlay { shape.strokeBorder(KP.control).allowsHitTesting(false) }
+      .overlay { if store.alarm != nil { AlarmOutline(color: store.alarmColor, radius: 22) } }
       .contentShape(shape)
       .gesture(WindowDragGesture())
       .foregroundStyle(.white).buttonStyle(.plain)
@@ -26,7 +30,8 @@
       .accessibilityElement(children: .contain)
       .accessibilityActions { menu }
       .onChange(of: store.steps != nil) { _, value in pip.setHasSteps(value) }
-      .onChange(of: store.current == nil && store.lastCompleted == nil) { _, empty in
+      .onChange(of: store.alarm != nil) { _, value in pip.setAlarming(value) }
+      .onChange(of: isEmpty) { _, empty in
         if empty { pip.close() }
       }
     }
@@ -41,7 +46,7 @@
             VStack(alignment: .leading, spacing: 0) {
               Text(task.title).font(.system(size: 14, weight: .medium)).lineLimit(1)
                 .foregroundStyle(store.color(task).ink).help(task.title)
-                .padding(.trailing, pip.hovering ? 40 : 0)
+                .padding(.trailing, pip.hovering ? 70 : 0)
               Text(store.timerText).font(.system(size: 42, weight: .bold)).monospacedDigit()
                 .lineLimit(1).minimumScaleFactor(0.6).frame(height: 44)
               Text(store.focusCaption)
@@ -67,11 +72,48 @@
       .overlay(alignment: .topTrailing) {
         if pip.hovering {
           HStack(spacing: 4) {
+            if store.current != nil {
+              corner("plus", "Add a subtask") { pip.startWriting(step: true) }
+            }
             corner("arrow.up.right", "Open KronPal") { pip.returnToApp(store) }
-            corner("xmark", "Close") { pip.close() }
+            corner("xmark", "Close") { pip.dismiss(store) }
           }.padding(10)
         }
       }
+    }
+
+    // MARK: Alarm
+
+    private var alarm: some View {
+      VStack(spacing: 16) {
+        HStack(spacing: 16) {
+          AlarmBell(color: store.alarmColor, side: 72)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(store.alarmTitle).font(.system(size: 22, weight: .bold))
+              .foregroundStyle(store.alarmColor).lineLimit(1)
+            Text(store.alarmTask?.title ?? "").font(.system(size: 14, weight: .medium)).lineLimit(2)
+              .help(store.alarmTask?.title ?? "")
+            Text(store.alarmDetail).font(.system(size: 12)).foregroundStyle(KP.secondary)
+          }
+          Spacer(minLength: 0)
+        }.frame(height: 84).padding(.horizontal, 4)
+        HStack(spacing: 8) {
+          if store.alarm?.isStart == true {
+            key("Start", icon: "play.fill", fill: KP.focus, ink: .black, label: "Start this task") {
+              if let task = store.alarmTask { store.start(task) }
+            }
+          } else {
+            key("+5m", width: 58, label: "Add 5 minutes") { store.extendFocus(5) }
+            key(
+              "Done", icon: "checkmark", fill: KP.focus, ink: .black, label: "Complete task"
+            ) { store.complete() }
+          }
+          key("Snooze", width: 78, label: "Remind me again in \(Store.snoozeMinutes) minutes") {
+            store.snoozeAlarm()
+          }
+          key("", icon: "xmark", width: 38, label: "Dismiss alarm") { store.dismissAlarm() }
+        }.frame(height: 38)
+      }.padding(12)
     }
 
     /// The subtask to work on now. Ticking it off brings up the next one.
@@ -128,6 +170,8 @@
           ForEach(done) { row in Button(row.item.title) {}.disabled(true) }
         }
       }
+      Divider()
+      Button("Add Subtask…") { pip.startWriting(step: true) }
     }
 
     @ViewBuilder private var row: some View {
@@ -139,12 +183,17 @@
         HStack(spacing: 8) {
           key("-5m", width: 58, label: "Remove 5 minutes") { store.adjust(-5) }
           key("+5m", width: 58, label: "Add 5 minutes") { store.adjust(5) }
-          key("Note", icon: "pencil", width: 84, label: "Write a note") { pip.startWriting() }
+          key(
+            store.nextTask == nil ? "Note" : "", icon: "pencil",
+            width: store.nextTask == nil ? 84 : 38, label: "Write a note"
+          ) { pip.startWriting() }
+          startNextKey
           doneKey
         }
       } else if store.pipRow == .overtime {
         HStack(spacing: 8) {
           key("+5m", label: "Add 5 minutes") { store.adjust(5) }
+          startNextKey
           doneKey
         }
       } else {
@@ -197,18 +246,27 @@
 
     private var noteField: some View {
       HStack(spacing: 8) {
-        Image(systemName: "pencil").foregroundStyle(KP.secondary)
+        Image(systemName: pip.writesStep ? "plus" : "pencil").foregroundStyle(KP.secondary)
         TextField(
-          "Quick note", text: $draft,
-          prompt: Text("Write down a thought").foregroundStyle(KP.secondary)
+          pip.writesStep ? "Add subtask" : "Quick note", text: $draft,
+          prompt: Text(pip.writesStep ? "Add a subtask" : "Write down a thought")
+            .foregroundStyle(KP.secondary)
         ).textFieldStyle(.plain).focused($typing)
           .onSubmit {
             let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty { store.addNote(text) }
+            if pip.writesStep, let task = store.current, !text.isEmpty {
+              store.addStep(text, to: task)
+              draft = ""
+              typing = true  // Ready for the next one. Return without text ends it.
+              return
+            }
+            if !text.isEmpty, !pip.writesStep { store.addNote(text) }
             endNote()
           }
           .onExitCommand { endNote() }
-        Text("Return to save").font(.system(size: 12)).foregroundStyle(KP.secondary).fixedSize()
+        Text(pip.writesStep && draft.isEmpty ? "Return to finish" : "Return to save").font(
+          .system(size: 12)
+        ).foregroundStyle(KP.secondary).fixedSize()
       }.font(.system(size: 13)).padding(.horizontal, 12).frame(maxHeight: .infinity)
         .background(KP.canvas, in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(KP.focus, lineWidth: 1.5) }
@@ -265,6 +323,15 @@
         .background(KP.focus, in: Circle()).popIn(KP.focus).accessibilityHidden(true)
     }
 
+    /// Leaves the current task open and moves on to the next one in the plan.
+    @ViewBuilder private var startNextKey: some View {
+      if let task = store.nextTask {
+        key("", icon: "forward.end.fill", width: 38, label: "Start next: " + task.title) {
+          store.start(task)
+        }
+      }
+    }
+
     private var doneKey: some View {
       key(
         "Done", icon: "checkmark", fill: KP.focusTint, ink: KP.focus,
@@ -279,7 +346,7 @@
       Button(action: action) {
         HStack(spacing: 6) {
           if let icon { Image(systemName: icon) }
-          Text(title)
+          if !title.isEmpty { Text(title) }
         }.font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
           .frame(width: width).frame(maxWidth: width == nil ? .infinity : nil, maxHeight: .infinity)
           .background(fill, in: RoundedRectangle(cornerRadius: 10))
@@ -312,6 +379,10 @@
           Button("Complete “\(step.title)”") { store.completeStep() }
         }
         Button("Complete Whole Task") { store.complete() }
+        if let next = store.nextTask {
+          Button("Start Next: “\(next.title)”") { store.start(next) }
+        }
+        Button("Add a Subtask") { pip.startWriting(step: true) }
         Divider()
       } else if case .task(let task) = store.next {
         Button("Start “\(task.title)”") { store.start(task) }
@@ -322,7 +393,7 @@
         .disabled(pip.writing)
       Divider()
       Button("Open KronPal") { pip.returnToApp(store) }
-      Button("Close") { pip.close() }
+      Button("Close") { pip.dismiss(store) }
     }
   }
 #endif

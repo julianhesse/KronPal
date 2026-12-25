@@ -26,6 +26,34 @@ import SwiftUI
             .foregroundStyle(.secondary)
         }
         Section {
+          Toggle("Alarm when a task starts or your time is up", isOn: $store.data.alarms)
+          if store.data.alarms {
+            Toggle("Play a sound", isOn: $store.data.alarmSounds)
+            if store.data.alarmSounds {
+              Picker("Ring again", selection: $store.data.alarmRepeat) {
+                Text("Never").tag(Int?.none)
+                Divider()
+                ForEach(AlarmSound.delays, id: \.self) {
+                  Text(Self.delay($0)).tag(Int?.some($0))
+                }
+              }
+              ForEach(AlarmSound.allCases, id: \.self) { alarm in
+                SoundRow(
+                  name: alarm.name, detail: alarm.detail, selected: store.data.alarmSound == alarm,
+                  cues: [("Play", { Feedback.play(alarm) })]
+                ) { store.data.alarmSound = alarm }
+              }
+            }
+          }
+        } header: {
+          Text("Alarm")
+        } footer: {
+          Text(
+            "Rings until you answer, for up to 30 minutes. It also shows in picture in picture "
+              + "while you use other apps."
+          ).foregroundStyle(.secondary)
+        }
+        Section {
           Picker("Remind me that the timer is running", selection: $store.data.reminderInterval) {
             Text("Never").tag(Int?.none)
             Divider()
@@ -46,6 +74,13 @@ import SwiftUI
           Text("Plays while you focus. Paused time does not count.").foregroundStyle(.secondary)
         }
       }.formStyle(.grouped)
+    }
+    private static func delay(_ seconds: Int) -> String {
+      switch seconds {
+      case ..<60: "Every \(seconds) seconds"
+      case 60: "Every minute"
+      default: "Every \(seconds / 60) minutes"
+      }
     }
   }
 

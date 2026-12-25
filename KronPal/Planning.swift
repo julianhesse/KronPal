@@ -142,6 +142,8 @@ extension Store {
     return [soon].compactMap { $0 } + rest
   }
   var next: AgendaItem? { nextItems.first }
+  /// The task that can be started now, nil when an event comes first.
+  var nextTask: WorkItem? { if case .task(let task) = next { task } else { nil } }
   func leaveTime(_ event: Appointment) -> Date {
     data.events.first { $0.kind == .travel && $0.end == event.start }?.start ?? event.start
   }

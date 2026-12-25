@@ -20,6 +20,9 @@ import XCTest
     journal.openMinute = 480
     journal.sounds = false
     journal.reminderInterval = 25
+    journal.alarmSound = .sail
+    journal.alarmRepeat = nil
+    journal.autoPip = false
     journal.dismissed = [Calendar.current.startOfDay(for: Date())]
     journal.hiddenReminders = ["hidden"]
     journal.sync.excluded = ["work"]

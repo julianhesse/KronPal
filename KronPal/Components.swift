@@ -88,6 +88,8 @@ struct TaskRow: View {
   var trailing: String? = nil
   var title: String? = nil
   var willToggle: () -> Void = {}
+  /// Shows a button to focus on this task.
+  var start: (() -> Void)?
   var body: some View {
     let hue = store.color(task)
     HStack(spacing: 10) {
@@ -108,6 +110,16 @@ struct TaskRow: View {
       }
       Spacer(minLength: 2)
       Text(trailing ?? KP.duration(task.minutes)).lineLimit(1)
+      if let start, !task.done {
+        Button(action: start) {
+          HStack(spacing: 5) {
+            Image(systemName: "play.fill").font(.system(size: 9))
+            Text("Start")
+          }.font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+            .padding(.horizontal, 10).frame(height: 26).background(KP.focus, in: Capsule())
+        }.buttonStyle(PressStyle()).help("Start this task now")
+          .accessibilityLabel("Start " + task.title)
+      }
     }.font(.system(size: 14)).padding(.horizontal, 11).frame(height: subtitle == nil ? 32 : 47)
       .foregroundStyle(task.done ? KP.secondary : hue.ink).background(
         task.done ? KP.surface : hue.tint, in: RoundedRectangle(cornerRadius: 10)
