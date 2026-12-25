@@ -79,7 +79,7 @@ nonisolated extension Journal {
       ("open_minute", "\(openMinute)"), ("close_minute", "\(closeMinute)"),
       ("sounds", "\(sounds)"), ("sound_style", soundStyle.rawValue),
       ("reminder_interval", reminderInterval.map { "\($0)" }),
-      ("reminder_sound", reminderSound.rawValue),
+      ("reminder_sound", reminderSound.rawValue), ("inbox_order", inboxOrder.rawValue),
     ].map { Row(id: $0, values: ["value": $1.map(Value.text) ?? .null]) }
   }
 
@@ -197,6 +197,7 @@ nonisolated extension Journal {
     soundStyle = setting("sound_style").flatMap(SoundStyle.init) ?? soundStyle
     reminderInterval = setting("reminder_interval").flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
     reminderSound = setting("reminder_sound").flatMap(ReminderSound.init) ?? reminderSound
+    inboxOrder = setting("inbox_order").flatMap(InboxOrder.init) ?? inboxOrder
     repair()
   }
 

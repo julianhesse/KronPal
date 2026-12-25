@@ -124,6 +124,7 @@ nonisolated struct Journal: Codable, Equatable {
   /// Minutes of focus between two reminders that the timer runs. Nil for none.
   var reminderInterval: Int?
   var reminderSound = ReminderSound.standard
+  var inboxOrder = InboxOrder.newest
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   var assistant = AssistantSettings()

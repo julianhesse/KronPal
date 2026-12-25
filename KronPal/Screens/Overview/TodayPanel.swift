@@ -12,13 +12,7 @@ struct TodayPanel: View {
           CapacityView(date: store.today).fontWeight(.regular)
         }
         section("Needs attention", store.attention, empty: "You’re all caught up.") { task in
-          if let deadline = task.deadline, store.overdue(task) {
-            let format =
-              deadline >= store.day(-6)
-              ? deadline.formatted(.dateTime.weekday(.wide))
-              : deadline.formatted(.dateTime.month().day().year())
-            return "Overdue since " + format
-          }
+          if store.overdue(task), let label = store.deadlineLabel(task) { return label }
           let weeks =
             (store.calendar.dateComponents([.day], from: task.touched, to: store.now).day ?? 0) / 7
           return "Untouched for \(weeks) weeks"
