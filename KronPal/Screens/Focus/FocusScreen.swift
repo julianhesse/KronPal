@@ -101,9 +101,14 @@ private struct FocusChooser: View {
         Text(finished.title).lineLimit(2).help(finished.title)
         if let next = store.next {
           switch next {
-          case .task(let task):
-            Text("Next: " + task.title).lineLimit(2).help(task.title)
-            PillButton(title: "Start next task", fill: KP.focus, ink: .black) { store.start(task) }
+          case .task, .block:
+            let title = store.nextTitle(next)
+            Text("Next: " + title).lineLimit(2).help(title)
+            if let task = store.nextTask {
+              PillButton(title: "Start next task", fill: KP.focus, ink: .black) {
+                store.start(task)
+              }
+            }
           case .event(let event):
             Text("Next: " + event.title).lineLimit(2).help(event.title)
             Text(event.focusTime(store)).foregroundStyle(KP.focus)

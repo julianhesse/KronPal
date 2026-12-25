@@ -32,7 +32,7 @@ struct TaskDraft: Equatable {
     parentID = task.parentID
     estimate = String(task.estimate)
     scheduled = task.start != nil
-    start = task.start ?? store.nextSlot
+    start = task.start ?? store.freeSlot(task.minutes)
     length = task.minutes
     due = task.deadline != nil
     deadline = task.deadline ?? store.today
@@ -104,6 +104,8 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The time block whose popover is open. Its changes are saved right away.
+  private(set) var openBlock: Anchor?
   /// Counts openings, so a popover that is still closing notices when it is opened again.
   private(set) var openings = 0
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
@@ -123,8 +125,18 @@ extension Store {
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  func showBlock(_ id: UUID, on day: Date, in store: Store) {
+    close(in: store)
+    selected = id
+    openBlock = .block(id, day)
+  }
+  func select(_ id: UUID) { selected = id }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
+    if openBlock != nil {
+      openBlock = nil
+      noteClosed()
+    }
     guard let old = draft else { return }
     var new = false
     if case .slot = anchor { new = true }
@@ -156,7 +168,27 @@ private struct TaskPopoverAnchor: ViewModifier {
     }
   }
 }
+private struct BlockPopoverAnchor: ViewModifier {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  let id: UUID
+  let day: Date
+  func body(content: Content) -> some View {
+    let place = TaskEditor.Anchor.block(id, day)
+    content.popover(
+      isPresented: Binding(
+        get: { editor.openBlock == place },
+        set: { if !$0 && editor.openBlock == place { editor.close(in: store) } }),
+      arrowEdge: .trailing
+    ) {
+      TimeBlockPopover(id: id).environment(store).environment(editor)
+    }
+  }
+}
 extension View {
+  func blockPopover(_ id: UUID, on day: Date) -> some View {
+    modifier(BlockPopoverAnchor(id: id, day: day))
+  }
   func taskPopover(_ place: TaskEditor.Anchor, edge: Edge = .trailing) -> some View {
     modifier(TaskPopoverAnchor(place: place, edge: edge))
   }
@@ -316,6 +348,9 @@ struct ScheduleFields: View {
     } else {
       Button {
         draft.length = draft.validEstimate ?? 30
+        if !store.isFree(draft.start, draft.length, except: draft.taskID) {
+          draft.start = store.freeSlot(draft.length, except: draft.taskID)
+        }
         draft.scheduled = true
       } label: {
         Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
@@ -358,7 +393,7 @@ struct EventPopover: View {
 }
 
 /// Stays readable when the window is inactive, unlike the system's prominent style.
-private struct FocusButtonStyle: ButtonStyle {
+struct FocusButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.fontWeight(.medium).foregroundStyle(.black)
@@ -368,7 +403,7 @@ private struct FocusButtonStyle: ButtonStyle {
   }
 }
 
-private struct PopoverCard: ViewModifier {
+struct PopoverCard: ViewModifier {
   func body(content: Content) -> some View {
     content.padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
       .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))

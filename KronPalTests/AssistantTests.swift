@@ -144,7 +144,8 @@ import XCTest
         ["tasks": Array(repeating: ["title": "A", "subtasks": [task, task]] as JSON, count: 100)]))
     XCTAssertEqual(store.data.tasks, before)
     let result = try tools.call("create_tasks", ["tasks": Array(repeating: task, count: 100)])
-    XCTAssertEqual((result["notes"] as? [String])?.count, 12)
+    // All at the same time, so the day is not full.
+    XCTAssertEqual((result["notes"] as? [String])?.count, 11)
   }
   func testRequestIsSavedOnceAndFailureIsReported() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

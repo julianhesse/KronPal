@@ -47,6 +47,14 @@ nonisolated extension DateFormat {
         "kind": .text(e.kind.rawValue), "all_day": .bool(e.allDay),
       ])
   }
+  func row(_ b: TimeBlock) -> Row {
+    Row(
+      id: b.id.uuidString,
+      values: [
+        "project_id": text(b.projectID), "group_id": text(b.groupID), "start": moment(b.start),
+        "minutes": .int(b.duration),
+      ])
+  }
   func row(_ n: Note) -> Row {
     Row(id: n.id.uuidString, values: ["text": .text(n.text), "project_id": text(n.projectID)])
   }
@@ -91,6 +99,7 @@ nonisolated extension Journal {
       "project": projects.map(format.row), "task_group": ownedGroups.map(format.row),
       "task": tasks.map(format.row),
       "event": events.filter { $0.externalID == nil }.map(format.row),
+      "time_block": blocks.map(format.row),
       "note": notes.map(format.row), "time_entry": log.map(format.row),
       "timer": session.map { [format.row($0)] } ?? [], "setting": settings,
       "dismissed_day": Set(dismissed.map(format.day)).sorted().map { Row(id: $0, values: [:]) },
@@ -161,6 +170,12 @@ nonisolated extension Journal {
           kind: row["kind"].text.flatMap(Appointment.Kind.init) ?? .event,
           allDay: row["all_day"].bool ?? false)
       }
+    }
+    blocks = list(Schema.block) { key, row in
+      guard let project = id(row["project_id"]), let start = moment(row["start"]) else { return nil }
+      return TimeBlock(
+        id: key, projectID: project, groupID: id(row["group_id"]), start: start,
+        duration: max(1, row["minutes"].int ?? TimeBlock.defaultLength))
     }
     notes = list(Schema.note) { key, row in
       Note(id: key, text: row["text"].text ?? "", projectID: id(row["project_id"]))
@@ -266,6 +281,14 @@ nonisolated extension Journal {
       }
     }
     countTimeOnce()
+    blocks.removeAll { owners[$0.projectID] == nil }
+    for i in blocks.indices {
+      guard let group = blocks[i].groupID, let owner = owners[blocks[i].projectID],
+        !owner.groups.contains(where: { $0.id == group })
+      else { continue }
+      // Where the tasks of a removed group go, too.
+      blocks[i].groupID = owner.groups.first?.id
+    }
     for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
       notes[i].projectID = nil
     }

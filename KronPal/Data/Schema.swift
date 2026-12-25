@@ -47,7 +47,7 @@ nonisolated struct Table {
         }
       return "\($0.name) \(type)"
     }
-    return "CREATE TABLE \(name) (id TEXT PRIMARY KEY NOT NULL, "
+    return "CREATE TABLE IF NOT EXISTS \(name) (id TEXT PRIMARY KEY NOT NULL, "
       + fields.joined(separator: ", ") + ", stamps TEXT NOT NULL) STRICT"
   }
 }
@@ -81,6 +81,12 @@ nonisolated enum Schema {
       Column(name: "minutes", kind: .int), Column(name: "kind", kind: .text),
       Column(name: "all_day", kind: .bool),
     ])
+  static let block = Table(
+    name: "time_block",
+    columns: [
+      Column(name: "project_id", kind: .text), Column(name: "group_id", kind: .text),
+      Column(name: "start", kind: .text), Column(name: "minutes", kind: .int),
+    ])
   static let note = Table(
     name: "note",
     columns: [Column(name: "text", kind: .text), Column(name: "project_id", kind: .text)],
@@ -104,7 +110,7 @@ nonisolated enum Schema {
   static let hidden = Table(name: "hidden_reminder", columns: [])
 
   static let tables = [
-    project, group, task, event, note, time, timer, setting, dismissed, hidden,
+    project, group, task, event, block, note, time, timer, setting, dismissed, hidden,
   ]
   static let named = Dictionary(uniqueKeysWithValues: tables.map { ($0.name, $0) })
 }

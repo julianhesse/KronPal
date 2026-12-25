@@ -179,8 +179,8 @@ import XCTest
     let s = make()
     s.addTask("A", estimate: 240, start: s.today)
     s.data.events = [
-      Appointment(title: "Event", start: s.today, duration: 220),
-      Appointment(title: "Travel", start: s.today, duration: 20, kind: .travel),
+      Appointment(title: "Event", start: s.today + 240 * 60, duration: 220),
+      Appointment(title: "Travel", start: s.today + 460 * 60, duration: 20, kind: .travel),
       Appointment(title: "Rest", start: s.today, duration: 90, kind: .rest),
       Appointment(title: "Holiday", start: s.today, duration: 1440, allDay: true),
     ]
@@ -192,10 +192,12 @@ import XCTest
     let s = make()
     let active = s.addTask("Focus", estimate: 240, start: s.today)
     s.start(active)
-    let done = s.addTask("Done", estimate: 100, start: s.today)
+    let done = s.addTask("Done", estimate: 100, start: s.today + 240 * 60)
     s.toggleDone(done)
     for offset in [-1, 0, 1] {
-      s.addTask("Due", estimate: 100, start: s.today, deadline: s.day(offset))
+      s.addTask(
+        "Due", estimate: 100, start: s.today + Double(440 + offset * 100) * 60,
+        deadline: s.day(offset))
     }
     XCTAssertTrue(s.capacity(on: s.today).over)
     XCTAssertNil(s.suggestion(on: s.today))
@@ -215,9 +217,9 @@ import XCTest
   func testSkipFullDay() {
     let s = make()
     s.addTask("A", estimate: 250, start: s.today)
-    s.addTask("B", estimate: 250, start: s.today)
+    s.addTask("B", estimate: 250, start: s.today + 250 * 60)
     s.addTask("C", estimate: 480, start: s.day(1))
-    XCTAssertEqual(s.suggestion(on: s.today)?.target, s.day(2))
+    XCTAssertEqual(s.suggestion(on: s.today)?.target, s.day(2) + 250 * 60)
   }
   func testOutline() {
     let s = make()

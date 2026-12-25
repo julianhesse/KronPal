@@ -164,6 +164,7 @@ extension ProjectDetail {
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
     Button("Add task") { add(to: group.id) }
+    Button("Reserve time") { store.reserveAndShow(project.id, group: group.id) }
     Button("Rename group…") { edit(.group(group)) }
     Button("Remove group…") {
       endEditing()

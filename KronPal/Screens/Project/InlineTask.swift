@@ -218,7 +218,7 @@ private struct InlineTaskRow: View {
         end()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink)
+        DoneMark(done: task.done, color: hue.ink, part: store.stepCount(of: task)?.part)
       }.buttonStyle(PressStyle()).disabled(isNew).help(task.done ? "Reopen" : "Complete")
         .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {

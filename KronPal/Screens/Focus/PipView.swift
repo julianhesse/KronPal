@@ -208,12 +208,12 @@
       let soon = alert != nil
       return HStack(spacing: 8) {
         if let next = item {
-          let title = title(next)
+          let title = store.nextTitle(next)
           Circle().fill(store.color(next).ink).frame(width: 8, height: 8)
           if !soon { Text("Next").foregroundStyle(KP.secondary) }
           Text(title).fontWeight(.medium).lineLimit(1).help(title)
           Spacer(minLength: 4)
-          if store.current == nil, case .task(let task) = next {
+          if store.current == nil, let task = store.nextTask {
             Button {
               store.start(task)
             } label: {
@@ -362,12 +362,6 @@
       }.help(label).accessibilityLabel(label)
     }
 
-    private func title(_ item: AgendaItem) -> String {
-      switch item {
-      case .task(let task): task.title
-      case .event(let event): event.title
-      }
-    }
 
     /// Everything hovering offers, for right-click and VoiceOver.
     @ViewBuilder private var menu: some View {
@@ -384,7 +378,7 @@
         }
         Button("Add a Subtask") { pip.startWriting(step: true) }
         Divider()
-      } else if case .task(let task) = store.next {
+      } else if let task = store.nextTask {
         Button("Start “\(task.title)”") { store.start(task) }
         Divider()
       }

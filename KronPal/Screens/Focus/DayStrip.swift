@@ -6,7 +6,9 @@ struct DayStrip: View {
   var body: some View {
     let first = store.data.openMinute / 60
     let end = (store.data.closeMinute + 59) / 60
-    let items = store.agenda(on: store.today)
+    // Time set aside lies behind what is planned in it.
+    let all = store.agenda(on: store.today)
+    let items = all.filter(\.isBlock) + all.filter { !$0.isBlock }
     let now = minute(store.minute)
     GeometryReader { geo in
       let step = (geo.size.width + 4) / CGFloat(max(1, end - first))
@@ -45,6 +47,7 @@ struct DayStrip: View {
   private func color(_ item: AgendaItem) -> Color? {
     switch item {
     case .task(let task): store.color(task).ink
+    case .block(let block, _): store.color(block).ink.opacity(0.4)
     case .event(let event):
       event.allDay || event.kind == .rest
         ? nil : event.kind == .travel ? KP.control : store.color(event).ink

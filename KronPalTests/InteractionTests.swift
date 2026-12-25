@@ -256,6 +256,50 @@
       XCTAssertNotNil(popover, "The rest of the block still opens the task")
       XCTAssertEqual(store.task(id)?.done, false)
     }
+    func testSidePanelRowsCanBePickedUp() async throws {
+      PlanDrag.item = nil
+      mouse(.leftMouseDown, 1000, 340)
+      await settle(0.05)
+      for x in stride(from: 995, through: 940, by: -5) {
+        mouse(.leftMouseDragged, CGFloat(x), 340)
+        await settle(0.02)
+      }
+      mouse(.leftMouseUp, 940, 340)
+      await settle()
+      let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
+      XCTAssertEqual(PlanDrag.item, .task(task.id))
+      PlanDrag.item = nil
+    }
+    func testTimeBlockOpensMovesAndResizes() async throws {
+      let project = store.data.projects[2]
+      // Friday, 11:00 to 13:00, with a task inside.
+      let start = store.day(3).addingTimeInterval(11 * 3600)
+      let id = store.reserve(project.id, start: start).id
+      store.updateBlock(id) { $0.duration = 120 }
+      let task = store.addTask("Inside", estimate: 30, start: start.addingTimeInterval(3600))
+      await settle()
+      image("block")
+      await click(600, 385)
+      image("block-open")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.id, task.id, "Clicking it creates no task")
+      await click(800, 700)
+      XCTAssertNil(popover)
+      await drag(CGPoint(x: 600, y: 385), CGPoint(x: 600, y: 449), name: "block-drag")
+      XCTAssertEqual(store.block(id)?.start, start.addingTimeInterval(3600))
+      XCTAssertEqual(store.block(id)?.duration, 120)
+      store.undo()
+      await settle()
+      XCTAssertEqual(store.block(id)?.start, start)
+      await click(600, 435)
+      XCTAssertNotNil(popover, "The task inside is on top")
+      await type("\u{1b}")
+      XCTAssertEqual(store.data.blocks.count, 1)
+      store.revealed = id
+      await settle(0.9)
+      XCTAssertNotNil(popover)
+      XCTAssertNil(store.revealed)
+    }
     func testEventAndSidePanelOpenPopovers() async {
       await click(230, 390)
       image("event")

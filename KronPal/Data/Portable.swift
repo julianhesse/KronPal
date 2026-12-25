@@ -71,7 +71,8 @@ nonisolated enum Portable {
 
   private static let required = [
     "project": ["name"], "task_group": ["name", "project_id"], "task": ["title"], "note": ["text"],
-    "event": ["title", "start", "minutes"], "time_entry": ["task_id", "day", "seconds"],
+    "event": ["title", "start", "minutes"],
+    "time_block": ["project_id", "start", "minutes"], "time_entry": ["task_id", "day", "seconds"],
   ]
   private static func row(
     _ table: Table, _ object: [String: Any], _ place: String, _ format: DateFormat
@@ -281,6 +282,13 @@ nonisolated struct OpenFiles {
         "DTSTART:" + stamp(start),
         "DTEND:" + stamp(start.addingTimeInterval(Double(task.minutes) * 60)),
         folded("SUMMARY:" + (task.done ? "✓ " : "") + escaped(task.title)), "END:VEVENT",
+      ]
+    }
+    for block in journal.blocks {
+      lines += [
+        "BEGIN:VEVENT", "UID:\(block.id.uuidString)@kronpal", "DTSTAMP:" + stamp(block.start),
+        "DTSTART:" + stamp(block.start), "DTEND:" + stamp(block.end),
+        folded("SUMMARY:" + escaped(journal.name(of: block))), "END:VEVENT",
       ]
     }
     return (lines + ["END:VCALENDAR"]).joined(separator: "\r\n") + "\r\n"
