@@ -141,7 +141,7 @@ extension ProjectDetail {
       }.contentShape(Rectangle()).onTapGesture { toggle(group.id) }
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
         .accessibilityAction { toggle(group.id) }
-        .onDrag { drag(.group(group.id)) }
+        .planDrag(.group(group.id)) { drag(.group(group.id)) }
       if hovering == group.id {
         Button {
           add(to: group.id)
@@ -164,6 +164,10 @@ extension ProjectDetail {
   }
   @ViewBuilder func groupActions(_ group: TaskGroup) -> some View {
     Button("Add task") { add(to: group.id) }
+    Button("Start focus…") {
+      endEditing()
+      store.chooseFocus(in: FocusPlace(projectID: project.id, groupID: group.id))
+    }
     Button("Reserve time") { store.reserveAndShow(project.id, group: group.id) }
     Button("Rename group…") { edit(.group(group)) }
     Button("Remove group…") {
@@ -306,7 +310,7 @@ extension ProjectDetail {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }
       }
-      .onDrag { drag(.task(task.id)) }
+      .planDrag(.task(task.id)) { drag(.task(task.id)) }
       .contextMenu { actions(task) }
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
@@ -338,7 +342,7 @@ extension Store {
   }
   /// Starts or resumes a task and shows its timer.
   func focus(on task: WorkItem) {
-    if current?.id != task.id { start(task) } else if !running { resume() }
+    start(task)
     screen = .focus
   }
   /// One line about what is special right now: in focus, overdue, planned or due.
@@ -366,15 +370,14 @@ extension Store {
         ? date.formatted(.dateTime.weekday(.wide))
         : date.formatted(.dateTime.month().day().year()))
   }
-  func sessionLabel(_ date: Date) -> String {
+  func sessionLabel(_ date: Date) -> String { dayName(date) + ", " + KP.time(date) }
+  func dayName(_ date: Date) -> String {
     let d = day(0, from: date)
-    let label =
-      d == today
+    return d == today
       ? "Today"
       : d == day(1)
         ? "Tomorrow"
         : d > today && d < day(7)
           ? date.formatted(.dateTime.weekday(.wide)) : date.formatted(.dateTime.month().day())
-    return label + ", " + KP.time(date)
   }
 }

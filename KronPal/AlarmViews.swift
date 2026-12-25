@@ -36,7 +36,9 @@ struct AlarmOutline: View {
 
 extension Store {
   var alarmColor: Color {
-    alarm?.isStart == true ? alarmTask.map { color($0).ink } ?? KP.focus : KP.warning
+    guard let alarm, alarm.isStart else { return KP.warning }
+    return task(alarm.taskID).map { color($0).ink } ?? block(alarm.taskID).map { color($0).ink }
+      ?? KP.focus
   }
 }
 
@@ -44,19 +46,18 @@ extension Store {
 struct AlarmBanner: View {
   @Environment(Store.self) private var store
   var body: some View {
-    if let alarm = store.alarm, let task = store.alarmTask {
+    if let alarm = store.alarm, let name = store.alarmName {
       HStack(spacing: 14) {
         AlarmBell(color: store.alarmColor, side: 40)
         VStack(alignment: .leading, spacing: 1) {
           Text(store.alarmTitle + " · " + store.alarmDetail).font(.system(size: 12))
             .foregroundStyle(KP.secondary)
-          Text(task.title).font(.system(size: 15, weight: .medium)).lineLimit(1).help(task.title)
+          Text(name).font(.system(size: 15, weight: .medium)).lineLimit(1).help(name)
         }
         Spacer(minLength: 8)
         if alarm.isStart {
           PillButton(title: "Start", icon: "play.fill", fill: KP.focus, ink: .black) {
-            store.start(task)
-            store.screen = .focus
+            store.startAlarm()
           }
         } else {
           PillButton(title: "Done", icon: "checkmark", fill: KP.focus, ink: .black) {

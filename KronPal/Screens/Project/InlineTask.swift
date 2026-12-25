@@ -107,10 +107,6 @@ extension ProjectDetail {
   func openDetail(_ detail: InlineEdit.Detail) {
     guard let task = store.task(inline?.id) else { return }
     var draft = TaskDraft(task, store: store)
-    if detail == .time, !draft.scheduled {
-      draft.length = draft.validEstimate ?? 30
-      draft.scheduled = true
-    }
     if detail == .deadline { draft.due = true }
     inline?.draft = draft
     inline?.detail = detail
@@ -331,7 +327,7 @@ private struct InlineDetailEditor: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       switch detail {
-      case .time: ScheduleFields(draft: $draft)
+      case .time: ScheduleFields(draft: $draft, picking: true)
       case .deadline:
         HStack {
           DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)

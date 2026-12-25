@@ -99,7 +99,7 @@ struct TodayPanel: View {
 extension View {
   /// An open task that can be dropped on the calendar.
   @ViewBuilder fileprivate func draggable(_ task: WorkItem) -> some View {
-    if task.done { self } else { onDrag { .planItem(.task(task.id)) } }
+    if task.done { self } else { planDrag(.task(task.id)) }
   }
 }
 

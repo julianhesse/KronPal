@@ -320,6 +320,8 @@ struct TaskPopover: View {
 struct ScheduleFields: View {
   @Environment(Store.self) private var store
   @Binding var draft: TaskDraft
+  /// Shows free times to pick from.
+  @State var picking = false
   var body: some View {
     if draft.scheduled {
       HStack {
@@ -347,16 +349,64 @@ struct ScheduleFields: View {
       }
     } else {
       Button {
-        draft.length = draft.validEstimate ?? 30
-        if !store.isFree(draft.start, draft.length, except: draft.taskID) {
-          draft.start = store.freeSlot(draft.length, except: draft.taskID)
-        }
-        draft.scheduled = true
+        withAnimation(KP.motion(.smooth(duration: 0.2))) { picking.toggle() }
       } label: {
-        Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
+        HStack {
+          Label("Add time", systemImage: "clock")
+          Spacer()
+          Image(systemName: picking ? "chevron.up" : "chevron.down").font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
       }.buttonStyle(.plain)
+      if picking { options }
     }
+  }
+
+  private var options: some View {
+    let minutes = draft.validEstimate ?? 30
+    let all = store.timeOptions(
+      minutes, project: draft.projectID, group: draft.groupID, except: draft.taskID)
+    return VStack(spacing: 4) {
+      ForEach(all, id: \.self) { option in
+        let end = option.start.addingTimeInterval(Double(minutes) * 60)
+        TimeOptionButton(
+          title: store.dayName(option.start), detail: option.block,
+          time: KP.time(option.start) + "–" + KP.time(end)
+        ) { plan(option.start, minutes) }
+      }
+      TimeOptionButton(title: "Other time…") {
+        let free = store.isFree(draft.start, minutes, except: draft.taskID)
+        plan(free ? draft.start : store.freeSlot(minutes, except: draft.taskID), minutes)
+      }
+    }
+  }
+  private func plan(_ start: Date, _ minutes: Int) {
+    draft.length = minutes
+    draft.start = start
+    draft.scheduled = true
+    picking = false
+  }
+}
+
+private struct TimeOptionButton: View {
+  let title: String
+  var detail: String?
+  var time: String?
+  let action: () -> Void
+  @State private var hovering = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Text(title)
+        if let detail { Text(detail).foregroundStyle(.secondary) }
+        Spacer(minLength: 4)
+        if let time { Text(time).monospacedDigit() }
+      }.lineLimit(1).padding(.horizontal, 9).frame(height: 26)
+        .background(
+          .quaternary.opacity(hovering ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 6)
+        ).contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { hovering = $0 }
+      .help(detail.map { "In the time set aside for " + $0 } ?? "")
   }
 }
 

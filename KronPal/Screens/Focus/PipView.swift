@@ -91,16 +91,22 @@
           VStack(alignment: .leading, spacing: 2) {
             Text(store.alarmTitle).font(.system(size: 22, weight: .bold))
               .foregroundStyle(store.alarmColor).lineLimit(1)
-            Text(store.alarmTask?.title ?? "").font(.system(size: 14, weight: .medium)).lineLimit(2)
-              .help(store.alarmTask?.title ?? "")
+            Text(store.alarmName ?? "").font(.system(size: 14, weight: .medium)).lineLimit(2)
+              .help(store.alarmName ?? "")
             Text(store.alarmDetail).font(.system(size: 12)).foregroundStyle(KP.secondary)
           }
           Spacer(minLength: 0)
         }.frame(height: 84).padding(.horizontal, 4)
         HStack(spacing: 8) {
           if store.alarm?.isStart == true {
-            key("Start", icon: "play.fill", fill: KP.focus, ink: .black, label: "Start this task") {
-              if let task = store.alarmTask { store.start(task) }
+            key("Start", icon: "play.fill", fill: KP.focus, ink: .black, label: "Start") {
+              // There is no room here to pick a task for a time block.
+              if let task = store.task(store.alarm?.taskID) {
+                store.start(task)
+              } else {
+                store.startAlarm()
+                pip.returnToApp(store)
+              }
             }
           } else {
             key("+5m", width: 58, label: "Add 5 minutes") { store.extendFocus(5) }
@@ -375,6 +381,10 @@
         Button("Complete Whole Task") { store.complete() }
         if let next = store.nextTask {
           Button("Start Next: “\(next.title)”") { store.start(next) }
+        }
+        Button("Choose Another Task…") {
+          store.chooseFocus()
+          pip.returnToApp(store)
         }
         Button("Add a Subtask") { pip.startWriting(step: true) }
         Divider()

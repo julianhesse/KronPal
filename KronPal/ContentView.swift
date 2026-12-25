@@ -27,14 +27,12 @@ struct ContentView: View {
               let today = store.calendar.isDate(next.start, inSameDayAs: store.today)
               let day = today ? "" : " · " + store.sessionLabel(next.start)
               switch next {
-              case .task, .block:
-                Text("Next: " + store.nextTitle(next) + day)
-                if let task = store.nextTask {
-                  PillButton(title: "Start", fill: KP.focus, ink: .black) {
-                    store.start(task)
-                    store.screen = .focus
-                  }
-                }
+              case .task(let task):
+                Text("Next: " + task.title + day)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: task) }
+              case .block(let block, let name):
+                Text("Next: " + name + day)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: block) }
               case .event(let event):
                 Text("Next: " + event.title + (today ? " at " + KP.time(event.start) : day))
                 if store.leaveTime(event) < event.start {
@@ -167,7 +165,9 @@ struct Sidebar: View {
             let open = store.data.tasks.count {
               $0.projectID == p.id && $0.parentID == nil && !$0.done
             }
-            row(p.name, .project(p.id), nil, p, count: open).onDrag { .planItem(.project(p.id)) }.contextMenu {
+            row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
+              .contextMenu {
+              Button("Start focus…") { store.chooseFocus(in: FocusPlace(projectID: p.id)) }
               Button("Reserve time") { store.reserveAndShow(p.id) }
               Button("Delete project…", role: .destructive) { deleting = p }
             }

@@ -25,6 +25,13 @@ nonisolated extension Journal {
   }
 }
 
+/// A free time to suggest for a task.
+struct TimeOption: Hashable {
+  let start: Date
+  /// The name of the time block it is in.
+  var block: String?
+}
+
 extension Store {
   func block(_ id: UUID?) -> TimeBlock? { data.blocks.first { $0.id == id } }
 
@@ -91,16 +98,65 @@ extension Store {
   }
   /// The next time this fits into the working hours of the next two weeks.
   func freeSlot(_ minutes: Int, except id: UUID? = nil) -> Date {
-    let quarter = 900.0
     for offset in 0..<14 {
       for gap in free(on: day(offset), except: id) {
-        let start = Date(
-          timeIntervalSinceReferenceDate: (gap.start.timeIntervalSinceReferenceDate / quarter)
-            .rounded(.up) * quarter)
-        if start.addingTimeInterval(Double(minutes) * 60) <= gap.end { return start }
+        if let start = fit(minutes, in: gap) { return start }
       }
     }
     return nextSlot
+  }
+  /// The first quarter hour of the gap that leaves enough room.
+  private func fit(_ minutes: Int, in gap: DateInterval) -> Date? {
+    let start = Date(
+      timeIntervalSinceReferenceDate: (gap.start.timeIntervalSinceReferenceDate / 900)
+        .rounded(.up) * 900)
+    return start.addingTimeInterval(Double(minutes) * 60) <= gap.end ? start : nil
+  }
+  /// Times to pick from. First those already set aside for its project, then the next free ones,
+  /// one in the morning and one in the afternoon of each day.
+  func timeOptions(
+    _ minutes: Int, project: UUID? = nil, group: UUID? = nil, except id: UUID? = nil
+  ) -> [TimeOption] {
+    let last = day(14)
+    let reserved = data.blocks.filter {
+      $0.projectID == project && ($0.groupID == nil || $0.groupID == group) && $0.end > now
+        && $0.start < last
+    }.sorted { $0.start < $1.start }.compactMap { block in
+      room(for: minutes, in: block, except: id).map {
+        TimeOption(start: $0, block: data.name(of: block))
+      }
+    }.prefix(2)
+    var result = Array(reserved)
+    for offset in 0..<14 {
+      let date = day(offset)
+      let gaps = free(on: date, except: id)
+      let noon = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: date)!
+      let morning = gaps.lazy.compactMap { self.fit(minutes, in: $0) }.first { $0 < noon }
+      let afternoon = gaps.lazy.filter { $0.end > noon }.compactMap {
+        self.fit(minutes, in: DateInterval(start: max($0.start, noon), end: $0.end))
+      }.first
+      for start in [morning, afternoon].compactMap({ $0 }) {
+        guard result.count < 6 else { return result }
+        result.append(TimeOption(start: start))
+      }
+    }
+    return result
+  }
+  /// Where it fits between what is already planned inside of a time block.
+  private func room(for minutes: Int, in block: TimeBlock, except id: UUID?) -> Date? {
+    var cursor = max(block.start, now)
+    for item in agenda where item.end > cursor && item.start < block.end && item.id != id {
+      if case .block = item { continue }
+      if case .event(let event) = item, event.allDay { continue }
+      if item.start > cursor,
+        let start = fit(minutes, in: DateInterval(start: cursor, end: item.start))
+      {
+        return start
+      }
+      cursor = max(cursor, item.end)
+    }
+    guard cursor < block.end else { return nil }
+    return fit(minutes, in: DateInterval(start: cursor, end: block.end))
   }
   func isFree(_ start: Date, _ minutes: Int, except id: UUID? = nil) -> Bool {
     let end = start.addingTimeInterval(Double(minutes) * 60)

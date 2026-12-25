@@ -117,7 +117,7 @@ private struct Reorderable: ViewModifier {
             .allowsHitTesting(false)
         }
       }
-      .onDrag {
+      .planDrag(.task(task.id)) {
         Self.dragged = task.id
         PlanDrag.item = .task(task.id)
         return .outlineItem

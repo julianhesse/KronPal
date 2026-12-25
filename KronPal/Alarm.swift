@@ -115,20 +115,31 @@ extension Store {
   func dismissAlarm() { silenceAlarm(until: .distantFuture) }
   func snoozeAlarm() { silenceAlarm(until: now + Double(Self.snoozeMinutes) * 60) }
 
-  /// For a time block, the first task to do in it.
-  var alarmTask: WorkItem? {
-    task(alarm?.taskID) ?? block(alarm?.taskID).flatMap { openTasks(in: $0).first }
+  /// The title of the task, or what the time is set aside for.
+  var alarmName: String? {
+    task(alarm?.taskID)?.title ?? block(alarm?.taskID).map(data.name(of:))
+  }
+  /// Starts the task. For a time block, shows what there is to pick from.
+  func startAlarm() {
+    if let task = task(alarm?.taskID) {
+      focus(on: task)
+    } else if let block = block(alarm?.taskID) {
+      focus(on: block)
+    }
+  }
+  /// The time block needs no alarm any more.
+  func answerAlarm(of block: TimeBlock) {
+    guard block.start <= now else { return }
+    alarmMemory.silent[Alarm(taskID: block.id, reason: .start(block.start))] = .distantFuture
+    if alarm?.taskID == block.id { endAlarm() }
   }
   var alarmTitle: String { alarm?.isStart == true ? "Time to start" : "Time is up" }
   var alarmDetail: String {
-    guard let alarm, let task = alarmTask else { return "" }
+    guard let alarm else { return "" }
     switch alarm.reason {
     case .start(let start):
-      if let block = block(alarm.taskID) {
-        return data.name(of: block) + ", " + focusClockTime(start) + "–"
-          + focusClockTime(block.end)
-      }
-      let end = start.addingTimeInterval(Double(task.minutes) * 60)
+      let minutes = task(alarm.taskID)?.minutes ?? block(alarm.taskID)?.duration ?? 0
+      let end = start.addingTimeInterval(Double(minutes) * 60)
       return focusClockTime(start) + "–" + focusClockTime(end)
     case .timeUp(let planned): return KP.duration(Int(planned / 60)) + " planned"
     }

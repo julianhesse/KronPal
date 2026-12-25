@@ -164,7 +164,7 @@ struct InboxScreen: View {
         if inside { hovering = task.id } else if hovering == task.id { hovering = nil }
       }
       // Held over Overview in the sidebar, it can be dropped on the calendar.
-      .onDrag { .planItem(.task(task.id)) }
+      .planDrag(.task(task.id))
       .contextMenu {
         Button("Edit task…") { edit(task) }
         if !task.done { Button("Start focus") { store.focus(on: task) } }

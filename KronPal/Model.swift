@@ -240,6 +240,10 @@ struct AppClock {
   @ObservationIgnored var onSave: () -> Void = {}
   var service: any CalendarService
   var lastCompleted: WorkItem?
+  /// Where Focus looks for tasks. Nil until something was started or picked there.
+  var focusPlace: FocusPlace?
+  /// Shows the tasks to pick from in Focus while the timer goes on.
+  var choosing = false
   /// A time block the calendar should scroll to and open.
   var revealed: UUID?
   var history = UndoHistory()
@@ -382,6 +386,8 @@ struct AppClock {
   }
   func start(_ item: WorkItem) {
     guard let item = task(item.id), !item.done else { return }
+    choosing = false
+    if focusPlace?.covers(item) != true { focusPlace = place(of: item) }
     if current?.id == item.id {
       resume()
       return

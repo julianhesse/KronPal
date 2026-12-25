@@ -142,8 +142,8 @@ import XCTest
     s.tick()
     s.checkAlarm()
     XCTAssertEqual(s.alarm?.taskID, block.id)
-    XCTAssertEqual(s.alarmTask?.id, task.id)
-    XCTAssertEqual(s.alarmDetail, "Search, 10:00–11:00")
+    XCTAssertEqual(s.alarmName, "Search")
+    XCTAssertEqual(s.alarmDetail, "10:00–11:00")
     s.start(task)
     XCTAssertNil(s.alarm)
     instant += 120
@@ -151,6 +151,74 @@ import XCTest
     s.addTask("Second", projectID: p.id)
     s.checkAlarm()
     XCTAssertNil(s.alarm, "Work has begun")
+  }
+
+  func testStartingATimeBlockShowsItsTasks() {
+    let s = make()
+    let p = project(s)
+    let group = p.groups[0].id
+    let planned = s.addTask("Letter", projectID: p.id, groupID: group, start: instant + 7200)
+    s.addTask("Course", projectID: p.id, groupID: p.groups[1].id)
+    let block = s.reserve(p.id, group: group, start: instant + 600)
+    s.start(s.addTask("Before"))
+    instant += 600
+    s.tick()
+    s.addTask("Second", projectID: p.id, groupID: group)
+    s.checkAlarm()
+    XCTAssertEqual(s.alarm?.taskID, block.id)
+    s.startAlarm()
+    s.checkAlarm()
+    XCTAssertNil(s.alarm, "Opening it is an answer")
+    XCTAssertEqual(s.screen, .focus)
+    XCTAssertTrue(s.choosing)
+    XCTAssertEqual(s.current?.title, "Before", "Goes on until something is picked")
+    let lists = s.focusLists(in: s.currentPlace)
+    XCTAssertEqual(lists.map { $0.tasks.map(\.title) }, [["Letter", "Second"]])
+    s.start(planned)
+    XCTAssertFalse(s.choosing)
+    s.complete()
+    XCTAssertEqual(s.currentPlace, FocusPlace(projectID: p.id, groupID: group))
+    s.start(planned)
+    XCTAssertNil(s.current, "Done")
+  }
+
+  func testFocusOffersThePlaceThatFits() {
+    let s = make()
+    let p = project(s)
+    XCTAssertEqual(s.currentPlace, FocusPlace())
+    let task = s.addTask("Course", projectID: p.id, groupID: p.groups[1].id)
+    XCTAssertEqual(s.currentPlace, FocusPlace(projectID: p.id), "The inbox is empty")
+    let loose = s.addTask("Loose")
+    XCTAssertEqual(s.currentPlace, FocusPlace())
+    s.start(task)
+    XCTAssertEqual(s.currentPlace, FocusPlace(projectID: p.id))
+    s.start(loose)
+    XCTAssertEqual(s.currentPlace, FocusPlace())
+    s.focusPlace = FocusPlace(projectID: p.id, groupID: UUID())
+    XCTAssertEqual(s.currentPlace, FocusPlace(projectID: p.id), "The group is gone")
+    s.complete()
+    s.leaveFocus()
+    XCTAssertNil(s.focusPlace)
+  }
+
+  func testTimeOptions() {
+    let s = make()
+    let p = project(s)
+    let noon = instant + 3 * 3600
+    s.data.events = [Appointment(title: "Call", start: instant, duration: 60)]
+    let options = s.timeOptions(30)
+    XCTAssertEqual(
+      options.prefix(3).map(\.start), [instant + 3600, noon, s.day(1) + Double(s.data.openMinute) * 60])
+    XCTAssertEqual(options.count, 6)
+    XCTAssertTrue(options.allSatisfy { s.isFree($0.start, 30) })
+    // Time set aside for the project comes first, after what is planned in it.
+    let block = s.reserve(p.id, group: p.groups[0].id, start: s.day(2) + 10 * 3600)
+    s.addTask("Inside", estimate: 15, start: block.start)
+    XCTAssertEqual(
+      s.timeOptions(30, project: p.id, group: p.groups[0].id).first,
+      TimeOption(start: block.start + 900, block: "Search"))
+    XCTAssertNil(s.timeOptions(30, project: p.id, group: p.groups[1].id).first?.block)
+    XCTAssertNil(s.timeOptions(60, project: p.id, group: p.groups[0].id).first?.block, "Too long")
   }
 
   func testTasksInATimeBlockCountOnce() throws {

@@ -256,18 +256,130 @@
       XCTAssertNotNil(popover, "The rest of the block still opens the task")
       XCTAssertEqual(store.task(id)?.done, false)
     }
-    func testSidePanelRowsCanBePickedUp() async throws {
-      PlanDrag.item = nil
-      mouse(.leftMouseDown, 1000, 340)
-      await settle(0.05)
-      for x in stride(from: 995, through: 940, by: -5) {
-        mouse(.leftMouseDragged, CGFloat(x), 340)
-        await settle(0.02)
+    /// What the pointer carries, and where the pointer was when the drag began.
+    private static var carried: (frame: NSRect, pointer: NSPoint)?
+    private static let watchDrags: Void = {
+      // SwiftUI begins drags with an event or, on newer systems, with a gesture.
+      for (name, isEvent) in [("event", true), ("gesture", false)] {
+        let selector = NSSelectorFromString("beginDraggingSessionWithItems:\(name):source:")
+        guard let method = class_getInstanceMethod(NSView.self, selector) else { continue }
+        typealias Begin = @convention(c) (
+          NSView, Selector, [NSDraggingItem], NSObject, AnyObject
+        ) -> NSDraggingSession
+        let original = unsafeBitCast(method_getImplementation(method), to: Begin.self)
+        let replacement:
+          @convention(block) (NSView, [NSDraggingItem], NSObject, AnyObject) -> NSDraggingSession =
+            { view, items, origin, source in
+              let pointer =
+                isEvent
+                ? (origin as? NSEvent)?.locationInWindow
+                : (origin as? NSGestureRecognizer)?.location(in: nil)
+              if let item = items.first, let pointer, let picture = item.imageComponents?.first {
+                let row = view.convert(item.draggingFrame, to: nil)
+                carried = (picture.frame.offsetBy(dx: row.minX, dy: row.minY), pointer)
+              }
+              return original(view, selector, items, origin, source)
+            }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
       }
-      mouse(.leftMouseUp, 940, 340)
-      await settle()
+    }()
+
+    private func show(_ view: some View) async {
+      window.contentView = HostView(
+        rootView: view.environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.6)
+    }
+    func testPickingATaskInFocus() async throws {
+      let project = store.data.projects[0]
+      store.screen = .focus
+      await show(FocusScreen())
+      image("focus-timer")
+      store.chooseFocus(in: FocusPlace(projectID: project.id))
+      await settle(0.6)
+      image("focus-pick")
+      let first = try XCTUnwrap(store.current)
+      await type(" ")
+      XCTAssertTrue(store.running, "The space bar belongs to the timer only")
+      XCTAssertEqual(store.current?.id, first.id)
+      // The field at the bottom.
+      await click(250, 857)
+      await type("Read notes\r")
+      let added = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(added.title, "Read notes")
+      XCTAssertEqual(added.groupID, project.groups[0].id)
+      XCTAssertEqual(store.current?.id, first.id)
+      image("focus-added")
+      await type("\r")
+      XCTAssertEqual(store.current?.id, added.id, "Return without a title starts it")
+      XCTAssertFalse(store.choosing)
+      await type(" ")
+      XCTAssertFalse(store.running)
+      store.complete()
+      await settle(0.6)
+      image("focus-completed")
+      window.setContentSize(NSSize(width: 848, height: 680))
+      store.start(first)
+      await settle(0.6)
+      image("focus-small")
+    }
+    func testPickingATime() async throws {
+      await click(1000, 340)
+      XCTAssertNotNil(popover)
+      image("time-closed")
+      // Add time, below the title.
+      let height = try XCTUnwrap(popover).frame.height
+      try await clickPopover(80, 95)
+      await settle(0.4)
+      image("time-options")
+      XCTAssertGreaterThan(try XCTUnwrap(popover).frame.height, height + 100)
+      try await clickPopover(80, 126)
+      image("time-picked")
+      await click(500, 860)
       let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
-      XCTAssertEqual(PlanDrag.item, .task(task.id))
+      XCTAssertNotNil(task.start)
+    }
+    /// Points from the top left of the open popover.
+    private func clickPopover(_ x: CGFloat, _ y: CGFloat) async throws {
+      let popover = try XCTUnwrap(popover)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        NSApp.postEvent(
+          NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: x, y: popover.frame.height - y), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+        await settle(0.05)
+      }
+      await settle()
+    }
+
+    func testSidePanelRowsCanBePickedUp() async throws {
+      _ = Self.watchDrags
+      let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
+      // Near the top and near the bottom of the row.
+      for y in [CGFloat(325), 355] {
+        Self.carried = nil
+        PlanDrag.item = nil
+        // The system does not track the pointer for an inactive app, so tell the view directly.
+        window.contentView?.mouseMoved(
+          with: NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        await settle(0.1)
+        mouse(.leftMouseDown, 1000, y)
+        await settle(0.05)
+        for x in stride(from: 995, through: 940, by: -5) {
+          mouse(.leftMouseDragged, CGFloat(x), y)
+          await settle(0.02)
+        }
+        mouse(.leftMouseUp, 940, y)
+        await settle(0.6)
+        XCTAssertEqual(PlanDrag.item, .task(task.id))
+        let carried = try XCTUnwrap(Self.carried)
+        XCTAssertEqual(
+          carried.frame.maxY - carried.pointer.y, 38, accuracy: 4, "Stays above the pointer")
+      }
       PlanDrag.item = nil
     }
     func testTimeBlockOpensMovesAndResizes() async throws {
@@ -596,7 +708,9 @@
       // Plan a time, then go on typing in the same title.
       await click(156, 257)
       image("outline-time")
-      XCTAssertNotNil(popover)
+      XCTAssertNil(task("A")?.start)
+      try await clickPopover(80, 60)
+      image("outline-time-picked")
       await click(400, 700)
       XCTAssertNil(popover)
       XCTAssertNotNil(task("A")?.start)
@@ -611,7 +725,7 @@
       image("outline-new")
       await click(156, 341)
       image("outline-new-time")
-      XCTAssertNotNil(popover)
+      try await clickPopover(80, 60)
       await click(400, 700)
       await type("3")
       await click(400, 700)

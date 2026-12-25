@@ -49,6 +49,70 @@ extension Store {
   }
 }
 
+/// What the pointer carries. It floats above it, so that the time below stays visible.
+private struct PlanDragChip: View {
+  let store: Store
+  let item: PlanDrag
+  /// Where the pointer is, seen from the middle of the row.
+  let point: CGPoint
+  private static let height: CGFloat = 26
+  private static let gap: CGFloat = 12
+  var body: some View {
+    if let (title, hue) = store.look(item) {
+      let y = point.y - Self.gap - Self.height / 2
+      Text(title).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(hue.ink)
+        .padding(.horizontal, 10).frame(height: Self.height)
+        .background(hue.tint, in: RoundedRectangle(cornerRadius: 7))
+        .frame(maxWidth: 220)
+        // The system puts the middle of this picture over the middle of the row.
+        .padding(point.x > 0 ? .leading : .trailing, 2 * abs(point.x))
+        .padding(y > 0 ? .top : .bottom, 2 * abs(y)).fixedSize()
+    }
+  }
+}
+
+private struct PlanDraggable: ViewModifier {
+  @Environment(Store.self) private var store
+  let item: PlanDrag
+  let provider: () -> NSItemProvider
+  @State private var size = CGSize.zero
+  @State private var pointer: CGPoint?
+  @State private var drags = 0
+  func body(content: Content) -> some View {
+    content
+      .onGeometryChange(for: CGSize.self) {
+        $0.size
+      } action: {
+        size = $0
+      }
+      // The picture is drawn before the drag begins, so it has to follow the pointer until then.
+      .onContinuousHover { phase in
+        guard case .active(let point) = phase else { return }
+        // A few points more or less make no difference.
+        let near = CGPoint(x: (point.x / 4).rounded() * 4, y: (point.y / 4).rounded() * 4)
+        if pointer != near { pointer = near }
+      }
+      .onDrag {
+        // SwiftUI asks only once what is dragged, until something changes.
+        Task { @MainActor in drags += 1 }
+        return provider()
+      } preview: { [drags] in
+        PlanDragChip(
+          store: store, item: item,
+          point: pointer.map { CGPoint(x: $0.x - size.width / 2, y: $0.y - size.height / 2) }
+            ?? .zero
+        ).id(drags)
+      }
+  }
+}
+
+extension View {
+  /// Can be picked up and dropped on the calendar.
+  func planDrag(_ item: PlanDrag, provider: (() -> NSItemProvider)? = nil) -> some View {
+    modifier(PlanDraggable(item: item, provider: provider ?? { .planItem(item) }))
+  }
+}
+
 /// Lets tasks, groups and projects be dropped on the visible days.
 struct PlanDrop: DropDelegate {
   let store: Store
@@ -165,12 +229,10 @@ struct TimeBlockPopover: View {
         HStack {
           Button("Delete", role: .destructive) { remove() }
           Spacer()
-          if let task = tasks.first {
-            Button("Start focus") {
-              editor.close(in: store)
-              store.focus(on: task)
-            }.buttonStyle(FocusButtonStyle()).help("Start with " + task.title)
-          }
+          Button("Start focus") {
+            editor.close(in: store)
+            store.focus(on: block)
+          }.buttonStyle(FocusButtonStyle()).help("Choose what to work on")
         }
       }.font(.system(size: 13)).padding(14).frame(width: 320)
     }
