@@ -131,6 +131,16 @@ nonisolated struct Journal: Codable, Equatable {
   var hiddenReminders: Set<String> = []
 }
 nonisolated extension Journal {
+  /// Logs time. If another device already logged the same stretch, the longer one counts.
+  mutating func add(_ entries: [Entry]) {
+    for entry in entries {
+      if let i = log.lastIndex(where: { $0.id == entry.id }) {
+        if entry.seconds > log[i].seconds { log[i] = entry }
+      } else {
+        log.append(entry)
+      }
+    }
+  }
   private enum OldKeys: String, CodingKey { case syncEnabled }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -185,6 +195,8 @@ struct AppClock {
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
   @ObservationIgnored var agendaCache: AgendaCache?
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
+  /// Seconds per entry, from the same moment as `logTotals`.
+  @ObservationIgnored private var logged: [UUID: Double] = [:]
   var screen: Screen = .overview
   private(set) var now: Date
   let calendar: Calendar
@@ -238,7 +250,9 @@ struct AppClock {
   }
   /// False while the timer was started on another device.
   var ownsTimer: Bool { data.session?.device.map { $0 == database?.device } ?? true }
+  /// The day of the last backup.
   @ObservationIgnored var lastBackup: Date?
+  @ObservationIgnored var nextBackup = Date.distantPast
   /// Gaps longer than this are not counted until the user confirms them.
   static let awayLimit: Double = 600
   @ObservationIgnored private var seen = Date.distantPast
@@ -256,7 +270,7 @@ struct AppClock {
     if running, ownsTimer, date.timeIntervalSince(data.session?.seen ?? .distantPast) >= 60 {
       data.session?.seen = date
     }
-    if lastBackup != today { backUp() }
+    if lastBackup != today, now >= nextBackup { backUp() }
   }
   /// Saves the time up to the gap and holds the timer until the user answers.
   private func stepAway(at date: Date) {
@@ -264,7 +278,7 @@ struct AppClock {
     let start = max(since, date)
     now = start
     var next = data
-    next.log += entries()
+    next.add(entries())
     s.elapsed += start.timeIntervalSince(since)
     s.since = nil
     s.awaySince = start
@@ -356,7 +370,7 @@ struct AppClock {
     tick()
     guard var s = data.session, let since = s.since else { return }
     var next = data
-    next.log += entries()
+    next.add(entries())
     s.elapsed += live
     s.since = pause ? nil : max(since, now)
     s.seen = now
@@ -387,7 +401,10 @@ struct AppClock {
     let days = totals()[id]
     let saved = day.map { days?[$0] ?? 0 } ?? days?.values.reduce(0, +) ?? 0
     guard data.session?.taskID == id else { return saved }
-    return entries().filter { day == nil || $0.day == day }.reduce(saved) { $0 + $1.seconds }
+    return entries().filter { day == nil || $0.day == day }.reduce(saved) {
+      // Another device may have logged a part of it already.
+      $0 + max(0, $1.seconds - (logged[$1.id] ?? 0))
+    }
   }
   private func totals() -> [UUID: [Date: Double]] {
     let log = data.log  // Read first so views keep observing the data when the cache is warm.
@@ -399,6 +416,7 @@ struct AppClock {
       starts[entry.day] = day
       result[entry.taskID, default: [:]][day, default: 0] += entry.seconds
     }
+    logged = Dictionary(log.map { ($0.id, $0.seconds) }, uniquingKeysWith: max)
     logTotals = result
     return result
   }

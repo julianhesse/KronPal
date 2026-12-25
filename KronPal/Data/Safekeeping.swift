@@ -18,16 +18,17 @@ extension Store {
   }
   /// Keeps one backup per day, with everything as it was when the app first ran that day.
   func backUp() {
-    guard let database else { return }
-    lastBackup = today
+    guard let database, !data.projects.isEmpty || !data.tasks.isEmpty || !data.notes.isEmpty
+    else { return }
     do {
       let name = database.format.day(now) + ".json"
-      guard !data.projects.isEmpty || !data.tasks.isEmpty || !data.notes.isEmpty,
-        !backups.contains(where: { $0.lastPathComponent == name })
-      else { return }
-      try writeBackup(name)
+      if !backups.contains(where: { $0.lastPathComponent == name }) { try writeBackup(name) }
+      lastBackup = today
       backupError = nil
-    } catch { backupError = error.localizedDescription }
+    } catch {
+      nextBackup = now.addingTimeInterval(600)
+      backupError = error.localizedDescription
+    }
   }
   private func writeBackup(_ name: String) throws {
     guard let database, let backupFolder else { return }
@@ -62,6 +63,13 @@ extension Store {
     next.assistant = data.assistant
     next.dragScrollSpeed = data.dragScrollSpeed
     next.unlinkLostReminders(Set(next.tasks.map(\.id)))
+    // Merging keeps the longer version of an entry, so a corrected one has to be a new entry.
+    let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for i in next.log.indices {
+      if let old = logged[next.log[i].id], old.seconds > next.log[i].seconds {
+        next.log[i].id = UUID()
+      }
+    }
     try database.commit(next)
     show(next)
   }
@@ -100,6 +108,7 @@ extension Store {
       let old = data.session
       let timerChanged = try database.merge(records)
       var next = keepingDraft(try database.load())
+      var isLogging = false
       // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
       if let old, old.since != nil, ownsTimer,
         next.session?.taskID != old.taskID || next.session?.since != old.since
@@ -107,11 +116,12 @@ extension Store {
         var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
         // Finished before it was started here, so all of the time was spent afterwards.
         if !timerChanged, let since = old.since, let time = end, time <= since { end = nil }
-        let known = Set(next.log.map(\.id))
-        next.log += entries(until: min(now, end ?? now)).filter { !known.contains($0.id) }
-        next.repair()
+        next.add(entries(until: min(now, end ?? now)))
+        isLogging = true
       }
       data = next
+      // Loading it again takes out what overlaps, which must not be saved itself.
+      if isLogging, save() { data = keepingDraft(try database.load()) }
       if case .project(let id) = screen, project(id) == nil { screen = .overview }
       if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
     } catch { errorMessage = error.localizedDescription }
@@ -279,11 +289,24 @@ extension Journal {
     try disk.createDirectory(at: projects, withIntermediateDirectories: true)
     // Files in there that we did not make are left alone.
     let marker = Data("---\nkronpal_id: ".utf8)
-    var files = files
-    for path in files.keys where path.hasPrefix("projects/") {
+    func isForeign(_ path: String) -> Bool {
       let url = folder.appending(path: path)
-      guard let there = try? Data(contentsOf: url), !there.starts(with: marker) else { continue }
-      files[path.dropLast(3) + " (KronPal).md"] = files.removeValue(forKey: path)
+      guard disk.fileExists(atPath: url.path) else { return false }
+      return (try? Data(contentsOf: url))?.starts(with: marker) != true
+    }
+    let wanted = files
+    var files = wanted
+    // Most Mac disks do not tell upper from lower case.
+    var used = Set(wanted.keys.map { $0.lowercased() })
+    for path in wanted.keys.sorted() where path.hasPrefix("projects/") && isForeign(path) {
+      var name = path
+      var n = 1
+      while used.contains(name.lowercased()) || isForeign(name) {
+        name = path.dropLast(3) + (n == 1 ? " (KronPal).md" : " (KronPal \(n)).md")
+        n += 1
+      }
+      used.insert(name.lowercased())
+      files[name] = files.removeValue(forKey: path)
     }
     // Outlines of projects that were renamed or deleted.
     for url in try disk.contentsOfDirectory(at: projects, includingPropertiesForKeys: nil)

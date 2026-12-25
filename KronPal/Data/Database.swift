@@ -236,11 +236,12 @@ final class Database {
 
   /// Saves what changed since the last time, all of it or nothing. Tasks in `replaced` continue
   /// under another ID, so their old rows go away without a trace.
-  func commit(_ new: Journal, replaced: Set<UUID> = []) throws {
+  func commit(_ journal: Journal, replaced: Set<UUID> = []) throws {
     // SQLite would keep writing to a deleted file without complaining.
     guard FileManager.default.fileExists(atPath: url.path) else {
       throw DataError("The file with your data is missing.")
     }
+    let new = journal
     var old = saved
     old.tasks.removeAll { replaced.contains($0.id) }
     var positions = positions
@@ -295,7 +296,7 @@ final class Database {
             } else {
               try write(table, id, old, new, position: moved[id], stamp: mark, date)
             }
-          } else if let old, !(try forgetImport(table, old, keep: isHidden(old))) {
+          } else if let old, !(try forgetImport(table, old, journal)) {
             try save(table, id, ["deleted_at": .text(DateFormat.instant(date))], stamp: mark())
           }
         }
@@ -313,9 +314,6 @@ final class Database {
     saved = new
     self.positions = positions
     self.clock = clock
-    func isHidden(_ row: Row) -> Bool {
-      row["reminder_key"].text.map(new.hiddenReminders.contains) == true
-    }
   }
 
   /// Reminders are imported by each device itself. As long as the user did nothing with one here, it
@@ -397,9 +395,14 @@ final class Database {
       [.text(table.name), .text(id)])
   }
   /// Removes an unused copy of a reminder that is gone from Apple Reminders or not wanted here.
-  /// False if the user deleted it, which has to be remembered.
-  private func forgetImport(_ table: Table, _ row: Row, keep: Bool) throws -> Bool {
-    guard table.name == "task", !keep, isCopy(row) else { return false }
+  /// False if the deletion has to be remembered, because the user did it or other devices know the
+  /// task. Turning off its list only concerns this device, though.
+  private func forgetImport(_ table: Table, _ row: Row, _ new: Journal) throws -> Bool {
+    guard table.name == "task", isCopy(row), let key = row["reminder_key"].text,
+      !new.hiddenReminders.contains(key)
+    else { return false }
+    let isWanted = new.sync.includes(.reminders, row["reminder_list_id"].text)
+    guard try !isWanted || record(table, row.id)?.isBase == true else { return false }
     try forget(row.id)
     return true
   }
@@ -501,6 +504,16 @@ final class Database {
           guard let value = remote.values[column.name].flatMap(column.cast) else { continue }
           let theirs = remote.stamp(column.name)
           let kept = local?.values[column.name] ?? .null
+          // Two devices can see different parts of the same stretch of work. The longer one counts.
+          if column.name == table.growing, local != nil, value != kept {
+            if (value.real ?? 0) > (kept.real ?? 0) {
+              values[column.name] = value
+            } else {
+              isNewer = true
+            }
+            stamps[column.name] = max(mine, theirs)
+            continue
+          }
           if local == nil || theirs > mine || (theirs == mine && value.rank > kept.rank) {
             values[column.name] = value
             stamps[column.name] = theirs

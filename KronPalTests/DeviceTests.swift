@@ -242,6 +242,74 @@ import XCTest
     XCTAssertEqual(a.store.invested(write.id), 4200, accuracy: 0.1)
     XCTAssertEqual(b.store.invested(write.id), 4200, accuracy: 0.1)
   }
+  func testLongerObservationOfTheSameWorkCounts() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 60
+    a.store.tick()
+    b.date += 60
+    try sync(a, b)
+    // Paused on the other device while this one sleeps and later notices the gap.
+    b.date += 240
+    b.store.pause()
+    a.date += 3600
+    b.date += 3360
+    a.store.tick()
+    try sync(a, b)
+    for device in [a, b] {
+      XCTAssertEqual(device.store.invested(write.id), 300)
+      XCTAssertNil(device.store.awaySince)
+    }
+    XCTAssertEqual(a.rows, b.rows)
+    // A correction by importing still counts, also elsewhere.
+    var fixed = a.store.data
+    fixed.log[0].seconds = 100
+    let file = folder.appending(path: "fixed.json")
+    try Portable.encode(fixed, a.database.format).write(to: file)
+    try a.store.importFile(file)
+    try sync(a, b)
+    XCTAssertEqual(a.store.invested(write.id), 100)
+    XCTAssertEqual(b.store.invested(write.id), 100)
+  }
+  func testLoggedTimeCanArriveBeforeTheTimer() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    try sync(a, b)
+    a.date += 60
+    b.date += 60
+    b.store.pause()
+    let records = try b.database.outgoing()
+    a.store.receive(records.filter { $0.table == "time_entry" })
+    XCTAssertEqual(a.store.invested(write.id), 60)
+    a.date += 30
+    a.store.pause()
+    XCTAssertEqual(a.store.invested(write.id), 90)
+    XCTAssertEqual(a.store.data.log.count, 1)
+    let format = a.database.format
+    XCTAssertNoThrow(try Portable.decode(Portable.encode(a.store.data, format), format))
+    try sync(a, b)
+    XCTAssertEqual(b.store.invested(write.id), 90)
+    XCTAssertEqual(a.rows, b.rows)
+  }
+  func testDeletedReminderIsAlsoRemovedElsewhere() async throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    a.reminders.reminders = [WorkItem(title: "Milk", touched: start, reminderID: "milk")]
+    await a.store.connect(.reminders)
+    let milk = a.store.data.tasks[0]
+    a.store.assign(milk, projectID: project.id, groupID: nil)
+    try sync(a, b)
+    a.store.assign(milk, projectID: nil, groupID: nil)
+    a.reminders.reminders = []
+    await a.store.refreshConnection()
+    try sync(a, b)
+    XCTAssertTrue(a.store.data.tasks.isEmpty)
+    XCTAssertTrue(b.store.data.tasks.isEmpty)
+    XCTAssertEqual(try b.database.deletions().map(\.title), ["Milk"])
+  }
   func testTimerCanArriveBeforeItsTask() throws {
     let (a, b) = (device("a"), device("b"))
     let write = a.store.addTask("Write")
@@ -359,7 +427,7 @@ import XCTest
       for _ in 0..<60 {
         let i = Int.random(in: 0..<3, using: &random)
         let device = devices[i]
-        device.date += Double.random(in: 0...90, using: &random)
+        device.date += Double.random(in: 0...700, using: &random)
         change(device.store, &random)
         if Int.random(in: 0..<4, using: &random) == 0 { try collect(i) }
         if Int.random(in: 0..<4, using: &random) == 0, !inbox[i].isEmpty {
@@ -396,7 +464,7 @@ import XCTest
   private func change(_ store: Store, _ random: inout Seeded) {
     let task = store.data.tasks.randomElement(using: &random)
     let project = store.data.projects.randomElement(using: &random)
-    switch Int.random(in: 0..<14, using: &random) {
+    switch Int.random(in: 0..<16, using: &random) {
     case 0:
       store.data.projects.append(
         Project(name: "P", color: .blue, groups: [TaskGroup(name: "1"), TaskGroup(name: "2")]))
@@ -410,6 +478,7 @@ import XCTest
     case 9: if let task { store.assign(task, projectID: project?.id, groupID: nil) }
     case 10: if let task { store.start(task) }
     case 11: if let task { store.toggleDone(task) }
+    case 13, 14: store.toggleTimer()
     case 12: if Bool.random(using: &random) { store.undo() } else { store.redo() }
     default:
       if let other = store.data.tasks.randomElement(using: &random), let task {

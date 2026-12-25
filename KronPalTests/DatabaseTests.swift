@@ -267,6 +267,10 @@ import XCTest
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","deadline":"soon"}]}"#, "soon"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","estimate_minutes":1e18}]}"#, "range"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","id":"1"}]}"#, "UUID"),
+      (
+        #"{"format":"kronpal","version":1,"task_group":[{"name":"A","project_id":"\#(UUID())"}]}"#,
+        "project is not in the file"
+      ),
     ] {
       try Data(text.utf8).write(to: file)
       XCTAssertThrowsError(try store.importFile(file)) {
@@ -280,6 +284,20 @@ import XCTest
     ).write(to: file)
     try store.importFile(file)
     XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B"])
+  }
+  func testFirstWorkOfTheDayIsBackedUp() throws {
+    var date = Date()
+    let store = Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
+    let blocked = folder.appending(path: "Backups")
+    try Data().write(to: blocked)
+    store.addTask("A")
+    store.tick()
+    XCTAssertNotNil(store.backupError)
+    try FileManager.default.removeItem(at: blocked)
+    date += 601
+    store.tick()
+    XCTAssertNil(store.backupError)
+    XCTAssertEqual(store.backups.count, 1)
   }
   func testBackupsOncePerDay() throws {
     var date = Date()
@@ -342,12 +360,15 @@ import XCTest
     XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal 2", "Our own folder is used again")
     // A file the user put where an outline would go.
     let home = target.appending(path: "projects/Home.md")
+    let second = target.appending(path: "projects/Home (KronPal).md")
     try mine.write(to: home)
+    try mine.write(to: second)
     for _ in 0..<2 {
       try OpenFolder.write(files, to: target)
       XCTAssertEqual(try Data(contentsOf: home), mine)
+      XCTAssertEqual(try Data(contentsOf: second), mine)
       XCTAssertEqual(
-        try Data(contentsOf: target.appending(path: "projects/Home (KronPal).md")),
+        try Data(contentsOf: target.appending(path: "projects/Home (KronPal 2).md")),
         files["projects/Home.md"])
     }
   }

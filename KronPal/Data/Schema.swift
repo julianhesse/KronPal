@@ -28,6 +28,8 @@ nonisolated struct Table {
   var ordered = false
   /// Fields only make sense together, so the newest version of the row wins as a whole.
   var whole = false
+  /// Never gets smaller when merging, whatever is newer.
+  var growing: String?
 
   /// Everything two devices exchange.
   var shared: [Column] {
@@ -88,7 +90,7 @@ nonisolated enum Schema {
     columns: [
       Column(name: "task_id", kind: .text), Column(name: "day", kind: .text),
       Column(name: "started_at", kind: .text), Column(name: "seconds", kind: .real),
-    ], whole: true)
+    ], whole: true, growing: "seconds")
   static let timer = Table(
     name: "timer",
     columns: [

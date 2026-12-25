@@ -61,6 +61,11 @@ nonisolated enum Portable {
         return row
       }
     }
+    let projects = Set((rows["project"] ?? []).map(\.id))
+    for (i, group) in (rows["task_group"] ?? []).enumerated() {
+      guard let id = group["project_id"].text.flatMap(UUID.init), projects.contains(id.uuidString)
+      else { throw DataError("task_group \(i + 1): its project is not in the file.") }
+    }
     return Journal(rows, format)
   }
 
