@@ -29,10 +29,10 @@ struct ContentView: View {
               switch next {
               case .task(let task):
                 Text("Next: " + task.title + day)
-                PillButton(title: "Start", fill: KP.focus, ink: .black) {
-                  store.start(task)
-                  store.screen = .focus
-                }
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: task) }
+              case .block(let block, let name):
+                Text("Next: " + name + day)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: block) }
               case .event(let event):
                 Text("Next: " + event.title + (today ? " at " + KP.time(event.start) : day))
                 if store.leaveTime(event) < event.start {
@@ -117,10 +117,7 @@ struct Sidebar: View {
     _ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil,
     count: Int? = nil
   ) -> some View {
-    Button {
-      store.screen = screen
-    } label: {
-      HStack(spacing: 10) {
+    HStack(spacing: 10) {
         if let icon {
           Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(
             store.screen == screen ? KP.focus : .white
@@ -139,11 +136,14 @@ struct Sidebar: View {
       }.padding(.horizontal, 9).frame(height: 32).background(
         store.screen == screen ? KP.control : .clear, in: RoundedRectangle(cornerRadius: 8)
       ).contentShape(Rectangle())
-    }
+      // Not a button, because a button would swallow the drag.
+      .onTapGesture { store.screen = screen }
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityAction { store.screen = screen }
   }
   var body: some View {
     VStack(spacing: 2) {
-      row("Overview", .overview, "calendar")
+      row("Overview", .overview, "calendar").modifier(OpensCalendar())
       let waiting = store.inbox.openCount
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
       row("Focus", .focus, "timer")
@@ -165,7 +165,10 @@ struct Sidebar: View {
             let open = store.data.tasks.count {
               $0.projectID == p.id && $0.parentID == nil && !$0.done
             }
-            row(p.name, .project(p.id), nil, p, count: open).contextMenu {
+            row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
+              .contextMenu {
+              Button("Start focus…") { store.chooseFocus(in: FocusPlace(projectID: p.id)) }
+              Button("Reserve time") { store.reserveAndShow(p.id) }
               Button("Delete project…", role: .destructive) { deleting = p }
             }
           }

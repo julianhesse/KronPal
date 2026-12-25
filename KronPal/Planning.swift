@@ -11,6 +11,8 @@ struct Move {
   let target: Date
   /// False when the day stays over its limit after this move.
   var clears = true
+  /// Minutes the day gets back.
+  var relief = 0
 }
 struct ProgressSummary {
   let total: Int, done: Int, estimate: Int
@@ -20,22 +22,26 @@ struct ProgressSummary {
 enum AgendaItem: Identifiable {
   case task(WorkItem)
   case event(Appointment)
+  case block(TimeBlock, name: String)
   var id: UUID {
     switch self {
     case .task(let t): t.id
     case .event(let e): e.id
+    case .block(let b, _): b.id
     }
   }
   var start: Date {
     switch self {
     case .task(let t): t.start!
     case .event(let e): e.start
+    case .block(let b, _): b.start
     }
   }
   var end: Date {
     switch self {
     case .task(let t): start.addingTimeInterval(Double(t.minutes) * 60)
     case .event(let e): e.end
+    case .block(let b, _): b.end
     }
   }
 }
@@ -78,7 +84,8 @@ extension Store {
     if let agendaCache { return agendaCache }
     let all =
       (journal.tasks.filter { $0.start != nil }.map(AgendaItem.task)
-      + journal.events.map(AgendaItem.event)).sorted { $0.start < $1.start }
+      + journal.events.map(AgendaItem.event)
+      + journal.blocks.map { .block($0, name: journal.name(of: $0)) }).sorted { $0.start < $1.start }
     var days: [Date: [AgendaItem]] = [:]
     for item in all {
       var cursor = day(0, from: item.start)
@@ -99,6 +106,7 @@ extension Store {
       switch item {
       case .task(let t): return !t.done && t.id != focused && t.id != draftID
       case .event(let e): return !e.allDay && e.kind == .event
+      case .block(let b, _): return !openTasks(in: b).isEmpty
       }
     }
   }
@@ -131,7 +139,14 @@ extension Store {
     let focused = current
     let soon = eventSoon.map(AgendaItem.event)
     let late = openTasks(in: agenda(on: today), from: today).map(AgendaItem.task)
-    let rest = (late + upcoming).filter { item in
+    let cutoff = minute
+    // Time set aside that is running now, as long as something is left to do in it.
+    let running = agenda(on: today).filter { item in
+      guard case .block(let block, _) = item else { return false }
+      return block.start <= cutoff && block.end > cutoff && !openTasks(in: block).isEmpty
+    }
+    let due = running.isEmpty ? late : (late + running).sorted { $0.start < $1.start }
+    let rest = (due + upcoming).filter { item in
       guard case .task(let task) = item else { return item.id != soon?.id }
       guard let focused else { return true }
       // Focus already shows the steps of the current task.
@@ -143,17 +158,35 @@ extension Store {
   }
   var next: AgendaItem? { nextItems.first }
   /// The task that can be started now, nil when an event comes first.
-  var nextTask: WorkItem? { if case .task(let task) = next { task } else { nil } }
+  var nextTask: WorkItem? {
+    switch next {
+    case .task(let task): task
+    case .block(let block, _): openTasks(in: block).first
+    case .event, nil: nil
+    }
+  }
+  /// Time that is running stands for its first task.
+  func nextTitle(_ item: AgendaItem) -> String {
+    guard case .block(let block, _) = item, block.start <= minute,
+      let task = openTasks(in: block).first
+    else { return item.label }
+    return task.title
+  }
   func leaveTime(_ event: Appointment) -> Date {
     data.events.first { $0.kind == .travel && $0.end == event.start }?.start ?? event.start
   }
-  func capacity(on date: Date) -> Capacity {
+  /// Things at the same time count once, such as tasks planned inside time set aside for them.
+  func capacity(on date: Date, without id: UUID? = nil) -> Capacity {
     let begin = day(0, from: date)
     let end = day(1, from: date)
     var seconds: Double = 0
-    for item in agenda(on: date) {
+    var counted = begin
+    for item in agenda(on: date) where item.id != id {
       if case .event(let e) = item, e.kind == .rest || e.allDay { continue }
-      seconds += min(item.end, end).timeIntervalSince(max(item.start, begin))
+      let until = min(item.end, end)
+      guard until > counted else { continue }
+      seconds += until.timeIntervalSince(max(item.start, counted))
+      counted = until
     }
     return Capacity(minutes: Int(seconds / 60), limit: (data.closeMinute - data.openMinute) * 4 / 5)
   }
@@ -162,29 +195,34 @@ extension Store {
     let load = capacity(on: base)
     guard load.over, !data.dismissed.contains(base), base >= today else { return nil }
     let focused = data.session?.taskID
+    // Moving a task away only helps as far as nothing else fills its time.
     let candidates = data.tasks.filter { t in
       !t.done && t.id != focused
         && t.start.map { calendar.isDate($0, inSameDayAs: base) } == true
-    }
+    }.map { (task: $0, relief: load.minutes - capacity(on: base, without: $0.id).minutes) }
+      .filter { $0.relief > 0 }
     // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
-    let clearing = candidates.filter { $0.minutes >= load.excess }.sorted { $0.start! > $1.start! }
-    let partial = candidates.filter { $0.minutes < load.excess }.sorted { $0.minutes > $1.minutes }
+    let clearing = candidates.filter { $0.relief >= load.excess }
+      .sorted { $0.task.start! > $1.task.start! }
+    let partial = candidates.filter { $0.relief < load.excess }.sorted { $0.relief > $1.relief }
     return move(clearing, from: base, clears: true) ?? move(partial, from: base, clears: false)
   }
-  private func move(_ candidates: [WorkItem], from base: Date, clears: Bool) -> Move? {
+  private func move(
+    _ candidates: [(task: WorkItem, relief: Int)], from base: Date, clears: Bool
+  ) -> Move? {
     guard !candidates.isEmpty else { return nil }
     // Past the last scheduled item the next day is completely free.
     let last = max(base, agenda.map(\.end).max() ?? base)
     var target = day(1, from: base)
     while target <= day(1, from: last) {
       let capacity = capacity(on: target)
-      for t in candidates where t.minutes + capacity.minutes <= capacity.limit {
+      for (t, relief) in candidates where t.minutes + capacity.minutes <= capacity.limit {
         if let deadline = t.deadline, day(0, from: deadline) <= target { continue }
         let time = calendar.dateComponents([.hour, .minute], from: t.start!)
         if let start = calendar.date(
           bySettingHour: time.hour!, minute: time.minute!, second: 0, of: target)
         {
-          return Move(task: t, target: start, clears: clears)
+          return Move(task: t, target: start, clears: clears, relief: relief)
         }
       }
       target = day(1, from: target)
@@ -220,6 +258,7 @@ extension Store {
       !$0.done && (($0.deadline ?? .distantFuture) < day || $0.touched <= stale)
     }
   }
+  /// Due today first, then everything without a time, what was touched last at the top.
   var anytime: [WorkItem] {
     let flagged = Set(attention.map(\.id))
     let focused = data.session?.taskID
@@ -227,6 +266,8 @@ extension Store {
       !t.done && t.start == nil && (t.parentID == nil || t.deadline != nil) && t.id != focused
         && !flagged.contains(t.id)
         && (t.deadline == nil || calendar.isDate(t.deadline!, inSameDayAs: today))
+    }.sorted {
+      ($0.deadline == nil ? 1 : 0, $1.touched) < ($1.deadline == nil ? 1 : 0, $0.touched)
     }
   }
   func projectSeconds(_ id: UUID, on date: Date? = nil) -> Double {

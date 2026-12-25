@@ -36,7 +36,6 @@ final class Database {
     try sql.run("PRAGMA journal_mode = WAL")
     if version == 0 {
       try sql.transaction {
-        for table in Schema.tables { try sql.run(table.sql) }
         try sql.run(
           """
           CREATE TABLE calendar_cache (id TEXT PRIMARY KEY NOT NULL, title TEXT, start TEXT,
@@ -51,6 +50,8 @@ final class Database {
         try sql.run("PRAGMA user_version = \(Schema.version)")
       }
     }
+    // Also adds tables that are newer than the file. Older versions of the app ignore them.
+    try sql.transaction { for table in Schema.tables { try sql.run(table.sql) } }
     if let known = try deviceSetting("device_id") {
       device = known
     } else {
@@ -207,6 +208,7 @@ final class Database {
         Schema.project, old.projects, new.projects, id: { $0.id.uuidString }, row: format.row),
       groups,
       compare(Schema.task, old.tasks, new.tasks, id: { $0.id.uuidString }, row: format.row),
+      compare(Schema.block, old.blocks, new.blocks, id: { $0.id.uuidString }, row: format.row),
       compare(Schema.note, old.notes, new.notes, id: { $0.id.uuidString }, row: format.row),
       compare(Schema.time, old.log, new.log, id: { $0.id.uuidString }, row: format.row),
       compare(
@@ -557,7 +559,9 @@ final class Database {
     let date: Date
   }
   static let keepsDeletedFor: Double = 30 * 86400
-  private static let restorable = [Schema.project, Schema.group, Schema.task, Schema.note, Schema.time]
+  private static let restorable = [
+    Schema.project, Schema.group, Schema.task, Schema.block, Schema.note, Schema.time,
+  ]
 
   func deletions() throws -> [Deletion] {
     var found: [String: (titles: [String], count: Int, date: Date)] = [:]

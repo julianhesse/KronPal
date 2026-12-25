@@ -248,10 +248,19 @@ struct DoneMark: View {
   let color: Color
   var size: CGFloat = 16
   var weight = Font.Weight.regular
+  /// Share of the subtasks that are done, drawn along the circle. Nil without subtasks.
+  var part: Double?
   @State private var hover = false
   var body: some View {
     ZStack {
-      Image(systemName: "circle").opacity(done ? 0 : 1)
+      Image(systemName: "circle").opacity(done ? 0 : (part ?? 0) > 0 ? 0.35 : 1).overlay {
+        if let part, part > 0, !done {
+          Circle().inset(by: size * 0.11).trim(from: 0, to: part)
+            .stroke(color, style: StrokeStyle(lineWidth: size * 0.15, lineCap: .round))
+            .rotationEffect(.degrees(-90))
+            .animation(KP.motion(.smooth(duration: 0.35)), value: part)
+        }
+      }
       Image(systemName: "checkmark").font(.system(size: size / 2, weight: .bold))
         .opacity(hover && !done ? 0.7 : 0)
       Image(systemName: "checkmark.circle.fill").scaleEffect(done ? 1 : 0.2).opacity(done ? 1 : 0)

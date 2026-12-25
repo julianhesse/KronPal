@@ -16,6 +16,13 @@ struct InlineEdit: Equatable {
       .trimmingCharacters(in: .whitespaces)
   }
 }
+extension TaskDraft {
+  /// For one of the little editors. Opening the deadline sets one.
+  init(_ task: WorkItem, detail: InlineEdit.Detail, store: Store) {
+    self.init(task, store: store)
+    if detail == .deadline { due = true }
+  }
+}
 /// What a key does while a title is being edited.
 enum InlineCommand {
   case next, indent, outdent, cancel, erase, up, down
@@ -106,13 +113,7 @@ extension ProjectDetail {
   }
   func openDetail(_ detail: InlineEdit.Detail) {
     guard let task = store.task(inline?.id) else { return }
-    var draft = TaskDraft(task, store: store)
-    if detail == .time, !draft.scheduled {
-      draft.length = draft.validEstimate ?? 30
-      draft.scheduled = true
-    }
-    if detail == .deadline { draft.due = true }
-    inline?.draft = draft
+    inline?.draft = TaskDraft(task, detail: detail, store: store)
     inline?.detail = detail
   }
   func closeDetail(save: Bool = true) {
@@ -190,7 +191,11 @@ extension ProjectDetail {
       },
       open: openDetail,
       close: { if inline?.id == task.id { closeDetail(save: $0) } },
-      end: { if inline?.id == task.id { endEditing() } },
+      end: {
+        guard inline?.id == task.id else { return }
+        endEditing()
+        if selected == task.id { selected = nil }
+      },
       showDetails: {
         endEditing()
         if let task = store.task(task.id) { details(task) }
@@ -218,14 +223,16 @@ private struct InlineTaskRow: View {
         end()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink)
+        DoneMark(done: task.done, color: hue.ink, part: store.stepCount(of: task)?.part)
       }.buttonStyle(PressStyle()).disabled(isNew).help(task.done ? "Reopen" : "Complete")
         .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
         title.frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
         ViewThatFits(in: .horizontal) {
-          chips(labels: true)
-          chips(labels: false)
+          TaskChips(
+            task: task, labels: true, edit: $edit, open: open, close: close, end: end)
+          TaskChips(
+            task: task, labels: false, edit: $edit, open: open, close: close, end: end)
         }
       }
       Button(action: showDetails) {
@@ -253,8 +260,94 @@ private struct InlineTaskRow: View {
         .onSubmit { perform(.next, nil) }
     #endif
   }
+}
+
+/// A selected task, with the same buttons as while its title is edited.
+struct SelectedTaskRow<Options: View>: View {
+  @Environment(Store.self) private var store
+  let task: WorkItem
+  /// Time left, once some was spent.
+  let trailing: String?
+  let edit: () -> Void
+  let deselect: () -> Void
+  let showDetails: () -> Void
+  @ViewBuilder let options: Options
+  /// Only holds what the little editors change.
+  @State private var state: InlineEdit
+
+  init(
+    task: WorkItem, trailing: String?, edit: @escaping () -> Void,
+    deselect: @escaping () -> Void, showDetails: @escaping () -> Void,
+    @ViewBuilder options: () -> Options
+  ) {
+    self.task = task
+    self.trailing = trailing
+    self.edit = edit
+    self.deselect = deselect
+    self.showDetails = showDetails
+    self.options = options()
+    _state = State(initialValue: InlineEdit(id: task.id, title: task.title))
+  }
+
+  var body: some View {
+    let count = store.stepCount(of: task)
+    let hue = store.color(task)
+    HStack(alignment: .top, spacing: 10) {
+      Button {
+        store.toggleDone(task)
+      } label: {
+        DoneMark(done: task.done, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help("Complete").accessibilityLabel("Complete " + task.title)
+      VStack(alignment: .leading, spacing: 8) {
+        Text(task.title).lineLimit(1)
+          .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+          chips(labels: true)
+          chips(labels: false)
+        }
+      }
+      if let trailing { Text(trailing).fixedSize() }
+      options
+      Button(action: showDetails) {
+        Image(systemName: "info.circle").font(.system(size: 16)).contentShape(Rectangle())
+      }.buttonStyle(.plain).help("All details").accessibilityLabel("All details")
+    }.font(.system(size: 14)).foregroundStyle(hue.ink)
+      .padding(.horizontal, 11).padding(.top, 7).padding(.bottom, 9)
+      .background(hue.tint, in: RoundedRectangle(cornerRadius: 10))
+      .onDisappear { close(save: true) }
+      #if os(macOS)
+        .background(
+          ClickAway(paused: state.detail != nil, action: deselect, doubleClick: edit))
+      #endif
+  }
 
   private func chips(labels: Bool) -> some View {
+    TaskChips(
+      task: task, labels: labels, edit: $state,
+      open: { detail in
+        state.draft = TaskDraft(task, detail: detail, store: store)
+        state.detail = detail
+      }, close: close, end: {})
+  }
+  private func close(save: Bool) {
+    guard let draft = state.draft else { return }
+    state.detail = nil
+    state.draft = nil
+    if save { draft.save(in: store) }
+  }
+}
+
+/// Buttons to plan, estimate, move and start a task.
+private struct TaskChips: View {
+  @Environment(Store.self) private var store
+  let task: WorkItem
+  let labels: Bool
+  @Binding var edit: InlineEdit
+  let open: (InlineEdit.Detail) -> Void
+  let close: (_ save: Bool) -> Void
+  let end: () -> Void
+
+  var body: some View {
     HStack(spacing: 6) {
       Button {
         open(.time)
@@ -269,7 +362,10 @@ private struct InlineTaskRow: View {
         chip(
           task.deadline == nil ? "flag" : "flag.fill",
           labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
-      }.help("Deadline").accessibilityLabel("Deadline").popover(isPresented: shows(.deadline)) {
+      }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
+        // Apple Reminders decides about the deadline of its tasks.
+        .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")
+        .popover(isPresented: shows(.deadline)) {
         detailEditor(.deadline)
       }
       Menu {
@@ -331,7 +427,7 @@ private struct InlineDetailEditor: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       switch detail {
-      case .time: ScheduleFields(draft: $draft)
+      case .time: ScheduleFields(draft: $draft, picking: true)
       case .deadline:
         HStack {
           DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
@@ -446,8 +542,11 @@ private struct InlineDetailEditor: View {
     /// While a popover is open, a click only closes that.
     let paused: Bool
     let action: () -> Void
+    /// Runs when the click that brought up this row turns out to be a double click.
+    var doubleClick: (() -> Void)?
     final class Area: NSView {
       var action: () -> Void = {}
+      var doubleClick: (() -> Void)?
       private var monitor: Any?
       private var began: TimeInterval = 0
       var paused = false {
@@ -466,6 +565,13 @@ private struct InlineDetailEditor: View {
       }
       private func filter(_ event: NSEvent) -> NSEvent? {
         guard let window, event.window === window else { return event }
+        if let doubleClick, event.clickCount == 2,
+          event.timestamp - began < NSEvent.doubleClickInterval
+        {
+          // Rows may have moved since the first click, so it counts wherever it lands.
+          if event.type == .leftMouseUp { Task { @MainActor in doubleClick() } }
+          return nil
+        }
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
           // The end of a double click that opened this row must not press what appeared below it.
           let early = event.timestamp - began < NSEvent.doubleClickInterval
@@ -480,6 +586,7 @@ private struct InlineDetailEditor: View {
     func makeNSView(context: Context) -> Area { Area() }
     func updateNSView(_ view: Area, context: Context) {
       view.action = action
+      view.doubleClick = doubleClick
       view.paused = paused
     }
   }

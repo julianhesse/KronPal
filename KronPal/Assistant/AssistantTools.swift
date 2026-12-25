@@ -117,33 +117,7 @@ struct AssistantTools {
     return result
   }
 
-  /// Gaps within working hours that are still ahead.
-  func free(on date: Date) -> [DateInterval] {
-    func at(_ minute: Int) -> Date {
-      store.calendar.date(
-        bySettingHour: minute / 60, minute: minute % 60, second: 0, of: store.day(0, from: date))!
-    }
-    // Round up, so a suggested start is never already in the past.
-    let step = 300.0
-    let soon = Date(
-      timeIntervalSinceReferenceDate: (store.now.timeIntervalSinceReferenceDate / step)
-        .rounded(.up) * step)
-    var cursor = max(at(store.data.openMinute), soon)
-    let close = at(store.data.closeMinute)
-    var result: [DateInterval] = []
-    func add(until end: Date) {
-      if end.timeIntervalSince(cursor) >= step {
-        result.append(DateInterval(start: cursor, end: end))
-      }
-    }
-    for item in store.agenda(on: date) {
-      if case .event(let e) = item, e.allDay { continue }
-      add(until: min(item.start, close))
-      cursor = max(cursor, item.end)
-    }
-    add(until: close)
-    return result
-  }
+  func free(on date: Date) -> [DateInterval] { store.free(on: date) }
 
   // MARK: Changing
 
@@ -271,6 +245,8 @@ struct AssistantTools {
         if case .event(let e) = other, e.allDay { continue }
         // Subtasks are often planned inside their parent's block.
         if case .task(let t) = other, t.parentID == item.id || item.parentID == t.id { continue }
+        // Time set aside is there to be filled.
+        if case .block(let block, _) = other, block.covers(item) { continue }
         overlaps += 1
         guard overlaps <= Self.overlapLimit else { continue }
         notes.append(
@@ -302,6 +278,7 @@ struct AssistantTools {
     switch item {
     case .task(let t): t.title
     case .event(let e): store.data.assistant.eventNames ? e.title : "Busy"
+    case .block(_, let name): name
     }
   }
   private func json(_ t: WorkItem) -> JSON {
@@ -333,6 +310,10 @@ struct AssistantTools {
     case .event(let e):
       json["type"] = "event"
       if e.allDay { json["all_day"] = true }
+    case .block(let b, _):
+      json["type"] = "project_time"
+      json["project_id"] = b.projectID.uuidString
+      json["group_id"] = b.groupID?.uuidString
     }
     return json
   }

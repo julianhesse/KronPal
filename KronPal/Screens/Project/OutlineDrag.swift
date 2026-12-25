@@ -82,6 +82,10 @@ extension ProjectDetail {
   func drag(_ item: OutlineItem) -> NSItemProvider {
     endEditing()
     dragging = item
+    switch item {
+    case .task(let id): PlanDrag.item = .task(id)
+    case .group(let id): PlanDrag.item = .group(id)
+    }
     dragCount += 1
     let count = dragCount
     autoscroll.begin(factor: store.data.dragScrollSpeed) {
@@ -138,10 +142,16 @@ extension ProjectDetail {
 
 extension NSItemProvider {
   /// Carries no data. The view that starts the drag remembers what is dragged.
-  static var outlineItem: NSItemProvider {
+  static var outlineItem: NSItemProvider { marker(.outlineItem) }
+  /// Can only be dropped on the calendar.
+  static func planItem(_ item: PlanDrag) -> NSItemProvider {
+    PlanDrag.item = item
+    return marker(.planItem)
+  }
+  private static func marker(_ type: UTType) -> NSItemProvider {
     let provider = NSItemProvider()
     provider.registerDataRepresentation(
-      forTypeIdentifier: UTType.outlineItem.identifier, visibility: .ownProcess
+      forTypeIdentifier: type.identifier, visibility: .ownProcess
     ) { done in
       done(Data(), nil)
       return nil
@@ -153,6 +163,8 @@ extension UTType {
   /// Only used inside the app, so nothing dragged in from elsewhere matches it.
   static let outlineItem = UTType(
     exportedAs: "com.julianhesse.kronpal.outline-item", conformingTo: .data)
+  static let planItem = UTType(
+    exportedAs: "com.julianhesse.kronpal.plan-item", conformingTo: .data)
 }
 
 /// Fills the gap between two rows, where the dragged item will go.

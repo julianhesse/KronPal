@@ -111,6 +111,9 @@ extension ProjectDraft {
       for j in data.tasks.indices where data.tasks[j].groupID == group.id {
         data.tasks[j].groupID = groups[0].id
       }
+      for j in data.blocks.indices where data.blocks[j].groupID == group.id {
+        data.blocks[j].groupID = groups[0].id
+      }
       store.data = data
       reveal(groups[0].id)
     }
