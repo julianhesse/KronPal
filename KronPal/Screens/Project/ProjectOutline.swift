@@ -255,12 +255,43 @@ extension ProjectDetail {
         ? KP.duration(abs(left)) + (left < 0 ? " over" : " left") : KP.duration(task.minutes)
     // The old subtitle keeps the height, so the checkbox stays under the pointer.
     let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : store.status(task)
-    return TaskRow(
-      task: task, subtitle: detail, trailing: trailing,
-      willToggle: {
-        lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
+    return Group {
+      if active, !task.done {
+        SelectedTaskRow(
+          task: task, trailing: spent > 0 || task.id == store.current?.id ? trailing : nil,
+          edit: { edit(task) },
+          deselect: { if selected == task.id, inline == nil { selected = nil } },
+          showDetails: { details(task) }
+        ) {
+          controls(task, expandable: expandable)
+        }
+      } else {
+        TaskRow(
+          task: task, subtitle: detail, trailing: trailing,
+          willToggle: {
+            lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
+          }
+        )
+          // Drawn over the row so hovering never changes its width.
+          .overlay(alignment: .trailing) {
+            if visible {
+              HStack(spacing: 10) {
+                if !task.done {
+                  Button {
+                    store.focus(on: task)
+                  } label: {
+                    Image(systemName: "play.fill")
+                  }.help("Start focus")
+                }
+                controls(task, expandable: expandable)
+              }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
+                .background(
+                  task.done ? KP.surface : store.color(task).tint,
+                  in: RoundedRectangle(cornerRadius: 10))
+            }
+          }
       }
-    )
+    }
       .contentShape(Rectangle()).onTapGesture {
         // While typing, one click is enough to go on in another row. A gesture for two clicks would
         // hold back single ones until it is too late for that.
@@ -274,35 +305,7 @@ extension ProjectDetail {
         searchFocus = false
       }
       .help(task.title)
-      // Drawn over the row so hovering never changes its width.
-      .overlay(alignment: .trailing) {
-        if visible {
-          HStack(spacing: 10) {
-            if expandable {
-              Button {
-                toggle(task.id)
-              } label: {
-                Image(systemName: folded.contains(task.id) ? "chevron.right" : "chevron.down")
-              }.help("Toggle subtasks")
-            }
-            if !task.done {
-              Button {
-                store.focus(on: task)
-              } label: {
-                Image(systemName: "play.fill")
-              }.help("Start focus")
-            }
-            Menu {
-              actions(task)
-            } label: {
-              Image(systemName: "ellipsis")
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
-          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-            .background(
-              task.done ? KP.surface : store.color(task).tint,
-              in: RoundedRectangle(cornerRadius: 10))
-        }
-      }.buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
+      .buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
         if dropMark == DropMark(item: .task(task.id), edge: nil) {
           DropFrame()
@@ -312,6 +315,21 @@ extension ProjectDetail {
       }
       .planDrag(.task(task.id)) { drag(.task(task.id)) }
       .contextMenu { actions(task) }
+  }
+  @ViewBuilder private func controls(_ task: WorkItem, expandable: Bool) -> some View {
+    if expandable {
+      Button {
+        toggle(task.id)
+      } label: {
+        Image(systemName: folded.contains(task.id) ? "chevron.right" : "chevron.down")
+          .contentShape(Rectangle())
+      }.help("Toggle subtasks")
+    }
+    Menu {
+      actions(task)
+    } label: {
+      Image(systemName: "ellipsis")
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
     if !store.isSyncedReminder(task) { Button("Edit title") { edit(task) } }
