@@ -22,6 +22,8 @@ struct ProjectDetail: View {
   @State var doneShown = Set<UUID>()
   @State var dragging: OutlineItem?
   @State var dragCount = 0
+  /// Where the pointer was sideways when the drag began.
+  @State var dragStart: CGFloat?
   @State var dropMark: DropMark?
   /// Height of the drop line inside the outline.
   @State var dropLineY: CGFloat = 0

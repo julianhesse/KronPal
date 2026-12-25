@@ -98,6 +98,30 @@ import XCTest
     store.place(b.id, at: DropMark(item: .task(a.id), edge: nil))
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "B"])
   }
+  func testDroppingBelowTheLastSubtaskPicksTheLevelSideways() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let moved = store.addTask("Moved", projectID: project.id)
+    let last = store.addTask("Last", projectID: project.id)
+    let first = store.addTask("First", parentID: last.id)
+    let child = store.addTask("Child", parentID: last.id)
+    let step = store.addTask("Step", parentID: child.id)
+    func title(_ row: WorkItem, _ next: UUID?, _ depth: Int, _ shift: CGFloat = 0) -> String {
+      store.predecessor(from: row, before: next, left: OutlineInset.left(depth) + shift).title
+    }
+    XCTAssertEqual(title(step, nil, 0), "Last")
+    XCTAssertEqual(title(step, nil, 0, -200), "Last")
+    XCTAssertEqual(title(step, nil, 1), "Child")
+    XCTAssertEqual(title(step, nil, 0, 100), "Step")
+    XCTAssertEqual(title(first, child.id, 0), "First", "More subtasks follow")
+    let mark = DropMark(
+      item: .task(store.predecessor(from: step, before: nil, left: OutlineInset.left(0)).id),
+      edge: .bottom)
+    XCTAssertTrue(store.place(moved.id, at: mark))
+    XCTAssertNil(store.task(moved.id)?.parentID)
+    XCTAssertEqual(store.roots(in: project.groups[0].id).map(\.title), ["Last", "Moved"])
+  }
   func testScrollSpeedIsSavedAndDefaultsForOlderFiles() throws {
     var journal = Journal()
     journal.dragScrollSpeed = 1.75
