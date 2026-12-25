@@ -38,7 +38,10 @@ struct MyApp: App {
     #if os(macOS)
       termination = NotificationCenter.default.publisher(
         for: NSApplication.willTerminateNotification
-      ).sink { _ in initial.checkpoint() }
+      ).sink { _ in
+        initial.quit()
+        initial.openFolder.finish()
+      }
       calendarChanges = NotificationCenter.default.publisher(for: .EKEventStoreChanged)
         .debounce(for: .seconds(1), scheduler: RunLoop.main)
         .sink { _ in Task { @MainActor in await initial.refreshConnection() } }
@@ -97,7 +100,7 @@ struct MyApp: App {
       }
       SettingsLink { Text("Settings") }
       Button("Quit") {
-        store.checkpoint()
+        store.quit()
         NSApp.terminate(nil)
       }
     }

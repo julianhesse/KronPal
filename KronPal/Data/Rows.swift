@@ -1,0 +1,278 @@
+import Foundation
+
+/// Rows of all synced tables, in order. Used by the database, exported files and backups alike.
+typealias Rows = [String: [Row]]
+
+/// A group with the project it belongs to, as groups have a table of their own.
+nonisolated struct OwnedGroup: Equatable {
+  var group: TaskGroup
+  var projectID: UUID
+}
+
+nonisolated extension DateFormat {
+  private func text(_ value: String?) -> Value { value.map(Value.text) ?? .null }
+  private func text(_ value: UUID?) -> Value { text(value?.uuidString) }
+  private func moment(_ value: Date?) -> Value { text(value.map(Self.instant)) }
+
+  func row(_ p: Project) -> Row {
+    Row(
+      id: p.id.uuidString,
+      values: [
+        "name": .text(p.name), "color": .text(p.color.rawValue),
+        "deadline": text(p.deadline.map(deadline)),
+      ])
+  }
+  func row(_ g: OwnedGroup) -> Row {
+    Row(
+      id: g.group.id.uuidString,
+      values: ["project_id": text(g.projectID), "name": .text(g.group.name)])
+  }
+  func row(_ t: WorkItem) -> Row {
+    Row(
+      id: t.id.uuidString,
+      values: [
+        "title": .text(t.title), "project_id": text(t.projectID), "group_id": text(t.groupID),
+        "parent_id": text(t.parentID), "estimate_minutes": .int(t.estimate),
+        "planned_start": moment(t.start), "planned_minutes": t.duration.map(Value.int) ?? .null,
+        "deadline": text(t.deadline.map(deadline)), "done": .bool(t.done),
+        "last_touched": moment(t.touched), "reminder_key": text(t.reminderID),
+        "reminder_list_id": text(t.listID),
+      ])
+  }
+  func row(_ e: Appointment) -> Row {
+    Row(
+      id: e.id.uuidString,
+      values: [
+        "title": .text(e.title), "start": moment(e.start), "minutes": .int(e.duration),
+        "kind": .text(e.kind.rawValue), "all_day": .bool(e.allDay),
+      ])
+  }
+  func row(_ n: Note) -> Row {
+    Row(id: n.id.uuidString, values: ["text": .text(n.text), "project_id": text(n.projectID)])
+  }
+  func row(_ e: Entry) -> Row {
+    Row(
+      id: e.id.uuidString,
+      values: [
+        "task_id": text(e.taskID), "day": .text(day(e.day)), "started_at": moment(e.start),
+        "seconds": .real(e.seconds),
+      ])
+  }
+  func row(_ s: Session) -> Row {
+    Row(
+      id: "timer",
+      values: [
+        "task_id": text(s.taskID), "step_id": text(s.stepID), "planned_seconds": .real(s.planned),
+        "elapsed_seconds": .real(s.elapsed), "running_since": moment(s.since),
+        "away_since": moment(s.awaySince), "device_id": text(s.device),
+      ])
+  }
+}
+
+nonisolated extension Journal {
+  var ownedGroups: [OwnedGroup] {
+    projects.flatMap { p in p.groups.map { OwnedGroup(group: $0, projectID: p.id) } }
+  }
+  /// Settings that follow the user to other devices.
+  var settings: [Row] {
+    [
+      ("open_minute", "\(openMinute)"), ("close_minute", "\(closeMinute)"),
+      ("sounds", "\(sounds)"), ("sound_style", soundStyle.rawValue),
+      ("reminder_interval", reminderInterval.map { "\($0)" }),
+      ("reminder_sound", reminderSound.rawValue),
+    ].map { Row(id: $0, values: ["value": $1.map(Value.text) ?? .null]) }
+  }
+
+  func rows(_ format: DateFormat) -> Rows {
+    [
+      "project": projects.map(format.row), "task_group": ownedGroups.map(format.row),
+      "task": tasks.map(format.row),
+      "event": events.filter { $0.externalID == nil }.map(format.row),
+      "note": notes.map(format.row), "time_entry": log.map(format.row),
+      "timer": session.map { [format.row($0)] } ?? [], "setting": settings,
+      "dismissed_day": Set(dismissed.map(format.day)).sorted().map { Row(id: $0, values: [:]) },
+      "hidden_reminder": hiddenReminders.sorted().map { Row(id: $0, values: [:]) },
+    ]
+  }
+
+  /// The same data as it comes back from the database, with impossible values corrected.
+  func cleaned(_ format: DateFormat) -> Journal {
+    var copy = Journal(rows(format), format)
+    copy.events += events.filter { $0.externalID != nil }
+    copy.sync = sync
+    copy.assistant = assistant
+    copy.dragScrollSpeed = dragScrollSpeed
+    copy.session?.seen = session?.seen
+    copy.endFinishedSession()
+    return copy
+  }
+  mutating func endFinishedSession() {
+    guard let id = session?.taskID, tasks.first(where: { $0.id == id })?.done != false else {
+      return
+    }
+    session = nil
+  }
+
+  /// Reads rows leniently: whatever is missing or unknown falls back to a default.
+  init(_ rows: Rows, _ format: DateFormat) {
+    self.init()
+    func list<T>(_ table: Table, _ make: (UUID, Row) -> T?) -> [T] {
+      (rows[table.name] ?? []).compactMap { row in
+        UUID(uuidString: row.id).flatMap { make($0, row) }
+      }
+    }
+    func id(_ value: Value) -> UUID? { value.text.flatMap(UUID.init) }
+    func local(_ value: Value) -> Date? { value.text.flatMap(format.local) }
+    func moment(_ value: Value) -> Date? { value.text.flatMap(DateFormat.instant) }
+
+    let groups = Dictionary(
+      grouping: list(Schema.group) { key, row in
+        id(row["project_id"]).map {
+          OwnedGroup(group: TaskGroup(id: key, name: row["name"].text ?? ""), projectID: $0)
+        }
+      }, by: \.projectID)
+    projects = list(Schema.project) { key, row in
+      Project(
+        id: key, name: row["name"].text ?? "",
+        color: Hue(rawValue: row["color"].text ?? "blue"), deadline: local(row["deadline"]),
+        // Two devices can each remove a different group, which leaves none.
+        groups: groups[key]?.map(\.group)
+          ?? [TaskGroup(id: UUID(stable: "group:\(key.uuidString)"), name: "Tasks")])
+    }
+    tasks = list(Schema.task) { key, row in
+      WorkItem(
+        id: key, title: row["title"].text ?? "", projectID: id(row["project_id"]),
+        groupID: id(row["group_id"]), parentID: id(row["parent_id"]),
+        estimate: max(1, row["estimate_minutes"].int ?? WorkItem.defaultEstimate),
+        start: moment(row["planned_start"]),
+        duration: row["planned_minutes"].int.map { max(1, $0) },
+        deadline: local(row["deadline"]), done: row["done"].bool ?? false,
+        touched: moment(row["last_touched"]) ?? .distantPast, reminderID: row["reminder_key"].text,
+        listID: row["reminder_list_id"].text)
+    }
+    events = list(Schema.event) { key, row in
+      moment(row["start"]).map {
+        Appointment(
+          id: key, title: row["title"].text ?? "", start: $0,
+          duration: max(0, row["minutes"].int ?? 0),
+          kind: row["kind"].text.flatMap(Appointment.Kind.init) ?? .event,
+          allDay: row["all_day"].bool ?? false)
+      }
+    }
+    notes = list(Schema.note) { key, row in
+      Note(id: key, text: row["text"].text ?? "", projectID: id(row["project_id"]))
+    }
+    var days: [String: Date] = [:]
+    log = list(Schema.time) { key, row in
+      guard let task = id(row["task_id"]), let text = row["day"].text,
+        let day = days[text] ?? format.local(text)
+      else { return nil }
+      days[text] = day
+      return Entry(
+        id: key, taskID: task, day: day, seconds: row["seconds"].real ?? 0,
+        start: moment(row["started_at"]))
+    }
+    session = rows["timer"]?.first.flatMap { row in
+      id(row["task_id"]).map {
+        Session(
+          taskID: $0, planned: row["planned_seconds"].real ?? 0,
+          elapsed: row["elapsed_seconds"].real ?? 0, since: moment(row["running_since"]),
+          awaySince: moment(row["away_since"]), stepID: id(row["step_id"]),
+          device: row["device_id"].text)
+      }
+    }
+    dismissed = Set((rows["dismissed_day"] ?? []).compactMap { format.local($0.id) })
+    hiddenReminders = Set((rows["hidden_reminder"] ?? []).map(\.id))
+
+    let saved = Dictionary(
+      (rows["setting"] ?? []).map { ($0.id, $0["value"].text) }, uniquingKeysWith: { $1 })
+    func setting(_ key: String) -> String? { saved[key] ?? nil }
+    func minute(_ key: String) -> Int? {
+      setting(key).flatMap { Int($0) }.flatMap { (0...1440).contains($0) ? $0 : nil }
+    }
+    let (open, close) = (minute("open_minute") ?? openMinute, minute("close_minute") ?? closeMinute)
+    // Start and end are separate fields, so two devices can combine to an impossible day.
+    if open < close { (openMinute, closeMinute) = (open, close) }
+    sounds = setting("sounds").flatMap { Bool($0) } ?? sounds
+    soundStyle = setting("sound_style").flatMap(SoundStyle.init) ?? soundStyle
+    reminderInterval = setting("reminder_interval").flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+    reminderSound = setting("reminder_sound").flatMap(ReminderSound.init) ?? reminderSound
+    repair()
+  }
+
+  /// Makes sure nothing disappears when devices made changes that do not fit together, such as
+  /// adding a task to a project that was deleted elsewhere. Every device gets the same result, so
+  /// nothing of this is saved, and a restored project gets its tasks back.
+  mutating func repair() {
+    let owners = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let index = Dictionary(
+      tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    for i in tasks.indices where tasks[i].parentID.map({ index[$0] == nil }) == true {
+      tasks[i].parentID = nil
+    }
+    // Two tasks moved into each other: one of them comes back to the top.
+    var state = [Int](repeating: 0, count: tasks.count)
+    for i in tasks.indices {
+      var path: [Int] = []
+      var next: Int? = i
+      while let n = next, state[n] == 0 {
+        state[n] = 1
+        path.append(n)
+        next = tasks[n].parentID.flatMap { index[$0] }
+      }
+      if let n = next, state[n] == 1, let begin = path.firstIndex(of: n),
+        let top = path[begin...].min(by: { tasks[$0].id.uuidString < tasks[$1].id.uuidString })
+      {
+        tasks[top].parentID = nil
+      }
+      for n in path { state[n] = 2 }
+    }
+    // Subtasks are always where their task is.
+    var placed = Set<Int>()
+    for i in tasks.indices {
+      var path = [i]
+      while !placed.contains(path.last!), let parent = tasks[path.last!].parentID {
+        path.append(index[parent]!)
+      }
+      let top = path.last!
+      if placed.insert(top).inserted {
+        if let owner = tasks[top].projectID.flatMap({ owners[$0] }) {
+          if !owner.groups.contains(where: { $0.id == tasks[top].groupID }) {
+            tasks[top].groupID = owner.groups.first?.id
+          }
+        } else {
+          tasks[top].projectID = nil
+          tasks[top].groupID = nil
+        }
+      }
+      for n in path.dropLast() {
+        placed.insert(n)
+        tasks[n].projectID = tasks[top].projectID
+        tasks[n].groupID = tasks[top].groupID
+      }
+    }
+    countTimeOnce()
+    for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
+      notes[i].projectID = nil
+    }
+  }
+
+  /// Two devices can log the same stretch of work when they do not know of each other's pauses.
+  private mutating func countTimeOnce() {
+    let order = log.indices.filter { log[$0].start != nil }.sorted {
+      (log[$0].start!, log[$0].id.uuidString) < (log[$1].start!, log[$1].id.uuidString)
+    }
+    var ends: [UUID: Date] = [:]
+    for i in order {
+      let start = log[i].start!
+      let end = start.addingTimeInterval(log[i].seconds)
+      let counted = ends[log[i].taskID] ?? .distantPast
+      // Saved times are rounded to milliseconds.
+      if counted.timeIntervalSince(start) > 0.01 {
+        log[i].seconds = max(0, end.timeIntervalSince(counted))
+        log[i].start = min(counted, end)
+      }
+      ends[log[i].taskID] = max(counted, end)
+    }
+  }
+}

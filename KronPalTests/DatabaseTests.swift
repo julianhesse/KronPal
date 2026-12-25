@@ -1,0 +1,393 @@
+import XCTest
+
+@testable import KronPal
+
+@MainActor final class DatabaseTests: XCTestCase {
+  private var folder = URL.temporaryDirectory
+  override func setUp() async throws {
+    folder = .temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  }
+  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+
+  private var file: URL { folder.appending(path: "kronpal.sqlite") }
+  private var legacy: URL { folder.appending(path: "journal.json") }
+  private func open(calendar: Calendar = .current) -> Store {
+    Store(calendar: calendar, file: file, legacy: legacy, service: FakeCalendarService())
+  }
+  private func full() -> Journal {
+    var journal = Store.demo().data
+    journal.openMinute = 480
+    journal.sounds = false
+    journal.reminderInterval = 25
+    journal.dismissed = [Calendar.current.startOfDay(for: Date())]
+    journal.hiddenReminders = ["hidden"]
+    journal.sync.excluded = ["work"]
+    journal.assistant.enabled = true
+    journal.dragScrollSpeed = 1.5
+    journal.tasks[3].duration = 45
+    journal.tasks[4].reminderID = "apple"
+    journal.events.append(
+      Appointment(title: "Apple", start: Date(), duration: 30, externalID: "x", calendarID: "home"))
+    return journal
+  }
+
+  func testOldFileIsConvertedCompletely() throws {
+    let journal = full()
+    try JSONEncoder().encode(journal).write(to: legacy)
+    let before = try Data(contentsOf: legacy)
+    let format = DateFormat(.current)
+    let loaded = try Database(file, legacy: legacy).load()
+    let (rows, expected) = (loaded.rows(format), journal.rows(format))
+    for table in Schema.tables { XCTAssertEqual(rows[table.name], expected[table.name]) }
+    XCTAssertEqual(loaded.sync, journal.sync)
+    XCTAssertEqual(loaded.assistant, journal.assistant)
+    XCTAssertEqual(loaded.dragScrollSpeed, 1.5)
+    XCTAssertEqual(loaded.events.map(\.title), journal.events.map(\.title))
+    XCTAssertEqual(try Data(contentsOf: legacy), before)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path + ".new"))
+    // Only converted once. Later the database counts.
+    let store = open()
+    XCTAssertNil(store.errorMessage)
+    store.data.tasks = []
+    XCTAssertTrue(open().data.tasks.isEmpty)
+  }
+  func testOddOldFilesAreConverted() throws {
+    var journal = full()
+    journal.tasks[5].duration = 0
+    journal.tasks[6].estimate = 0
+    journal.tasks[7].parentID = UUID()
+    journal.projects[1].groups = []
+    journal.openMinute = 1200
+    let done = try XCTUnwrap(journal.tasks.first(where: \.done))
+    journal.session = Session(taskID: done.id, planned: 60)
+    // The same day, seen from two time zones.
+    let day = Calendar.current.startOfDay(for: Date())
+    journal.dismissed = [day, day.addingTimeInterval(3600)]
+    try JSONEncoder().encode(journal).write(to: legacy)
+    let store = open()
+    XCTAssertNil(store.errorMessage)
+    XCTAssertEqual(store.data.tasks.count, journal.tasks.count)
+    XCTAssertEqual(store.data.log.count, journal.log.count)
+    XCTAssertEqual(store.data.dismissed, [day])
+    XCTAssertNil(store.data.session)
+  }
+  func testDamagedFilesAreLeftAlone() throws {
+    let garbage = Data("not a journal".utf8)
+    try garbage.write(to: legacy)
+    let store = open()
+    XCTAssertFalse(store.isSaved)
+    XCTAssertNotNil(store.errorMessage)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    try garbage.write(to: file)
+    let again = open()
+    again.addTask("Lost")
+    XCTAssertFalse(again.isSaved)
+    XCTAssertEqual(try Data(contentsOf: file), garbage)
+  }
+  func testNewerDatabaseIsNotOpened() throws {
+    open().addTask("A")
+    let sql = try SQLite(file.path)
+    try sql.run("PRAGMA user_version = 99")
+    sql.close()
+    XCTAssertFalse(open().isSaved)
+  }
+  func testMissingFileIsReported() throws {
+    let store = open()
+    store.addTask("A")
+    try FileManager.default.removeItem(at: file)
+    XCTAssertFalse(store.save())
+    XCTAssertNotNil(store.errorMessage)
+  }
+
+  func testOnlyChangedFieldsAreWritten() throws {
+    let store = open()
+    let a = store.addTask("A")
+    store.addTask("B")
+    let database = try XCTUnwrap(store.database)
+    try database.markSent(database.outgoing())
+    XCTAssertTrue(try database.outgoing().isEmpty)
+    let old = try XCTUnwrap(database.outgoing(all: true).first { $0.id == a.id.uuidString })
+    store.rename(a, "A2")
+    let sent = try database.outgoing()
+    XCTAssertEqual(sent.map(\.id), [a.id.uuidString])
+    XCTAssertGreaterThan(sent[0].stamp("title"), old.stamp("title"))
+    XCTAssertEqual(sent[0].stamp("deadline"), old.stamp("deadline"))
+    // A change during the transfer stays on the list.
+    store.rename(a, "A3")
+    try database.markSent(sent)
+    XCTAssertEqual(try database.outgoing().count, 1)
+  }
+
+  func testOrderSurvivesManyMoves() throws {
+    let store = open()
+    var random = SystemRandomNumberGenerator()
+    for i in 0..<12 { store.addTask("\(i)") }
+    for _ in 0..<300 {
+      var tasks = store.data.tasks
+      // Always into the same gap at first, which uses up the room there.
+      let item = tasks.remove(at: Int.random(in: 2..<12, using: &random))
+      tasks.insert(item, at: 1)
+      store.data.tasks = tasks
+    }
+    XCTAssertEqual(open().data.tasks.map(\.id), store.data.tasks.map(\.id))
+    store.data.tasks.shuffle()
+    XCTAssertEqual(open().data.tasks.map(\.id), store.data.tasks.map(\.id))
+  }
+  func testMovingOneItemWritesOneItem() {
+    let ids = (0..<50).map { "\($0)" }
+    let positions = Order.fix(ids, [:])
+    XCTAssertEqual(positions.count, 50)
+    XCTAssertTrue(Order.fix(ids, positions).isEmpty)
+    var moved = ids
+    moved.insert(moved.remove(at: 40), at: 3)
+    XCTAssertEqual(Array(Order.fix(moved, positions).keys), ["40"])
+    // Two devices can end up with the same position.
+    let tied = ["a": 1.0, "b": 1.0]
+    XCTAssertTrue(Order.fix(["a", "b"], tied).isEmpty)
+    let fixed = tied.merging(Order.fix(["a", "c", "b"], tied)) { $1 }
+    XCTAssertLessThan(fixed["a"]!, fixed["c"]!)
+    XCTAssertLessThan(fixed["c"]!, fixed["b"]!)
+  }
+
+  func testDates() throws {
+    for text in ["2026-12-25T09:30:00.123Z", "2024-02-29T23:59:59.999Z", "1969-12-31T00:00:00.000Z"] {
+      XCTAssertEqual(DateFormat.instant(try XCTUnwrap(DateFormat.instant(text))), text)
+    }
+    let reference = Date(timeIntervalSince1970: 1_797_930_000)
+    XCTAssertEqual(
+      DateFormat.instant(reference), reference.formatted(.iso8601).dropLast() + ".000Z")
+    XCTAssertEqual(DateFormat.instant("2026-12-22T10:00:00+01:00"), DateFormat.instant("2026-12-22T09:00:00.000Z"))
+    for bad in ["2026-02-30T00:00:00.000Z", "tomorrow", "2026-12-25"] {
+      XCTAssertNil(DateFormat.instant(bad), bad)
+    }
+    let format = DateFormat(.current)
+    for bad in ["2026-02-30", "2026-13-01", "2026-12-25T25:00", "x", ""] {
+      XCTAssertNil(format.local(bad), bad)
+    }
+    let due = try XCTUnwrap(format.local("2026-12-25T15:00:00"))
+    XCTAssertEqual(format.deadline(due), "2026-12-25T15:00:00")
+  }
+  func testDaysStayTheSameWhenTravelling() throws {
+    var berlin = Calendar(identifier: .gregorian)
+    berlin.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    var hawaii = berlin
+    hawaii.timeZone = try XCTUnwrap(TimeZone(identifier: "Pacific/Honolulu"))
+    let christmas = try XCTUnwrap(DateFormat(berlin).local("2026-12-25"))
+    let store = open(calendar: berlin)
+    let task = store.addTask("Gifts", deadline: christmas)
+    store.data.log = [Entry(taskID: task.id, day: christmas, seconds: 60)]
+    let there = open(calendar: hawaii)
+    XCTAssertEqual(there.data.tasks[0].deadline, DateFormat(hawaii).local("2026-12-25"))
+    XCTAssertEqual(there.data.log[0].day, DateFormat(hawaii).local("2026-12-25"))
+  }
+
+  func testDeletedProjectCanBeRestored() throws {
+    let store = open()
+    store.data = full()
+    let format = DateFormat(.current)
+    let exam = store.data.projects[0]
+    // Its running timer ends for good.
+    store.data.session = nil
+    let before = store.data.rows(format)
+    store.deleteProject(exam.id)
+    store.addTask("Later")
+    store.delete(store.data.tasks.last!)
+    let deletions = try XCTUnwrap(store.database).deletions()
+    XCTAssertEqual(deletions.map(\.title), ["Later", exam.name])
+    try store.restore(deletions[1])
+    let after = store.data.rows(format)
+    for table in ["project", "task_group", "task", "note", "hidden_reminder"] {
+      XCTAssertEqual(after[table], before[table], table)
+    }
+    XCTAssertEqual(
+      Set(after["time_entry"]!.map(\.id)), Set(before["time_entry"]!.map(\.id)))
+    XCTAssertEqual(try store.database?.deletions().map(\.title), ["Later"])
+  }
+  func testOldDeletionsAreErased() throws {
+    var date = Date()
+    let make = { [file] in
+      Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
+    }
+    let store = make()
+    let task = store.addTask("Secret")
+    store.delete(task)
+    date += 31 * 86400
+    XCTAssertEqual(try store.database?.deletions(), [])
+    let row = try make().database?.outgoing(all: true).first { $0.id == task.id.uuidString }
+    XCTAssertEqual(row?.values["title"], .text(""))
+  }
+
+  // MARK: Files
+
+  func testExportContainsEverything() throws {
+    let journal = full()
+    let format = DateFormat(.current)
+    let data = try Portable.encode(journal, format)
+    let copy = try Portable.decode(data, format)
+    var expected = journal.rows(format)
+    expected["timer"] = []
+    XCTAssertEqual(copy.rows(format), expected)
+    XCTAssertEqual(try Portable.encode(copy, format), data)
+  }
+  func testImportReplacesAndBacksUp() throws {
+    let export = folder.appending(path: "export.json")
+    let format = DateFormat(.current)
+    let journal = full()
+    try Portable.encode(journal, format).write(to: export)
+    let store = open()
+    store.data.assistant.eventNames = true
+    let old = store.addTask("Old")
+    store.start(old)
+    try store.importFile(export)
+    XCTAssertNil(store.task(old.id))
+    XCTAssertNil(store.data.session)
+    XCTAssertFalse(store.canUndo)
+    // Settings of this device stay, such as what AI apps may do.
+    XCTAssertFalse(store.data.assistant.enabled)
+    XCTAssertTrue(store.data.assistant.eventNames)
+    let expected = journal.rows(format)
+    XCTAssertEqual(open().data.rows(format)["task"], expected["task"])
+    let backup = try XCTUnwrap(store.backups.first { $0.path.contains("before import") })
+    try store.importFile(backup)
+    XCTAssertEqual(store.data.tasks.map(\.title), ["Old"])
+    // Files of older versions work too.
+    try JSONEncoder().encode(journal).write(to: export)
+    try store.importFile(export)
+    XCTAssertEqual(store.data.rows(format)["task"], expected["task"])
+  }
+  func testImportExplainsProblemsAndChangesNothing() throws {
+    let store = open()
+    store.addTask("Kept")
+    let file = folder.appending(path: "bad.json")
+    for (text, problem) in [
+      ("[]", "not a KronPal file"), (#"{"format":"kronpal","version":2}"#, "newer version"),
+      (#"{"format":"kronpal","version":1,"task":[{}]}"#, "title"),
+      (#"{"format":"kronpal","version":1,"task":[{"title":"A","done":"yes"}]}"#, "done"),
+      (#"{"format":"kronpal","version":1,"task":[{"title":"A","deadline":"soon"}]}"#, "soon"),
+      (#"{"format":"kronpal","version":1,"task":[{"title":"A","estimate_minutes":1e18}]}"#, "range"),
+      (#"{"format":"kronpal","version":1,"task":[{"title":"A","id":"1"}]}"#, "UUID"),
+    ] {
+      try Data(text.utf8).write(to: file)
+      XCTAssertThrowsError(try store.importFile(file)) {
+        XCTAssertTrue($0.localizedDescription.contains(problem), $0.localizedDescription)
+      }
+    }
+    XCTAssertEqual(store.data.tasks.map(\.title), ["Kept"])
+    // The least that works, as another app would write it.
+    try Data(
+      #"{"format":"kronpal","version":1,"task":[{"title":"A"},{"title":"B","done":true}]}"#.utf8
+    ).write(to: file)
+    try store.importFile(file)
+    XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B"])
+  }
+  func testBackupsOncePerDay() throws {
+    var date = Date()
+    let store = Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
+    store.addTask("A")
+    XCTAssertTrue(store.backups.isEmpty)
+    for _ in 0..<33 {
+      date += 86400
+      store.tick()
+      store.tick()
+    }
+    XCTAssertNil(store.backupError)
+    XCTAssertEqual(store.backups.count, 30)
+    XCTAssertEqual(
+      store.backups.first?.lastPathComponent, DateFormat(.current).day(date) + ".json")
+  }
+  func testOpenFolderFiles() throws {
+    var journal = full()
+    journal.projects[1].name = "Home/Garden: 1"
+    journal.projects[2].name = "home-garden- 1"
+    journal.tasks[0].title = "Comma, \"quote\"\nand line"
+    journal.tasks[0].start = Date(timeIntervalSince1970: 1_797_930_000)
+    journal.notes.append(Note(text: "Two\nlines"))
+    let files = try OpenFiles(journal: journal, calendar: .current).all()
+    XCTAssertEqual(
+      Set(files.keys),
+      [
+        "kronpal.json", "README.md", "inbox.md", "time.csv", "plan.ics",
+        "projects/Statistics exam.md", "projects/Home-Garden- 1.md", "projects/home-garden- 1 2.md",
+      ])
+    func text(_ name: String) -> String { String(decoding: files[name] ?? Data(), as: UTF8.self) }
+    let exam = text("projects/Statistics exam.md")
+    XCTAssertTrue(exam.contains("## Practice problems"))
+    XCTAssertTrue(exam.contains("\n  - [x] Read sections 4.1–4.3 (36 min)"))
+    XCTAssertTrue(exam.contains("- [x] Comma, \"quote\" and line"))
+    XCTAssertTrue(text("inbox.md").contains("- Two\n  lines"))
+    XCTAssertTrue(text("time.csv").contains("\"Comma, \"\"quote\"\"\nand line\""))
+    XCTAssertTrue(text("plan.ics").contains("DTSTART:20261222T090000Z"))
+    XCTAssertTrue(text("plan.ics").contains("SUMMARY:✓ Comma\\, \"quote\" and line"))
+
+    let target = folder.appending(path: "KronPal")
+    try OpenFolder.write(files, to: target)
+    let own = target.appending(path: "projects/My own.md")
+    try Data("# Mine".utf8).write(to: own)
+    journal.projects.removeFirst()
+    try OpenFolder.write(OpenFiles(journal: journal, calendar: .current).all(), to: target)
+    let left = try FileManager.default.contentsOfDirectory(
+      atPath: target.appending(path: "projects").path)
+    XCTAssertEqual(Set(left), ["My own.md", "Home-Garden- 1.md", "home-garden- 1 2.md"])
+  }
+  func testOpenFolderLeavesOtherFilesAlone() throws {
+    let other = folder.appending(path: "KronPal/projects")
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+    let mine = Data("# Mine".utf8)
+    try mine.write(to: other.appending(path: "Home.md"))
+    XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal 2")
+    let files = try OpenFiles(journal: full(), calendar: .current).all()
+    let target = folder.appending(path: "KronPal 2")
+    try OpenFolder.write(files, to: target)
+    XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal 2", "Our own folder is used again")
+    // A file the user put where an outline would go.
+    let home = target.appending(path: "projects/Home.md")
+    try mine.write(to: home)
+    for _ in 0..<2 {
+      try OpenFolder.write(files, to: target)
+      XCTAssertEqual(try Data(contentsOf: home), mine)
+      XCTAssertEqual(
+        try Data(contentsOf: target.appending(path: "projects/Home (KronPal).md")),
+        files["projects/Home.md"])
+    }
+  }
+  func testChosenFolderIsFilledAndRemembered() async throws {
+    let store = open()
+    store.data = full()
+    store.openFolder.start(store)
+    store.openFolder.choose(folder)
+    store.openFolder.finish()
+    let json = folder.appending(path: "KronPal/kronpal.json")
+    let first = try Data(contentsOf: json)
+    let again = OpenFolder()
+    again.start(store)
+    XCTAssertEqual(again.target?.lastPathComponent, "KronPal")
+    store.addTask("New")
+    again.finish()
+    XCTAssertNotEqual(try Data(contentsOf: json), first)
+    again.stop()
+    XCTAssertTrue(FileManager.default.fileExists(atPath: json.path))
+  }
+  func testRestoredTasksDropLostReminders() throws {
+    let store = open()
+    store.data.sync.enabled = [.reminders]
+    store.data.sync.reminderIDs = ["local": "milk"]
+    store.data.tasks = ["milk", "gone"].map {
+      WorkItem(title: $0, start: Date(), touched: Date(), reminderID: $0)
+    }
+    let export = folder.appending(path: "export.json")
+    try Portable.encode(store.data, DateFormat(.current)).write(to: export)
+    try store.importFile(export)
+    XCTAssertEqual(store.data.tasks.map(\.reminderID), ["milk", nil])
+  }
+  func testFormatIsDocumented() throws {
+    let url = try XCTUnwrap(Bundle.main.url(forResource: "Format", withExtension: "md"))
+    let text = try String(contentsOf: url, encoding: .utf8)
+    for table in Schema.tables {
+      XCTAssertTrue(text.contains(table.name), table.name)
+      for column in table.columns {
+        XCTAssertTrue(text.contains("`\(column.name)`"), "\(table.name).\(column.name)")
+      }
+    }
+  }
+}

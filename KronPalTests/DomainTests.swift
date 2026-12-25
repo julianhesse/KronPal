@@ -188,6 +188,7 @@ import XCTest
     let open = WorkItem(title: "Open", touched: Date(), reminderID: "open")
     service.reminders = [
       open, WorkItem(title: "Old", done: true, touched: Date(), reminderID: "old"),
+      WorkItem(title: "Gone", done: true, touched: Date(), reminderID: "gone"),
     ]
     let store = Store(file: url, service: service)
     await store.connect(.reminders)

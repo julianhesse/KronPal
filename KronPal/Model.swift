@@ -5,18 +5,18 @@ enum Screen: Hashable {
   case overview, inbox, focus
   case project(UUID)
 }
-struct Project: Codable, Identifiable {
+nonisolated struct Project: Codable, Identifiable, Equatable {
   var id = UUID()
   var name: String
   var color: Hue
   var deadline: Date?
   var groups: [TaskGroup] = [TaskGroup(name: "Tasks")]
 }
-struct TaskGroup: Codable, Identifiable {
+nonisolated struct TaskGroup: Codable, Identifiable, Equatable {
   var id = UUID()
   var name: String
 }
-struct WorkItem: Codable, Identifiable, Equatable {
+nonisolated struct WorkItem: Codable, Identifiable, Equatable {
   var id = UUID()
   var title: String
   var projectID: UUID?
@@ -29,6 +29,7 @@ struct WorkItem: Codable, Identifiable, Equatable {
   var deadline: Date?
   var done = false
   var touched: Date
+  /// Identifies the reminder on all devices.
   var reminderID: String?
   /// The Apple Reminders list it came from.
   var listID: String?
@@ -54,7 +55,7 @@ struct WorkItem: Codable, Identifiable, Equatable {
     take(\.listID)
   }
 }
-struct Appointment: Codable, Identifiable {
+nonisolated struct Appointment: Codable, Identifiable, Equatable {
   enum Kind: String, Codable { case event, travel, rest }
   var id = UUID()
   var title: String
@@ -66,17 +67,30 @@ struct Appointment: Codable, Identifiable {
   var calendarID: String?
   var end: Date { start.addingTimeInterval(Double(duration) * 60) }
 }
-struct Note: Codable, Identifiable {
+nonisolated struct Note: Codable, Identifiable, Equatable {
   var id = UUID()
   var text: String
   var projectID: UUID?
 }
-struct Entry: Codable {
+nonisolated struct Entry: Codable, Equatable, Identifiable {
+  var id = UUID()
   var taskID: UUID
   var day: Date
   var seconds: Double
+  /// Nil for time logged before this was saved.
+  var start: Date?
 }
-struct Session: Codable {
+nonisolated extension Entry {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    taskID = try c.decode(UUID.self, forKey: .taskID)
+    day = try c.decode(Date.self, forKey: .day)
+    seconds = try c.decode(Double.self, forKey: .seconds)
+    start = try c.decodeIfPresent(Date.self, forKey: .start)
+  }
+}
+nonisolated struct Session: Codable, Equatable {
   var taskID: UUID
   var planned: Double
   var elapsed: Double = 0
@@ -87,8 +101,12 @@ struct Session: Codable {
   var awaySince: Date?
   /// Subtask picked by hand. Without one, the first open subtask is next.
   var stepID: UUID?
+  /// The device it was started or resumed on. Only that one can tell whether the user was away.
+  var device: String?
 }
-struct Journal: Codable {
+/// Everything the app works with. `Database` saves it, and the coding here only reads files from
+/// before there was a database.
+nonisolated struct Journal: Codable, Equatable {
   var projects: [Project] = []
   var tasks: [WorkItem] = []
   var events: [Appointment] = []
@@ -112,7 +130,7 @@ struct Journal: Codable {
   /// Reminders deleted here only. They stay in Apple Reminders but are not imported again.
   var hiddenReminders: Set<String> = []
 }
-extension Journal {
+nonisolated extension Journal {
   private enum OldKeys: String, CodingKey { case syncEnabled }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -171,11 +189,15 @@ struct AppClock {
   private(set) var now: Date
   let calendar: Calendar
   let clock: AppClock
-  private let file: URL?
+  @ObservationIgnored let database: Database?
   @ObservationIgnored private var holdsSaving = false
   /// False for demos and tests, and when the saved data could not be read.
-  var isSaved: Bool { file != nil }
+  var isSaved: Bool { database != nil }
   var errorMessage: String?
+  var backupError: String?
+  let openFolder = OpenFolder()
+  /// Runs after each successful save.
+  @ObservationIgnored var onSave: () -> Void = {}
   var service: any CalendarService
   var lastCompleted: WorkItem?
   var history = UndoHistory()
@@ -189,31 +211,40 @@ struct AppClock {
   @ObservationIgnored var onReminder: () -> Void = {}
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
-    file: URL? = nil, service: any CalendarService
+    file: URL? = nil, legacy: URL? = nil, service: any CalendarService
   ) {
     self.clock = clock
     self.calendar = calendar
     self.now = clock.read()
     self.service = service
     var initial = data
-    var destination = file
-    if let file, FileManager.default.fileExists(atPath: file.path) {
-      do { initial = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)) } catch {
-        destination = nil
-        errorMessage = "Could not load your data. Saving is disabled to protect the original file."
+    var database: Database?
+    if let file {
+      do {
+        let opened = try Database(file, legacy: legacy, calendar: calendar, now: clock.read)
+        initial = try opened.load()
+        database = opened
+      } catch {
+        errorMessage =
+          "Could not load your data. Saving is disabled to protect the original file. "
+          + error.localizedDescription
       }
     }
-    self.file = destination
+    self.database = database
     self.data = initial
     self.seen = initial.session?.seen ?? initial.session?.since ?? now
+    backUp()
     tick()
   }
+  /// False while the timer was started on another device.
+  var ownsTimer: Bool { data.session?.device.map { $0 == database?.device } ?? true }
+  @ObservationIgnored var lastBackup: Date?
   /// Gaps longer than this are not counted until the user confirms them.
   static let awayLimit: Double = 600
   @ObservationIgnored private var seen = Date.distantPast
   func tick() {
     let date = clock.read()
-    if running, date.timeIntervalSince(seen) > Self.awayLimit { stepAway(at: seen) }
+    if running, ownsTimer, date.timeIntervalSince(seen) > Self.awayLimit { stepAway(at: seen) }
     seen = date
     let before = elapsed
     now = date
@@ -222,9 +253,10 @@ struct AppClock {
       let stretch = Double(minutes) * 60
       if floor(elapsed / stretch) > floor(before / stretch) { onReminder() }
     }
-    if running, date.timeIntervalSince(data.session?.seen ?? .distantPast) >= 60 {
+    if running, ownsTimer, date.timeIntervalSince(data.session?.seen ?? .distantPast) >= 60 {
       data.session?.seen = date
     }
+    if lastBackup != today { backUp() }
   }
   /// Saves the time up to the gap and holds the timer until the user answers.
   private func stepAway(at date: Date) {
@@ -248,6 +280,7 @@ struct AppClock {
     if worked {
       s.since = start
       s.seen = now
+      s.device = database?.device
     }
     data.session = s
   }
@@ -259,13 +292,12 @@ struct AppClock {
     return save()
   }
   @discardableResult func save() -> Bool {
-    guard let file else { return true }
+    guard let database else { return true }
     do {
-      try FileManager.default.createDirectory(
-        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
       var saved = data
       if let draftID { saved.tasks.removeAll { $0.id == draftID } }
-      try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+      try database.commit(saved)
+      onSave()
       return true
     } catch {
       errorMessage = error.localizedDescription
@@ -299,18 +331,23 @@ struct AppClock {
     checkpoint()
     lastCompleted = nil
     data.session = Session(
-      taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now)
+      taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now,
+      device: database?.device)
     update(item.id) { $0.touched = now }
   }
-  private func entries() -> [Entry] {
+  /// The time since the timer was started or last saved, split by day.
+  func entries(until limit: Date? = nil) -> [Entry] {
     guard let s = data.session, var cursor = s.since else { return [] }
+    let limit = limit ?? now
     var result: [Entry] = []
-    while cursor < now {
-      let end = min(day(1, from: cursor), now)
+    while cursor < limit {
+      let end = min(day(1, from: cursor), limit)
       result.append(
         Entry(
+          // Two devices that log the same stretch create the same entry, so it counts once.
+          id: UUID(stable: "time:\(s.taskID.uuidString):\(DateFormat.milliseconds(cursor))"),
           taskID: s.taskID, day: calendar.startOfDay(for: cursor),
-          seconds: end.timeIntervalSince(cursor)))
+          seconds: end.timeIntervalSince(cursor), start: cursor))
       cursor = end
     }
     return result
@@ -333,8 +370,11 @@ struct AppClock {
     s.since = now
     s.seen = now
     s.awaySince = nil
+    s.device = database?.device
     data.session = s
   }
+  /// Saves the time so far. A timer from another device keeps running there.
+  func quit() { if ownsTimer { checkpoint() } }
   func toggleTimer() { if running { pause() } else { resume() } }
   func adjust(_ minutes: Int) {
     tick()

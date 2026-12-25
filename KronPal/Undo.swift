@@ -67,9 +67,10 @@ extension Store {
     let edited = Dictionary(
       replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
     // Bring back only what the action changed. The rest may have been synced or edited since.
-    let slots = target.map { slot -> UndoHistory.Slot in
-      guard let item = slot.item, let after = edited[slot.id] ?? nil, var now = task(slot.id)
-      else { return slot }
+    let slots = target.compactMap { slot -> UndoHistory.Slot? in
+      guard let item = slot.item, let after = edited[slot.id] ?? nil else { return slot }
+      // Deleted elsewhere since, which wins over bringing back an older edit.
+      guard var now = task(slot.id) else { return nil }
       now.apply(from: after, to: item)
       return .init(id: slot.id, index: slot.index, item: now)
     }

@@ -1,10 +1,10 @@
 import Foundation
 
 /// Apple Calendar and Apple Reminders are connected separately, each with its own permission.
-enum SyncKind: String, Codable, CaseIterable { case calendar, reminders }
+nonisolated enum SyncKind: String, Codable, CaseIterable { case calendar, reminders }
 
 /// A calendar in Apple Calendar or a list in Apple Reminders.
-struct SyncSource: Codable, Identifiable, Equatable {
+nonisolated struct SyncSource: Codable, Identifiable, Equatable {
   var id: String
   var kind: SyncKind
   var title: String
@@ -13,7 +13,7 @@ struct SyncSource: Codable, Identifiable, Equatable {
   /// Its color in Apple's app as 0xRRGGBB.
   var color: Int
 }
-struct SyncSettings: Codable, Equatable {
+nonisolated struct SyncSettings: Codable, Equatable {
   var enabled: Set<SyncKind> = []
   /// As of the last sync, so colors are right before the next one.
   var sources: [SyncSource] = []
@@ -23,13 +23,45 @@ struct SyncSettings: Codable, Equatable {
   var colors: [String: Hue] = [:]
   /// Events are only loaded up to here. Later days may look empty although they are not.
   var eventsUntil: Date?
+  /// The reminders seen on this device: their ID here and the one they have everywhere. Nil before
+  /// the first sync that knew the difference.
+  var reminderIDs: [String: String]?
 
   func includes(_ kind: SyncKind, _ source: String?) -> Bool {
     enabled.contains(kind) && source.map(excluded.contains) != true
   }
 }
 
-extension Journal {
+nonisolated extension WorkItem {
+  /// Each device imports reminders itself, so a reminder has to become the same task on all of them.
+  static func id(reminder key: String) -> UUID { UUID(stable: "reminder:" + key) }
+}
+
+nonisolated extension Journal {
+  /// Switches to the IDs reminders have on all devices, where a link still uses another one.
+  /// Returns the tasks that got a new ID themselves.
+  mutating func renameReminders(_ ids: [String: String]) -> Set<UUID> {
+    var replaced: Set<UUID> = []
+    for (local, key) in ids {
+      for old in Set([sync.reminderIDs?[local], local].compactMap { $0 }) where old != key {
+        if hiddenReminders.remove(old) != nil { hiddenReminders.insert(key) }
+        guard !tasks.contains(where: { $0.reminderID == key }),
+          let i = tasks.firstIndex(where: { $0.reminderID == old })
+        else { continue }
+        tasks[i].reminderID = key
+        // Imported by a version that gave out random IDs.
+        let (from, to) = (tasks[i].id, WorkItem.id(reminder: key))
+        guard sync.reminderIDs == nil, !tasks.contains(where: { $0.id == to }) else { continue }
+        replaced.insert(from)
+        tasks[i].id = to
+        for n in tasks.indices where tasks[n].parentID == from { tasks[n].parentID = to }
+        for n in log.indices where log[n].taskID == from { log[n].taskID = to }
+        if session?.taskID == from { session?.taskID = to }
+        if session?.stepID == from { session?.stepID = to }
+      }
+    }
+    return replaced
+  }
   /// Removes synced items that are no longer wanted. Reminders the user planned or worked on stay,
   /// and stay linked, so turning their list on again does not import them twice.
   mutating func removeUnsynced() {
@@ -99,9 +131,9 @@ extension Store {
         guard connecting || connected(kind) else { return nil }
         apply(sources, events, until: end)
       case .reminders:
-        let (sources, reminders) = try await service.reminders()
+        let (sources, reminders, ids) = try await service.reminders()
         guard connecting || connected(kind) else { return nil }
-        apply(sources, reminders)
+        apply(sources, reminders, ids)
       }
       return nil
     } catch { return error }
@@ -113,11 +145,42 @@ extension Store {
     copy.sync.sources.removeAll { $0.kind == .calendar }
     copy.sync.sources += sources
     copy.events.removeAll { $0.externalID != nil }
-    copy.events += events
+    copy.events += Self.identified(events)
     copy.removeUnsynced()
     data = copy
   }
-  private func apply(_ sources: [SyncSource], _ reminders: [WorkItem]) {
+  /// Gives events the same ID each time they are loaded.
+  private static func identified(_ events: [Appointment]) -> [Appointment] {
+    var seen: [String: Int] = [:]
+    return events.map { event in
+      let name =
+        "event:\(event.calendarID ?? ""):\(event.externalID ?? ""):"
+        + "\(DateFormat.milliseconds(event.start))"
+      seen[name, default: 0] += 1
+      var copy = event
+      copy.id = UUID(stable: name + ":\(seen[name]!)")
+      return copy
+    }
+  }
+  private func apply(
+    _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String]
+  ) {
+    var renamed = data
+    let replaced = renamed.renameReminders(ids)
+    // Reminders missing here can still be on their way to this device. Only one that was here
+    // before was deleted.
+    let before = data.sync.reminderIDs.map { Set($0.values) }
+    renamed.sync.reminderIDs = ids
+    if !replaced.isEmpty {
+      var saved = renamed
+      if let draftID { saved.tasks.removeAll { $0.id == draftID } }
+      do { try database?.commit(saved, replaced: replaced) } catch {
+        errorMessage = error.localizedDescription
+        return
+      }
+      history = UndoHistory()
+    }
+    data = renamed
     let excluded = data.sync.excluded
     func wanted(_ item: WorkItem) -> Bool { item.listID.map(excluded.contains) != true }
     // Finished in Apple Reminders while it was in focus here: keep the time, end the session.
@@ -140,21 +203,32 @@ extension Store {
         copy.tasks[i].title = item.title
         copy.tasks[i].done = item.done
         copy.tasks[i].deadline = item.deadline
-      } else if wanted(item), !item.done, !copy.hiddenReminders.contains(item.reminderID ?? "") {
-        copy.tasks.append(item)
+      } else if let id = item.reminderID, wanted(item), !item.done,
+        !copy.hiddenReminders.contains(id)
+      {
+        var item = item
+        item.id = WorkItem.id(reminder: id)
+        if let i = copy.tasks.firstIndex(where: { $0.id == item.id }) {
+          // It was gone for a while, and its task was kept.
+          copy.tasks[i].reminderID = id
+          copy.tasks[i].listID = item.listID
+        } else {
+          copy.tasks.append(item)
+        }
       }
     }
     // Reminders deleted in Apple Reminders: keep anything the user worked on or planned here.
     let known = Set(reminders.compactMap(\.reminderID))
+    func isGone(_ key: String) -> Bool { !known.contains(key) && before?.contains(key) != false }
     let used = Set(
       copy.log.map(\.taskID) + copy.tasks.compactMap(\.parentID)
         + [copy.session?.taskID].compactMap { $0 })
     copy.tasks.removeAll {
-      $0.reminderID.map { !known.contains($0) } == true && $0.start == nil
+      $0.reminderID.map(isGone) == true && $0.start == nil
         && !used.contains($0.id)
     }
     for i in copy.tasks.indices
-    where copy.tasks[i].reminderID.map({ !known.contains($0) }) == true {
+    where copy.tasks[i].reminderID.map(isGone) == true {
       copy.tasks[i].reminderID = nil
       copy.tasks[i].listID = nil
     }

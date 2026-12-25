@@ -72,7 +72,7 @@ enum SoundCue {
 
 /// The sets to pick from in Settings. All but the marimba are files in the Sounds folder, made by
 /// Tools/make-sounds.py.
-enum SoundStyle: String, Codable, CaseIterable {
+nonisolated enum SoundStyle: String, Codable, CaseIterable {
   case marimba, felt, cedar, dew, porcelain, velvet
 
   var name: String {
@@ -116,7 +116,7 @@ enum SoundStyle: String, Codable, CaseIterable {
 }
 
 /// Calm chimes that say the timer still runs. Files in the Sounds folder, like the sets above.
-enum ReminderSound: String, Codable, CaseIterable {
+nonisolated enum ReminderSound: String, Codable, CaseIterable {
   case bowl, clock, mist, willow, bronze
   static let standard = Self.bowl
   /// Minutes to pick from in Settings.

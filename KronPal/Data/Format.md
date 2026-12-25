@@ -1,0 +1,91 @@
+# Your KronPal data
+
+KronPal keeps this folder up to date with a copy of everything you have in it. The copy only goes one way: KronPal does not read changes made here, and overwrites them.
+
+| File | Content |
+|---|---|
+| `kronpal.json` | Everything, for moving to another app or back into KronPal (Settings > Data > Import) |
+| `projects/*.md` | Each project as an outline with its tasks and notes |
+| `inbox.md` | Tasks and notes without a project |
+| `time.csv` | Logged time, for spreadsheets |
+| `plan.ics` | Planned tasks, for calendar apps |
+
+Events from Apple Calendar are not included, as they belong to your calendar.
+
+## kronpal.json
+
+The file has `"format": "kronpal"`, a `"version"` (currently 1) and a list for each of the tables below. The order of a list is the order in the app. Empty fields are left out.
+
+- **IDs** are UUIDs. You can leave them out for things nothing else refers to.
+- **Exact times** are in UTC: `2026-12-25T09:30:00.000Z`
+- **Days** have no time zone: `2026-12-25`. A deadline can have a local time: `2026-12-25T15:00:00`
+
+### project
+
+- `name` (required)
+- `color`: a name such as `blue`, or `#rrggbb`
+- `deadline`: a day
+
+### task_group
+
+A section inside a project.
+
+- `project_id`, `name` (required)
+
+### task
+
+- `title` (required)
+- `project_id`, `group_id`: empty for tasks in the inbox
+- `parent_id`: the task this is a subtask of
+- `estimate_minutes`: how long it should take, 30 if empty
+- `planned_start`: exact time
+- `planned_minutes`: length in the calendar, if it differs from the estimate
+- `deadline`: a day, with or without a time
+- `done`: true or false
+- `last_touched`: exact time of the last change
+- `reminder_key`: the ID of the linked reminder in Apple Reminders
+
+### event
+
+Entries of KronPal's own calendar.
+
+- `title`, `start` (exact time), `minutes` (required)
+- `kind`: `event`, `travel` or `rest`
+- `all_day`: true or false
+
+### note
+
+- `text` (required)
+- `project_id`: empty for general notes
+
+### time_entry
+
+Time spent on a task. Work past midnight is split into two entries.
+
+- `task_id`, `day`, `seconds` (required)
+- `started_at`: exact time, empty for time logged by early versions
+
+### setting
+
+`id` is the name of the setting, `value` is always text.
+
+### dismissed_day
+
+`id` is a day on which you chose to keep a full plan.
+
+### hidden_reminder
+
+`id` is the `reminder_key` of a reminder you deleted only in KronPal.
+
+## The database
+
+KronPal itself works with `kronpal.sqlite`, a normal SQLite database with the same tables and fields. Settings > Data shows where it is. Please only read it, or work on a copy. It also contains:
+
+- `position`: the order, from low to high
+- `deleted_at`: when a row was deleted. Its text is erased after 30 days.
+- `stamps`: when and on which device each field was last changed, to combine changes from several devices
+- `reminder_list_id` in `task`: the reminder's list on this Mac
+- `timer`: the running timer, with `task_id`, `step_id`, `planned_seconds`, `elapsed_seconds`, `running_since`, `away_since` and `device_id`
+- `calendar_cache`: a copy of your events from Apple Calendar
+- `device_setting`: settings only for this Mac
+- `pending_change`: rows not yet sent to other devices

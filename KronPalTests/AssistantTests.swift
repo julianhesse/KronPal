@@ -156,7 +156,7 @@ import XCTest
     let request: JSON = ["tasks": [["title": "A"], ["title": "B"]]]
     XCTAssertNil(try tools.call("create_tasks", request)["notes"])
     XCTAssertEqual(
-      try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)).tasks.count, 2)
+      Store(file: file, service: FakeCalendarService()).data.tasks.count, 2)
     // A file where the folder should be makes saving fail.
     try FileManager.default.removeItem(at: folder)
     try Data().write(to: folder)

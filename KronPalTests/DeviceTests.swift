@@ -1,0 +1,430 @@
+import XCTest
+
+@testable import KronPal
+
+/// Several devices that exchange changes only when a test says so.
+@MainActor final class DeviceTests: XCTestCase {
+  private final class Device {
+    var date: Date
+    let store: Store
+    let reminders = FakeCalendarService()
+    init(_ file: URL, _ date: Date) {
+      self.date = date
+      var read: () -> Date = { date }
+      store = Store(clock: AppClock { read() }, file: file, service: reminders)
+      read = { [unowned self] in self.date }
+    }
+    var database: Database { store.database! }
+    var rows: Rows { store.data.rows(database.format) }
+  }
+  private var folder = URL.temporaryDirectory
+  private let start = Date(timeIntervalSince1970: 1_797_930_000)
+  override func setUp() async throws {
+    folder = .temporaryDirectory.appending(path: UUID().uuidString)
+  }
+  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+
+  private func device(_ name: String, clock offset: Double = 0) -> Device {
+    Device(folder.appending(path: "\(name)/kronpal.sqlite"), start + offset)
+  }
+  /// Goes through JSON, as a real transfer would.
+  private func send(_ from: Device, to others: [Device]) throws {
+    let records = try from.database.outgoing()
+    let data = try JSONEncoder().encode(records)
+    for other in others {
+      other.store.receive(try JSONDecoder().decode([Record].self, from: data))
+      XCTAssertNil(other.store.errorMessage)
+    }
+    try from.database.markSent(records)
+  }
+  private func sync(_ devices: Device...) throws {
+    for _ in 0..<2 {
+      for device in devices { try send(device, to: devices.filter { $0 !== device }) }
+    }
+  }
+
+  func testDifferentFieldsAreBothKept() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    let task = a.store.addTask("Clean", projectID: project.id)
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    a.store.rename(task, "Clean kitchen")
+    b.store.update(task.id) { $0.start = self.start }
+    b.store.data.projects[0].color = .red
+    a.store.data.projects[0].name = "House"
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(a.store.task(task.id)?.title, "Clean kitchen")
+    XCTAssertEqual(a.store.task(task.id)?.start, start)
+    XCTAssertEqual(a.store.data.projects[0].name, "House")
+    XCTAssertEqual(a.store.data.projects[0].color, .red)
+  }
+  func testLaterChangeWinsDespiteWrongClock() throws {
+    // This device lives in the past.
+    let (a, b) = (device("a"), device("b", clock: -5 * 86400))
+    let task = a.store.addTask("One")
+    try sync(a, b)
+    b.store.rename(task, "Two")
+    try sync(a, b)
+    XCTAssertEqual(a.store.task(task.id)?.title, "Two")
+    a.date += 60
+    b.date += 120
+    a.store.rename(task, "Three")
+    try sync(a, b)
+    XCTAssertEqual(b.store.task(task.id)?.title, "Three")
+  }
+  func testDeletionWinsAndCanBeRestored() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    let task = a.store.addTask("Clean", projectID: project.id)
+    try sync(a, b)
+    a.store.deleteProject(project.id)
+    b.date += 60
+    b.store.rename(task, "Clean kitchen")
+    let late = b.store.addTask("Late", projectID: project.id)
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    // Added without knowing about the deletion, so it is not lost.
+    XCTAssertEqual(a.store.data.tasks.map(\.id), [late.id])
+    XCTAssertNil(a.store.data.tasks[0].projectID)
+    // Undoing the edit does not bring the task back.
+    b.store.undo()
+    b.store.undo()
+    XCTAssertNil(b.store.task(task.id))
+    b.store.redo()
+    let deletion = try XCTUnwrap(b.database.deletions().first { $0.title == "Home" })
+    try b.store.restore(deletion)
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(a.store.task(task.id)?.title, "Clean kitchen")
+    XCTAssertEqual(a.store.task(task.id)?.projectID, project.id)
+  }
+  func testTasksMovedIntoEachOtherStayVisible() throws {
+    let (a, b) = (device("a"), device("b"))
+    let x = a.store.addTask("X")
+    let y = a.store.addTask("Y")
+    try sync(a, b)
+    a.store.update(x.id) { $0.parentID = y.id }
+    b.store.update(y.id) { $0.parentID = x.id }
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(a.store.data.tasks.filter { $0.parentID == nil }.count, 1)
+  }
+  func testDraftSurvivesIncomingChanges() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    try sync(a, b)
+    let draft = a.store.beginDraft(
+      in: project.id, at: DropMark(item: .group(project.groups[0].id), edge: nil))
+    b.store.addTask("Remote", projectID: project.id)
+    try sync(a, b)
+    XCTAssertNotNil(a.store.task(draft))
+    XCTAssertNil(b.store.task(draft))
+    a.store.finishDraft("Typed")
+    try sync(a, b)
+    XCTAssertEqual(Set(b.store.data.tasks.map(\.title)), ["Remote", "Typed"])
+  }
+
+  func testTimerMovesToAnotherDevice() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    let read = a.store.addTask("Read")
+    a.store.start(write)
+    try sync(a, b)
+    a.date += 1800
+    b.date += 1800
+    b.store.tick()
+    // Running elsewhere is not a reason to ask whether the user was away.
+    XCTAssertTrue(b.store.running)
+    XCTAssertNil(b.store.awaySince)
+    XCTAssertEqual(b.store.elapsed, 1800)
+    b.store.quit()
+    XCTAssertTrue(try b.database.outgoing().isEmpty)
+    b.store.start(read)
+    a.date += 500
+    b.date += 500
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(a.store.current?.id, read.id)
+    // Both devices saw this half hour, but it counts once.
+    XCTAssertEqual(a.store.invested(write.id), 1800)
+    XCTAssertEqual(a.store.invested(read.id), 500)
+  }
+  func testAwayAnswerFromAnotherDevice() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 60
+    a.store.tick()
+    try sync(a, b)
+    a.date += 3600
+    b.date += 3660
+    a.store.tick()
+    XCTAssertNotNil(a.store.awaySince)
+    try sync(a, b)
+    XCTAssertNotNil(b.store.awaySince)
+    b.store.resolveAway(worked: false)
+    try sync(a, b)
+    XCTAssertNil(a.store.awaySince)
+    XCTAssertEqual(a.store.invested(write.id), 60)
+    XCTAssertEqual(a.rows, b.rows)
+  }
+  func testOfflineTimerKeepsItsTime() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    let read = a.store.addTask("Read")
+    try sync(a, b)
+    a.store.start(write)
+    a.date += 300
+    b.date += 300
+    b.store.start(read)
+    a.date += 60
+    b.date += 60
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(a.store.current?.id, read.id)
+    XCTAssertEqual(b.store.invested(write.id), 300)
+    // Finished on the other device while it runs here.
+    a.date += 60
+    b.date += 60
+    a.store.toggleDone(read)
+    try sync(a, b)
+    XCTAssertNil(b.store.data.session)
+    XCTAssertEqual(b.store.invested(read.id), 120)
+    XCTAssertEqual(a.rows, b.rows)
+  }
+
+  func testTimeIsKeptWhenTaskIsFinishedElsewhere() throws {
+    for isDeleted in [false, true] {
+      let (a, b) = (device("a\(isDeleted)"), device("b\(isDeleted)"))
+      let write = a.store.addTask("Write")
+      try sync(a, b)
+      a.store.start(write)
+      for _ in 0..<30 {
+        a.date += 60
+        a.store.tick()
+      }
+      b.date += 1800
+      if isDeleted { b.store.delete(write) } else { b.store.toggleDone(write) }
+      try send(b, to: [a])
+      XCTAssertNil(a.store.data.session)
+      XCTAssertEqual(a.store.invested(write.id), 1800)
+      try sync(a, b)
+      XCTAssertEqual(b.store.invested(write.id), 1800)
+      XCTAssertNil(b.store.data.session)
+    }
+  }
+  func testOverlappingTimeCountsOnce() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    try sync(a, b)
+    func pass(_ minutes: Int) {
+      for _ in 0..<minutes {
+        a.date += 60
+        a.store.tick()
+      }
+      b.date += Double(minutes) * 60
+    }
+    pass(30)
+    a.store.pause()
+    pass(1)
+    a.store.resume()
+    pass(29)
+    a.store.pause()
+    pass(10)
+    b.store.toggleDone(write)
+    try sync(a, b)
+    XCTAssertEqual(a.store.invested(write.id), 4200, accuracy: 0.1)
+    XCTAssertEqual(b.store.invested(write.id), 4200, accuracy: 0.1)
+  }
+  func testTimerCanArriveBeforeItsTask() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    let first = try a.database.outgoing()
+    try a.database.markSent(first)
+    a.store.start(write)
+    let all = try a.database.outgoing()
+    b.store.receive(all.filter { $0.table == "timer" })
+    XCTAssertNil(b.store.data.session)
+    b.store.addTask("Other")
+    b.store.receive(first)
+    XCTAssertEqual(b.store.current?.id, write.id)
+    try sync(a, b)
+    XCTAssertTrue(a.store.running)
+  }
+  func testOrderOfImportedRemindersConverges() async throws {
+    let (a, b) = (device("a"), device("b"))
+    let items = ["x", "y", "z"].map { WorkItem(title: $0, touched: start, reminderID: $0) }
+    a.reminders.reminders = items
+    b.reminders.reminders = [items[1], items[0], items[2]]
+    for device in [a, b] { await device.store.connect(.reminders) }
+    for task in a.store.data.tasks { a.store.update(task.id) { $0.estimate = 45 } }
+    try sync(a, b)
+    XCTAssertEqual(a.store.data.tasks.map(\.title), b.store.data.tasks.map(\.title))
+  }
+  func testGroupsRemovedOnBothDevices() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(
+      name: "Home", color: .blue, groups: [TaskGroup(name: "1"), TaskGroup(name: "2")])
+    a.store.data.projects = [project]
+    try sync(a, b)
+    a.store.data.projects[0].groups.removeLast()
+    b.store.data.projects[0].groups.removeFirst()
+    try sync(a, b)
+    XCTAssertEqual(a.store.data.projects[0].groups.map(\.name), ["Tasks"])
+    a.store.data.projects[0].groups.append(TaskGroup(name: "New"))
+    try sync(a, b)
+    XCTAssertEqual(device("a").store.data.projects[0].groups.map(\.name), ["Tasks", "New"])
+    XCTAssertEqual(a.rows, b.rows)
+  }
+
+  func testRemindersBecomeTheSameTask() async throws {
+    let (a, b) = (device("a"), device("b"))
+    let item = WorkItem(title: "Milk", touched: start, reminderID: "milk")
+    for device in [a, b] {
+      device.reminders.reminders = [item]
+      await device.store.connect(.reminders)
+      // Only a copy of Apple's data so far.
+      XCTAssertFalse(try device.database.outgoing().contains { $0.table == "task" })
+    }
+    let id = a.store.data.tasks[0].id
+    XCTAssertEqual(b.store.data.tasks[0].id, id)
+    a.store.update(id) { $0.start = self.start }
+    // Loading it again later on the other device does not undo the plan.
+    b.date += 60
+    await b.store.refreshConnection()
+    try sync(a, b)
+    XCTAssertEqual(b.store.data.tasks.map(\.start), [start])
+    // A reminder that has not reached this device yet keeps its link.
+    a.reminders.reminders.append(WorkItem(title: "Eggs", touched: start, reminderID: "eggs"))
+    await a.store.refreshConnection()
+    let eggs = try XCTUnwrap(a.store.data.tasks.last)
+    a.store.start(eggs)
+    a.store.pause()
+    try sync(a, b)
+    await b.store.refreshConnection()
+    XCTAssertEqual(b.store.task(eggs.id)?.reminderID, "eggs")
+    // Turning Reminders off here has no effect there.
+    a.store.disconnect(.reminders)
+    try sync(a, b)
+    XCTAssertEqual(b.store.data.tasks.count, 2)
+    b.store.delete(b.store.task(id)!)
+    try sync(a, b)
+    await a.store.connect(.reminders)
+    XCTAssertNil(a.store.task(id))
+  }
+  func testOldReminderLinksAreReplaced() async throws {
+    let a = device("a")
+    let old = WorkItem(title: "Milk", start: start, touched: start, reminderID: "local-1")
+    a.store.data.tasks = [old]
+    a.store.data.log = [Entry(taskID: old.id, day: a.store.today, seconds: 60)]
+    a.store.data.hiddenReminders = ["local-2"]
+    a.store.data.sync.enabled = [.reminders]
+    a.reminders.reminders = ["shared-1", "shared-2"].map {
+      WorkItem(title: $0, touched: start, reminderID: $0)
+    }
+    a.reminders.localIDs = ["local-1": "shared-1", "local-2": "shared-2"]
+    await a.store.refreshConnection()
+    let id = WorkItem.id(reminder: "shared-1")
+    XCTAssertEqual(a.store.data.tasks.map(\.id), [id])
+    XCTAssertEqual(a.store.data.tasks[0].start, start)
+    XCTAssertEqual(a.store.invested(id), 60)
+    XCTAssertEqual(a.store.data.hiddenReminders, ["shared-2"])
+    XCTAssertEqual(try a.database.deletions(), [])
+    // Later only the link changes.
+    a.reminders.reminders[0].reminderID = "server-1"
+    a.reminders.localIDs["local-1"] = "server-1"
+    await a.store.refreshConnection()
+    XCTAssertEqual(a.store.data.tasks.map(\.id), [id])
+    XCTAssertEqual(a.store.data.tasks[0].reminderID, "server-1")
+    XCTAssertEqual(device("a").rows, a.rows)
+  }
+
+  /// Random edits on three devices that are rarely connected and disagree about the time.
+  func testDevicesAlwaysAgreeInTheEnd() throws {
+    for seed in 0..<15 {
+      var random = Seeded(state: UInt64(seed + 1))
+      let devices = (0..<3).map { device("\(seed)-\($0)", clock: [0, -7200, 90000][$0]) }
+      var inbox: [[[Record]]] = [[], [], []]
+      func collect(_ i: Int) throws {
+        let records = try devices[i].database.outgoing()
+        for other in 0..<3 where other != i && !records.isEmpty { inbox[other].append(records) }
+        try devices[i].database.markSent(records)
+      }
+      for _ in 0..<60 {
+        let i = Int.random(in: 0..<3, using: &random)
+        let device = devices[i]
+        device.date += Double.random(in: 0...90, using: &random)
+        change(device.store, &random)
+        if Int.random(in: 0..<4, using: &random) == 0 { try collect(i) }
+        if Int.random(in: 0..<4, using: &random) == 0, !inbox[i].isEmpty {
+          // Not in the order they were sent, and one of them twice.
+          let n = Int.random(in: 0..<inbox[i].count, using: &random)
+          let records = inbox[i].remove(at: n)
+          device.store.receive(records)
+          device.store.receive(records)
+        }
+      }
+      for _ in 0..<6 {
+        for i in 0..<3 { try collect(i) }
+        for i in 0..<3 {
+          inbox[i].forEach { devices[i].store.receive($0) }
+          inbox[i] = []
+        }
+      }
+      for (i, device) in devices.enumerated() {
+        XCTAssertNil(device.store.errorMessage)
+        for table in Schema.tables {
+          // Logged time has no order of its own.
+          func sorted(_ rows: Rows) -> [Row] { rows[table.name]!.sorted { $0.id < $1.id } }
+          let same =
+            table.ordered
+            ? device.rows[table.name] == devices[0].rows[table.name]
+            : sorted(device.rows) == sorted(devices[0].rows)
+          XCTAssertTrue(same, "\(table.name) differs with seed \(seed)")
+        }
+        let saved = self.device("\(seed)-\(i)")
+        XCTAssertEqual(saved.rows["task"], device.rows["task"], "Seed \(seed) is not saved")
+      }
+    }
+  }
+  private func change(_ store: Store, _ random: inout Seeded) {
+    let task = store.data.tasks.randomElement(using: &random)
+    let project = store.data.projects.randomElement(using: &random)
+    switch Int.random(in: 0..<14, using: &random) {
+    case 0:
+      store.data.projects.append(
+        Project(name: "P", color: .blue, groups: [TaskGroup(name: "1"), TaskGroup(name: "2")]))
+    case 1...3: store.addTask("T", projectID: project?.id, parentID: nil)
+    case 4: store.addTask("S", parentID: task?.id)
+    case 5: if let task { store.rename(task, "R\(Int.random(in: 0..<99, using: &random))") }
+    case 6: if let task { store.delete(task) }
+    case 7:
+      if let project, Bool.random(using: &random) { store.deleteProject(project.id) }
+    case 8: store.data.tasks.shuffle(using: &random)
+    case 9: if let task { store.assign(task, projectID: project?.id, groupID: nil) }
+    case 10: if let task { store.start(task) }
+    case 11: if let task { store.toggleDone(task) }
+    case 12: if Bool.random(using: &random) { store.undo() } else { store.redo() }
+    default:
+      if let other = store.data.tasks.randomElement(using: &random), let task {
+        store.place(task.id, at: DropMark(item: .task(other.id), edge: nil))
+      }
+    }
+  }
+  private struct Seeded: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+      state &+= 0x9e37_79b9_7f4a_7c15
+      var z = state
+      z = (z ^ (z >> 30)) &* 0xbf58_476d_1ce4_e5b9
+      z = (z ^ (z >> 27)) &* 0x94d0_49bb_1331_11eb
+      return z ^ (z >> 31)
+    }
+  }
+}
