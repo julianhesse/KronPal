@@ -55,6 +55,23 @@ nonisolated extension DateFormat {
         "minutes": .int(b.duration),
       ])
   }
+  func row(_ h: Habit) -> Row {
+    var values = ["task_id": text(h.taskID), "since": .text(h.since.text)]
+    switch h.rhythm {
+    case .after(let count, let unit):
+      values["every"] = .int(count)
+      values["unit"] = .text(unit.rawValue)
+    case .on(let days):
+      let names = days.sorted().map { Rhythm.weekdays[$0 - 1] }
+      values["weekdays"] = .text(names.joined(separator: ","))
+    }
+    // Complete, so that switching to the other kind empties the fields of the first one.
+    for name in ["every", "unit", "weekdays"] where values[name] == nil { values[name] = .null }
+    return Row(id: h.id.uuidString, values: values)
+  }
+  func row(_ e: HabitEntry) -> Row {
+    Row(id: e.id.uuidString, values: ["task_id": text(e.taskID), "day": .text(e.day.text)])
+  }
   func row(_ n: Note) -> Row {
     Row(id: n.id.uuidString, values: ["text": .text(n.text), "project_id": text(n.projectID)])
   }
@@ -74,6 +91,26 @@ nonisolated extension DateFormat {
         "elapsed_seconds": .real(s.elapsed), "running_since": moment(s.since),
         "away_since": moment(s.awaySince), "device_id": text(s.device),
       ])
+  }
+}
+
+nonisolated extension Rhythm {
+  /// Nil when the row has no rhythm this version knows.
+  init?(_ row: Row) {
+    if let unit = row["unit"].text.flatMap(Unit.init), let every = row["every"].int {
+      self = .after(min(max(1, every), Self.longest), unit)
+    } else if let text = row["weekdays"].text, let days = Self.days(text) {
+      self = .on(days)
+    } else {
+      return nil
+    }
+  }
+  /// Reads weekdays such as "mon,thu". Nil if one of them does not exist.
+  static func days(_ text: String) -> Set<Int>? {
+    let names = text.lowercased().split(separator: ",")
+      .map { $0.trimmingCharacters(in: .whitespaces) }
+    let days = names.compactMap { weekdays.firstIndex(of: $0) }.map { $0 + 1 }
+    return days.isEmpty || days.count != names.count ? nil : Set(days)
   }
 }
 
@@ -100,6 +137,7 @@ nonisolated extension Journal {
       "task": tasks.map(format.row),
       "event": events.filter { $0.externalID == nil }.map(format.row),
       "time_block": blocks.map(format.row),
+      "habit": habits.map(format.row), "habit_entry": habitLog.map(format.row),
       "note": notes.map(format.row), "time_entry": log.map(format.row),
       "timer": session.map { [format.row($0)] } ?? [], "setting": settings,
       "dismissed_day": Set(dismissed.map(format.day)).sorted().map { Row(id: $0, values: [:]) },
@@ -176,6 +214,18 @@ nonisolated extension Journal {
       return TimeBlock(
         id: key, projectID: project, groupID: id(row["group_id"]), start: start,
         duration: max(1, row["minutes"].int ?? TimeBlock.defaultLength))
+    }
+    habits = list(Schema.habit) { _, row in
+      guard let task = id(row["task_id"]), let rhythm = Rhythm(row),
+        let since = row["since"].text.flatMap(Day.init)
+      else { return nil }
+      return Habit(taskID: task, rhythm: rhythm, since: since)
+    }
+    habitLog = list(Schema.habitEntry) { _, row in
+      guard let task = id(row["task_id"]), let day = row["day"].text.flatMap(Day.init) else {
+        return nil
+      }
+      return HabitEntry(taskID: task, day: day)
     }
     notes = list(Schema.note) { key, row in
       Note(id: key, text: row["text"].text ?? "", projectID: id(row["project_id"]))
@@ -281,6 +331,10 @@ nonisolated extension Journal {
       }
     }
     countTimeOnce()
+    var repeating: Set<UUID> = []
+    habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
+    var entries: Set<UUID> = []
+    habitLog.removeAll { index[$0.taskID] == nil || !entries.insert($0.id).inserted }
     blocks.removeAll { owners[$0.projectID] == nil }
     for i in blocks.indices {
       guard let group = blocks[i].groupID, let owner = owners[blocks[i].projectID],

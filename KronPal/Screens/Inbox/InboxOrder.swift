@@ -61,7 +61,7 @@ extension Store {
     case .scheduled:
       find = { place(open($0).compactMap(\.start).min(), none: "Not scheduled") }
     case .deadline:
-      find = { place(open($0).compactMap(\.deadline).min(), none: "No deadline") }
+      find = { place(open($0).compactMap(self.dueDate).min(), none: "No deadline") }
     case .untouched:
       // Three weeks is also when a task starts to need attention.
       let stale = calendar.date(byAdding: .day, value: -21, to: minute)!

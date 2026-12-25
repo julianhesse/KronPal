@@ -294,6 +294,13 @@ struct AssistantTools {
       json["start"] = dates.time(start)
       json["scheduled_minutes"] = t.minutes
     }
+    if let habit = store.habit(t) {
+      json["repeats"] = habit.rhythm.text
+      json["next_due"] = habit.due.text
+      json["last_done"] = habit.last?.text
+      json["health_percent"] = Int((habit.health * 100).rounded())
+      json["consistency"] = habit.consistency
+    }
     if store.overdue(t) { json["overdue"] = true }
     if store.current?.id == t.id { json["in_focus"] = true }
     return json

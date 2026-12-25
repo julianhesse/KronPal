@@ -130,7 +130,7 @@ extension Store {
       // Loading it again takes out what overlaps, which must not be saved itself.
       if isLogging, save() { data = keepingDraft(try database.load()) }
       if case .project(let id) = screen, project(id) == nil { screen = .overview }
-      if let last = lastCompleted, task(last.id)?.done != true { lastCompleted = nil }
+      forgetCompleted()
     } catch { errorMessage = error.localizedDescription }
   }
 }

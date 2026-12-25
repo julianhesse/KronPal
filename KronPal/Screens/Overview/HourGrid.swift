@@ -444,7 +444,7 @@ private struct DayColumn: View {
       )
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
       .accessibilityAction(.default, open)
-      .accessibilityAction(named: task.done ? "Reopen" : "Complete", toggle)
+      .accessibilityAction(named: store.ticked(task) ? "Reopen" : "Complete", toggle)
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
       EventButton(event: event) { label }.help(item.label + " · " + range)
@@ -695,7 +695,7 @@ private struct GridLabel: View {
       HStack(alignment: .top, spacing: narrow ? 2 : 5) {
         if task != nil {
           DoneMark(
-            done: done, color: hue.ink, size: layout.size, weight: .medium,
+            done: task.map(store.ticked) == true, color: hue.ink, size: layout.size, weight: .medium,
             part: task.flatMap { store.stepCount(of: $0)?.part })
         } else {
           Capsule().fill(hue.ink).frame(width: 3)

@@ -111,6 +111,9 @@ nonisolated struct Journal: Codable, Equatable {
   var tasks: [WorkItem] = []
   var events: [Appointment] = []
   var blocks: [TimeBlock] = []
+  var habits: [Habit] = []
+  /// When habits were done.
+  var habitLog: [HabitEntry] = []
   var notes: [Note] = []
   var log: [Entry] = []
   var session: Session?
@@ -159,6 +162,8 @@ nonisolated extension Journal {
     tasks = try c.decode([WorkItem].self, forKey: .tasks)
     events = try c.decode([Appointment].self, forKey: .events)
     blocks = try c.decodeIfPresent([TimeBlock].self, forKey: .blocks) ?? []
+    habits = try c.decodeIfPresent([Habit].self, forKey: .habits) ?? []
+    habitLog = try c.decodeIfPresent([HabitEntry].self, forKey: .habitLog) ?? []
     notes = try c.decode([Note].self, forKey: .notes)
     log = try c.decode([Entry].self, forKey: .log)
     session = try c.decodeIfPresent(Session.self, forKey: .session)
@@ -207,11 +212,13 @@ struct AppClock {
     didSet {
       logTotals = nil
       agendaCache = nil
+      habitCache = nil
       if !holdsSaving { save() }
     }
   }
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
   @ObservationIgnored var agendaCache: AgendaCache?
+  @ObservationIgnored var habitCache: (day: Day, states: [UUID: HabitState])?
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
   /// Seconds per entry, from the same moment as `logTotals`.
   @ObservationIgnored private var logged: [UUID: Double] = [:]
@@ -479,10 +486,17 @@ struct AppClock {
   func toggleDone(_ item: WorkItem) {
     guard let item = task(item.id) else { return }
     tick()
-    if current?.id == item.id {
+    let wasFocused = current?.id == item.id
+    if wasFocused {
       checkpoint()
       data.session = nil
       lastCompleted = item
+    }
+    if let habit = habit(item) {
+      // Finishing another round on the same day never takes the first one back.
+      if habit.doneToday, !wasFocused { uncheck(item) } else { checkOff(item) }
+      settleAlarm()
+      return
     }
     undoable(item.done ? "Reopen" : "Complete") {
       update(item.id) {
@@ -565,6 +579,8 @@ struct AppClock {
       copy.hiddenReminders.formUnion(
         copy.tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))
       copy.tasks.removeAll { ids.contains($0.id) }
+      copy.habits.removeAll { ids.contains($0.taskID) }
+      copy.habitLog.removeAll { ids.contains($0.taskID) }
       data = copy
     }
   }
@@ -605,6 +621,8 @@ struct AppClock {
     copy.projects.removeAll { $0.id == id }
     copy.tasks.removeAll { gone.contains($0.id) }
     copy.log.removeAll { gone.contains($0.taskID) }
+    copy.habits.removeAll { gone.contains($0.taskID) }
+    copy.habitLog.removeAll { gone.contains($0.taskID) }
     copy.notes.removeAll { $0.projectID == id }
     copy.blocks.removeAll { $0.projectID == id }
     if screen == .project(id) { screen = .overview }

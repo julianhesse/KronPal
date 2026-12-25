@@ -34,6 +34,18 @@ import XCTest
     XCTAssertEqual(flagged["total"] as? Int, 2)
     XCTAssertEqual(rows(flagged, "tasks").count, 1)
   }
+  func testReadsHabits() throws {
+    let (store, tools) = make()
+    let task = store.addTask("Clean")
+    store.setRhythm(task.id, .after(4, .day))
+    store.toggleDone(task)
+    let found = rows(try tools.call("list_tasks", ["search": "Clean"]), "tasks")
+    let habit = try XCTUnwrap(found.first { $0["id"] as? String == task.id.uuidString })
+    XCTAssertEqual(habit["repeats"] as? String, "Every 4 days")
+    XCTAssertEqual(habit["health_percent"] as? Int, 100)
+    XCTAssertEqual(habit["done"] as? Bool, false)
+    XCTAssertEqual(habit["next_due"] as? String, Day(store.day(4), in: store.calendar).text)
+  }
   func testEventNamesArePrivateUnlessShared() throws {
     let (store, tools) = make()
     func titles() throws -> [String] {

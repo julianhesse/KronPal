@@ -3,7 +3,7 @@ import SwiftUI
 /// The task whose title is being typed right in the outline.
 struct InlineEdit: Equatable {
   /// The little editors behind the action buttons.
-  enum Detail: Hashable { case time, deadline }
+  enum Detail: Hashable { case time, deadline, habit }
   let id: UUID
   var title: String
   var detail: Detail?
@@ -223,9 +223,9 @@ private struct InlineTaskRow: View {
         end()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink, part: store.stepCount(of: task)?.part)
-      }.buttonStyle(PressStyle()).disabled(isNew).help(task.done ? "Reopen" : "Complete")
-        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title)
+        DoneMark(done: store.ticked(task), color: hue.ink, part: store.stepCount(of: task)?.part)
+      }.buttonStyle(PressStyle()).disabled(isNew).help(store.ticked(task) ? "Reopen" : "Complete")
+        .accessibilityLabel((store.ticked(task) ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
         title.frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
         ViewThatFits(in: .horizontal) {
@@ -291,13 +291,15 @@ struct SelectedTaskRow<Options: View>: View {
 
   var body: some View {
     let count = store.stepCount(of: task)
+    let ticked = store.ticked(task)
     let hue = store.color(task)
     HStack(alignment: .top, spacing: 10) {
       Button {
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink, part: count?.part)
-      }.buttonStyle(PressStyle()).help("Complete").accessibilityLabel("Complete " + task.title)
+        DoneMark(done: ticked, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help(ticked ? "Reopen" : "Complete")
+        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
         Text(task.title).lineLimit(1)
           .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
@@ -356,17 +358,28 @@ private struct TaskChips: View {
       }.help("Plan a time").accessibilityLabel("Plan a time").popover(isPresented: shows(.time)) {
         detailEditor(.time)
       }
-      Button {
-        open(.deadline)
-      } label: {
-        chip(
-          task.deadline == nil ? "flag" : "flag.fill",
-          labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
-      }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
-        // Apple Reminders decides about the deadline of its tasks.
-        .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")
-        .popover(isPresented: shows(.deadline)) {
-        detailEditor(.deadline)
+      if let habit = store.habit(task) {
+        Button {
+          open(.habit)
+        } label: {
+          chip("repeat", labels ? store.dueLabel(habit) : nil)
+        }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
+          .help("Repeat").accessibilityLabel("Repeat").popover(isPresented: shows(.habit)) {
+            detailEditor(.habit)
+          }
+      } else {
+        Button {
+          open(.deadline)
+        } label: {
+          chip(
+            task.deadline == nil ? "flag" : "flag.fill",
+            labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
+        }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
+          // Apple Reminders decides about the deadline of its tasks.
+          .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")
+          .popover(isPresented: shows(.deadline)) {
+            detailEditor(.deadline)
+          }
       }
       Menu {
         ForEach([5, 10, 15, 30, 45, 60, 90, 120, 180, 240], id: \.self) { minutes in
@@ -428,6 +441,7 @@ private struct InlineDetailEditor: View {
     VStack(alignment: .leading, spacing: 8) {
       switch detail {
       case .time: ScheduleFields(draft: $draft, picking: true)
+      case .habit: RepeatFields(draft: $draft)
       case .deadline:
         HStack {
           DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)

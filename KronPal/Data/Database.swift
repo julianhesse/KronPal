@@ -209,6 +209,9 @@ final class Database {
       groups,
       compare(Schema.task, old.tasks, new.tasks, id: { $0.id.uuidString }, row: format.row),
       compare(Schema.block, old.blocks, new.blocks, id: { $0.id.uuidString }, row: format.row),
+      compare(Schema.habit, old.habits, new.habits, id: { $0.id.uuidString }, row: format.row),
+      compare(
+        Schema.habitEntry, old.habitLog, new.habitLog, id: { $0.id.uuidString }, row: format.row),
       compare(Schema.note, old.notes, new.notes, id: { $0.id.uuidString }, row: format.row),
       compare(Schema.time, old.log, new.log, id: { $0.id.uuidString }, row: format.row),
       compare(
@@ -560,7 +563,8 @@ final class Database {
   }
   static let keepsDeletedFor: Double = 30 * 86400
   private static let restorable = [
-    Schema.project, Schema.group, Schema.task, Schema.block, Schema.note, Schema.time,
+    Schema.project, Schema.group, Schema.task, Schema.block, Schema.habit, Schema.habitEntry,
+    Schema.note, Schema.time,
   ]
 
   func deletions() throws -> [Deletion] {

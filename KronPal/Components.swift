@@ -97,15 +97,17 @@ struct TaskRow: View {
   var body: some View {
     let hue = store.color(task)
     let count = store.stepCount(of: task)
+    let habit = store.habit(task)
+    let ticked = store.ticked(task)
     let steps = count.map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
     HStack(spacing: 10) {
       Button {
         willToggle()
         store.toggleDone(task)
       } label: {
-        DoneMark(done: task.done, color: hue.ink, part: count?.part)
-      }.buttonStyle(PressStyle()).help((task.done ? "Reopen" : "Complete") + steps)
-        .accessibilityLabel((task.done ? "Reopen " : "Complete ") + task.title + steps)
+        DoneMark(done: ticked, color: hue.ink, part: count?.part)
+      }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + steps)
+        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + steps)
       VStack(alignment: .leading, spacing: 0) {
         Text(title ?? task.title).lineLimit(1)
         if let subtitle {
@@ -115,6 +117,7 @@ struct TaskRow: View {
         }
       }
       Spacer(minLength: 2)
+      if let habit { HealthBar(habit: habit).help(store.dueLabel(habit)) }
       Text(trailing ?? KP.duration(task.minutes)).lineLimit(1)
       if let start, !task.done {
         Button(action: start) {

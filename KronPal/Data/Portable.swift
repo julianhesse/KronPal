@@ -73,6 +73,7 @@ nonisolated enum Portable {
     "project": ["name"], "task_group": ["name", "project_id"], "task": ["title"], "note": ["text"],
     "event": ["title", "start", "minutes"],
     "time_block": ["project_id", "start", "minutes"], "time_entry": ["task_id", "day", "seconds"],
+    "habit": ["task_id", "since"], "habit_entry": ["task_id", "day"],
   ]
   private static func row(
     _ table: Table, _ object: [String: Any], _ place: String, _ format: DateFormat
@@ -108,7 +109,11 @@ nonisolated enum Portable {
           switch column.name {
           case "planned_start", "start", "started_at", "last_touched":
             DateFormat.instant(text) != nil
+          case "since": Day(text) != nil
+          case "day" where table.name == "habit_entry": Day(text) != nil
           case "deadline", "day": format.local(text) != nil
+          case "unit": Rhythm.Unit(rawValue: text) != nil
+          case "weekdays": Rhythm.days(text) != nil
           case "project_id", "group_id", "parent_id", "task_id": UUID(uuidString: text) != nil
           default: true
           }
@@ -120,6 +125,12 @@ nonisolated enum Portable {
         guard number >= 0, number <= limit else { throw fail(column.name, "is out of range") }
       }
       row.values[column.name] = value
+    }
+    if table.name == "habit" {
+      guard row["every"].int != 0 else { throw fail("every", "is out of range") }
+      guard Rhythm(row) != nil else {
+        throw DataError("\(place): it needs “every” with “unit”, or “weekdays”.")
+      }
     }
     if table.name == "task", row["last_touched"] == .null {
       row.values["last_touched"] = .text(DateFormat.instant(Date()))
@@ -222,6 +233,12 @@ nonisolated struct OpenFiles {
     }
     if let deadline = task.deadline {
       parts.append("due " + format.deadline(deadline).replacingOccurrences(of: "T", with: " "))
+    }
+    if let habit = journal.habits.first(where: { $0.taskID == task.id }) {
+      let text = habit.rhythm.text
+      parts.append("repeats " + text.prefix(1).lowercased() + text.dropFirst())
+      let days = journal.habitLog.filter { $0.taskID == task.id }.map(\.day)
+      if let last = days.max() { parts.append("last done " + last.text) }
     }
     return parts.joined(separator: ", ")
   }

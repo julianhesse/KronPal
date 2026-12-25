@@ -119,6 +119,11 @@ extension ProjectDetail {
       minutes > 0
       ? KP.duration(minutes) + " invested"
       : KP.duration(roots.reduce(0) { $0 + $1.estimate }) + " planned"
+    let counted = roots.filter { store.habit($0) == nil }
+    let count =
+      counted.isEmpty && !roots.isEmpty
+      ? roots.count == 1 ? "1 habit, " : "\(roots.count) habits, "
+      : "\(counted.count(where: \.done)) of \(counted.count) done, "
     return HStack(spacing: 8) {
       // Not a button, because a button would swallow the drag.
       HStack(spacing: 8) {
@@ -128,14 +133,14 @@ extension ProjectDetail {
         )
         .font(.system(size: 13, weight: .semibold)).foregroundStyle(KP.secondary).frame(width: 16)
         Text(group.name).font(.system(size: 16, weight: .regular)).help(group.name)
-        let finished = !roots.isEmpty && roots.allSatisfy(\.done)
+        let finished = !counted.isEmpty && counted.allSatisfy(\.done)
         Image(systemName: "checkmark.circle.fill").font(.system(size: 14))
           .foregroundStyle(project.color.ink).scaleEffect(finished ? 1 : 0.2)
           .opacity(finished ? 1 : 0).burst(project.color.ink, on: finished ? 1 : 0)
           .animation(KP.motion(.spring(duration: 0.35, bounce: 0.5)), value: finished)
           .accessibilityHidden(true)
         Spacer(minLength: 4)
-        Text("\(roots.filter(\.done).count) of \(roots.count) done, " + time).font(
+        Text(count + time).font(
           .system(size: 13)
         ).foregroundStyle(KP.secondary)
       }.contentShape(Rectangle()).onTapGesture { toggle(group.id) }
@@ -380,6 +385,7 @@ extension Store {
     }
   }
   func deadlineLabel(_ task: WorkItem) -> String? {
+    if let habit = habit(task) { return dueLabel(habit) }
     guard let date = task.deadline else { return nil }
     guard overdue(task) else { return "Due " + date.formatted(.dateTime.month().day()) }
     // A weekday alone is only clear within the last week.

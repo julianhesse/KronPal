@@ -32,6 +32,11 @@ import XCTest
         projectID: journal.projects[0].id, groupID: journal.projects[0].groups[1].id,
         start: journal.events[0].start, duration: 90)
     ]
+    journal.habits = [
+      Habit(taskID: journal.tasks[0].id, rhythm: .on([1, 5]), since: Day("2026-12-01")!),
+      Habit(taskID: journal.tasks[1].id, rhythm: .after(3, .month), since: Day("2026-12-02")!),
+    ]
+    journal.habitLog = [HabitEntry(taskID: journal.tasks[0].id, day: Day("2026-12-04")!)]
     journal.dragScrollSpeed = 1.5
     journal.tasks[3].duration = 45
     journal.tasks[4].reminderID = "apple"
