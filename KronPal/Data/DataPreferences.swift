@@ -113,6 +113,8 @@ import UniformTypeIdentifiers
       panel.allowedContentTypes = [.json]
       panel.nameFieldStringValue = "kronpal.json"
       guard panel.runModal() == .OK, let url = panel.url, let database = store.database else { return }
+      // Files leave out the running timer, so its time so far has to be in the log.
+      if store.ownsTimer { store.checkpoint() }
       attempt {
         try Portable.encode(store.withoutDraft(store.data), database.format).write(to: url, options: .atomic)
       }

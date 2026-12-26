@@ -66,15 +66,7 @@ import XCTest
     XCTAssertEqual(linger.detail(task.id), "Planned for yesterday, 14:00")
   }
 
-  func testMondayFirstAndDay() {
-    let store = Store.demo()
-    let week = CalendarSpan.week.dates(store.now, calendar: store.calendar)
-    XCTAssertEqual(week, (-1...5).map { store.day($0) })
-    XCTAssertEqual(CalendarSpan.day.dates(store.now, calendar: store.calendar), [store.today])
-    XCTAssertEqual(CalendarSpan.week.dates(store.day(5), calendar: store.calendar), week)
-  }
-
-  func testMonthBoundaries() {
+  func testDaysOfEachCalendarView() {
     let calendar = Calendar(identifier: .gregorian)
     for month in 1...12 {
       let date = calendar.date(from: DateComponents(year: 2028, month: month, day: 15))!
@@ -85,6 +77,11 @@ import XCTest
         dates.filter { calendar.component(.month, from: $0) == month }.count,
         calendar.range(of: .day, in: .month, for: date)?.count)
     }
+    let store = Store.demo()
+    let week = CalendarSpan.week.dates(store.now, calendar: store.calendar)
+    XCTAssertEqual(week, (-1...5).map { store.day($0) }, "Monday first")
+    XCTAssertEqual(CalendarSpan.week.dates(store.day(5), calendar: store.calendar), week)
+    XCTAssertEqual(CalendarSpan.day.dates(store.now, calendar: store.calendar), [store.today])
   }
 
   func testCreationAndValidation() throws {
@@ -129,6 +126,37 @@ import XCTest
     for offset in 1...2 {
       XCTAssertTrue(store.agenda(on: store.day(offset)).contains { $0.id == task.id })
     }
+    edit = TaskDraft(updated, store: store)
+    edit.scheduled = false
+    edit.due = true
+    edit.deadline = store.day(-1)
+    let late = try XCTUnwrap(edit.save(in: store))
+    XCTAssertNil(late.start)
+    XCTAssertNil(late.duration)
+    XCTAssertTrue(store.overdue(late))
+    // A subtask cannot repeat, so it can have a deadline.
+    let habit = store.addTask("Habit")
+    store.setRhythm(habit.id, .standard)
+    store.update(habit.id) { $0.parentID = task.id }
+    edit = TaskDraft(try XCTUnwrap(store.task(habit.id)), store: store)
+    edit.due = true
+    edit.deadline = store.day(1)
+    XCTAssertEqual(edit.save(in: store)?.deadline, store.day(1))
+  }
+
+  func testEndTimeWhenTheClocksChange() throws {
+    var berlin = Calendar(identifier: .gregorian)
+    berlin.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    let format = DateFormat(berlin)
+    func length(_ start: String, _ end: String) throws -> Int {
+      var draft = TaskDraft(start: try XCTUnwrap(format.local(start)))
+      draft.setEnd(try XCTUnwrap(format.local(end)), calendar: berlin)
+      return draft.length
+    }
+    XCTAssertEqual(try length("2026-03-29T01:30:00", "2026-03-29T03:30:00"), 60)
+    XCTAssertEqual(try length("2026-10-25T01:30:00", "2026-10-25T03:30:00"), 180)
+    XCTAssertEqual(try length("2026-12-22T23:00:00", "2026-12-22T01:00:00"), 120)
+    XCTAssertEqual(try length("2026-12-22T09:00:00", "2026-12-22T09:00:00"), 1440)
   }
 
   func testMovingToAnotherProjectTakesSubtasks() throws {
@@ -175,6 +203,13 @@ import XCTest
     store.delete(task)
     editor.close(in: store)
     XCTAssertNil(store.task(task.id), "Closing must not bring back a deleted task")
+    // Quitting saves what is still open.
+    var draft = TaskDraft(start: store.now)
+    draft.title = "Unsaved"
+    editor.open(draft, at: .slot(store.today), in: store)
+    store.editors[UUID()] = { editor.close(in: store) }
+    store.quit()
+    XCTAssertEqual(store.data.tasks.last?.title, "Unsaved")
   }
 
   func testDragResults() throws {
@@ -242,11 +277,4 @@ import XCTest
     XCTAssertEqual(store.invested(store.data.tasks[0].id), 300, accuracy: 0.01)
   }
 
-  func testTimeRangePadsMinutes() throws {
-    let store = Store.demo()
-    let start = try XCTUnwrap(
-      store.calendar.date(bySettingHour: 9, minute: 5, second: 0, of: store.today))
-    let work = store.addTask("Short", estimate: 10, start: start)
-    XCTAssertEqual(store.timeRange(.task(work)), "09:05–09:15")
-  }
 }

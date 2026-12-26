@@ -13,19 +13,14 @@ import XCTest
     XCTAssertEqual(flags & FD_CLOEXEC, FD_CLOEXEC)
     guard case .busy(let pid) = LaunchLock.acquire(folder) else { return XCTFail() }
     XCTAssertEqual(pid, getpid())
+    let other = folder.appending(path: "other")
+    guard case .acquired(let second) = LaunchLock.acquire(other) else { return XCTFail() }
+    try second.close()
     try first.truncate(atOffset: 0)
     guard case .busy(nil) = LaunchLock.acquire(folder) else { return XCTFail() }
     try first.close()
     guard case .acquired(let next) = LaunchLock.acquire(folder) else { return XCTFail() }
     try next.close()
-  }
-
-  func testOtherFoldersAreIndependent() throws {
-    guard case .acquired(let first) = LaunchLock.acquire(folder) else { return XCTFail() }
-    let other = folder.appending(path: "other")
-    guard case .acquired(let second) = LaunchLock.acquire(other) else { return XCTFail() }
-    try second.close()
-    try first.close()
   }
 
   func testRelaunchCanWaitForThePreviousCopyToQuit() throws {

@@ -62,7 +62,7 @@ struct ProjectDetail: View {
         if !children.isEmpty && children.allSatisfy(\.done) { folded.insert(task.id) }
       }
     }
-    .environment(taskEditor).onDisappear {
+    .environment(taskEditor).finishesEditing {
       endEditing()
       taskEditor.close(in: store)
     }
@@ -73,9 +73,6 @@ struct ProjectDetail: View {
       }
     }
     #if os(macOS)
-      .onReceive(
-        NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)
-      ) { _ in endEditing() }
       .background(
         ProjectKeys(typing: { inline?.detail == nil ? inline?.id : nil }) { event in
           guard editor == nil, taskEditor.draft == nil, !searchFocus else { return false }

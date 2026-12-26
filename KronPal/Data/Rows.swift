@@ -152,11 +152,18 @@ nonisolated extension Journal {
     copy.sync = sync
     copy.assistant = assistant
     copy.dragScrollSpeed = dragScrollSpeed
+    copy.left = left
     copy.session?.seen = session?.seen
     copy.endFinishedSession()
     return copy
   }
+  /// A finished task starts with its full time if it is opened again.
+  mutating func forgetFinishedCountdowns() {
+    guard !left.isEmpty else { return }
+    for task in tasks where task.done { left[task.id] = nil }
+  }
   mutating func endFinishedSession() {
+    forgetFinishedCountdowns()
     guard let id = session?.taskID, tasks.first(where: { $0.id == id })?.done != false else {
       return
     }
@@ -256,7 +263,8 @@ nonisolated extension Journal {
       (rows["setting"] ?? []).map { ($0.id, $0["value"].text) }, uniquingKeysWith: { $1 })
     func setting(_ key: String) -> String? { saved[key] ?? nil }
     func minute(_ key: String) -> Int? {
-      setting(key).flatMap { Int($0) }.flatMap { (0...1440).contains($0) ? $0 : nil }
+      // The end of the day has no time of day, so it counts as the last minute.
+      setting(key).flatMap { Int($0) }.flatMap { (0...1440).contains($0) ? min($0, 1439) : nil }
     }
     let (open, close) = (minute("open_minute") ?? openMinute, minute("close_minute") ?? closeMinute)
     // Start and end are separate fields, so two devices can combine to an impossible day.
@@ -306,12 +314,37 @@ nonisolated extension Journal {
       }
       for n in path { state[n] = 2 }
     }
-    // Subtasks are always where their task is.
+    placeSubtasks()
+    countTimeOnce()
+    var repeating: Set<UUID> = []
+    habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
+    var entries: Set<UUID> = []
+    habitLog.removeAll { index[$0.taskID] == nil || !entries.insert($0.id).inserted }
+    blocks.removeAll { owners[$0.projectID] == nil }
+    for i in blocks.indices {
+      guard let group = blocks[i].groupID, let owner = owners[blocks[i].projectID],
+        !owner.groups.contains(where: { $0.id == group })
+      else { continue }
+      // Where the tasks of a removed group go, too.
+      blocks[i].groupID = owner.groups.first?.id
+    }
+    for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
+      notes[i].projectID = nil
+    }
+  }
+
+  /// Subtasks are always where their task is.
+  mutating func placeSubtasks() {
+    let owners = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let index = Dictionary(
+      tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     var placed = Set<Int>()
     for i in tasks.indices {
       var path = [i]
-      while !placed.contains(path.last!), let parent = tasks[path.last!].parentID {
-        path.append(index[parent]!)
+      while !placed.contains(path.last!), let parent = tasks[path.last!].parentID,
+        let above = index[parent]
+      {
+        path.append(above)
       }
       let top = path.last!
       if placed.insert(top).inserted {
@@ -329,22 +362,6 @@ nonisolated extension Journal {
         tasks[n].projectID = tasks[top].projectID
         tasks[n].groupID = tasks[top].groupID
       }
-    }
-    countTimeOnce()
-    var repeating: Set<UUID> = []
-    habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
-    var entries: Set<UUID> = []
-    habitLog.removeAll { index[$0.taskID] == nil || !entries.insert($0.id).inserted }
-    blocks.removeAll { owners[$0.projectID] == nil }
-    for i in blocks.indices {
-      guard let group = blocks[i].groupID, let owner = owners[blocks[i].projectID],
-        !owner.groups.contains(where: { $0.id == group })
-      else { continue }
-      // Where the tasks of a removed group go, too.
-      blocks[i].groupID = owner.groups.first?.id
-    }
-    for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
-      notes[i].projectID = nil
     }
   }
 

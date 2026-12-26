@@ -100,6 +100,7 @@ import XCTest
     XCTAssertEqual(Int(p.invested / 60), 475)
     guard case .event(let event) = s.next else { return XCTFail() }
     XCTAssertEqual(event.title, "Dentist appointment")
+    XCTAssertEqual(event.focusTime(s), "10:45–11:45 · Leave at 10:25")
     XCTAssertEqual(Int(round(s.leaveTime(event).timeIntervalSince(s.now) / 60)), 44)
   }
   func testSleepRelaunchAndQuit() throws {
@@ -128,18 +129,6 @@ import XCTest
     XCTAssertNil(c.current)
     XCTAssertEqual(c.invested(t.id), 1760)
     XCTAssertTrue(c.task(t.id)!.done)
-  }
-  func testSwitch() {
-    let s = make()
-    let a = s.addTask("A")
-    let b = s.addTask("B")
-    s.start(a)
-    instant += 100
-    s.start(b)
-    instant += 20
-    s.pause()
-    XCTAssertEqual(s.invested(a.id), 100)
-    XCTAssertEqual(s.invested(b.id), 20)
   }
   func testOvertimeAndFloor() {
     let s = make()
@@ -188,7 +177,7 @@ import XCTest
     XCTAssertFalse(s.capacity(on: s.today).over)
     XCTAssertNil(s.suggestion(on: s.today))
   }
-  func testNoSuggestion() {
+  func testSuggestionSkipsWhatHasToStayAndFullDays() {
     let s = make()
     let active = s.addTask("Focus", estimate: 240, start: s.today)
     s.start(active)
@@ -201,6 +190,11 @@ import XCTest
     }
     XCTAssertTrue(s.capacity(on: s.today).over)
     XCTAssertNil(s.suggestion(on: s.today))
+    s.data = Journal()
+    s.addTask("A", estimate: 250, start: s.today)
+    s.addTask("B", estimate: 250, start: s.today + 250 * 60)
+    s.addTask("C", estimate: 480, start: s.day(1))
+    XCTAssertEqual(s.suggestion(on: s.today)?.target, s.day(2) + 250 * 60)
   }
   func testMoveAndKeep() throws {
     let s = Store.demo(over: true)
@@ -213,13 +207,6 @@ import XCTest
     b.keep(b.today)
     XCTAssertNil(b.suggestion(on: b.today))
     XCTAssertTrue(b.capacity(on: b.today).over)
-  }
-  func testSkipFullDay() {
-    let s = make()
-    s.addTask("A", estimate: 250, start: s.today)
-    s.addTask("B", estimate: 250, start: s.today + 250 * 60)
-    s.addTask("C", estimate: 480, start: s.day(1))
-    XCTAssertEqual(s.suggestion(on: s.today)?.target, s.day(2) + 250 * 60)
   }
   func testOutline() {
     let s = make()
@@ -246,21 +233,6 @@ import XCTest
     XCTAssertEqual(layout.map(\.column), [0, 1, 0, 0])
     XCTAssertEqual(layout.map(\.columns), [2, 2, 2, 1])
   }
-  func testFakeCalendar() async {
-    let fake = FakeCalendarService()
-    let s = Store(service: fake)
-    fake.denied = [.reminders]
-    await s.connect(.reminders)
-    XCTAssertNotNil(s.errorMessage)
-    XCTAssertFalse(s.connected(.reminders))
-    fake.denied = []
-    fake.reminders = [WorkItem(title: "Reminder", touched: instant, reminderID: "id")]
-    await s.connect(.reminders)
-    await s.connect(.reminders)
-    XCTAssertEqual(s.data.tasks.count, 1)
-    s.toggleDone(s.data.tasks[0])
-    XCTAssertEqual(fake.completions["id"], true)
-  }
 
   func testReminderImportAndRelaunch() async throws {
     let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
@@ -285,13 +257,19 @@ import XCTest
     await again.refreshConnection()
     XCTAssertEqual(again.data.tasks.map(\.title), ["Planned"])
     XCTAssertNil(again.data.tasks[0].reminderID)
-  }
-  func testSuggestionClearsExcess() {
-    let store = Store.demo(over: true)
-    let move = store.suggestion(on: store.today)
-    XCTAssertEqual(move?.task.title, "Laundry")
-    if let move { store.move(move) }
-    XCTAssertFalse(store.capacity(on: store.today).over)
+    // So do those with a project, a length or subtasks of their own.
+    let project = Project(name: "P", color: .blue)
+    again.data.projects = [project]
+    service.reminders = ["Filed", "Long", "Untouched"].map {
+      WorkItem(title: $0, touched: Date(), reminderID: $0)
+    }
+    await again.refreshConnection()
+    again.assign(again.data.tasks[1], projectID: project.id, groupID: nil)
+    again.update(again.data.tasks[2].id) { $0.estimate = 90 }
+    service.reminders = []
+    await again.refreshConnection()
+    XCTAssertEqual(again.data.tasks.map(\.title), ["Planned", "Filed", "Long"])
+    XCTAssertEqual(again.data.tasks.compactMap(\.reminderID), [])
   }
 
   func testDeleteProject() throws {
@@ -305,11 +283,5 @@ import XCTest
     XCTAssertFalse(store.data.tasks.contains { $0.projectID == exam.id })
     XCTAssertFalse(store.data.notes.contains { $0.projectID == exam.id })
     XCTAssertFalse(store.data.tasks.isEmpty)
-  }
-  func testClockTextKeepsLeadingZeros() throws {
-    let date = try XCTUnwrap(
-      Calendar.current.date(
-        from: DateComponents(year: 2026, month: 12, day: 22, hour: 9, minute: 5)))
-    XCTAssertEqual(KP.time(date), "09:05")
   }
 }

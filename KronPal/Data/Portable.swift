@@ -62,9 +62,22 @@ nonisolated enum Portable {
       }
     }
     let projects = Set((rows["project"] ?? []).map(\.id))
-    for (i, group) in (rows["task_group"] ?? []).enumerated() {
-      guard let id = group["project_id"].text.flatMap(UUID.init), projects.contains(id.uuidString)
-      else { throw DataError("task_group \(i + 1): its project is not in the file.") }
+    // `Journal` drops what refers to nothing. Logged time is not checked, as it outlives its task.
+    let tasks = Set((rows["task"] ?? []).map(\.id))
+    func check(_ table: String, _ field: String, _ ids: Set<String>, _ kind: String) throws {
+      for (i, row) in (rows[table] ?? []).enumerated() {
+        guard let id = row[field].text.flatMap(UUID.init), ids.contains(id.uuidString)
+        else { throw DataError("\(table) \(i + 1): its \(kind) is not in the file.") }
+      }
+    }
+    try check("task_group", "project_id", projects, "project")
+    try check("time_block", "project_id", projects, "project")
+    try check("habit", "task_id", tasks, "task")
+    try check("habit_entry", "task_id", tasks, "task")
+    var repeating = Set<UUID>()
+    for (i, row) in (rows["habit"] ?? []).enumerated() {
+      guard let id = row["task_id"].text.flatMap(UUID.init), repeating.insert(id).inserted
+      else { throw DataError("habit \(i + 1): its task has two habits.") }
     }
     return Journal(rows, format)
   }

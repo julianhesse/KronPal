@@ -11,8 +11,11 @@ extension Store {
   var backups: [URL] {
     guard let backupFolder else { return [] }
     let files = try? FileManager.default.contentsOfDirectory(
-      at: backupFolder, includingPropertiesForKeys: nil)
-    return (files ?? []).filter { $0.pathExtension == "json" }.sorted {
+      at: backupFolder, includingPropertiesForKeys: [.isRegularFileKey])
+    return (files ?? []).filter {
+      $0.pathExtension == "json"
+        && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }.sorted {
       $0.lastPathComponent > $1.lastPathComponent
     }
   }
@@ -36,10 +39,15 @@ extension Store {
     try files.createDirectory(at: backupFolder, withIntermediateDirectories: true)
     try Portable.encode(withoutDraft(data), database.format).write(
       to: backupFolder.appending(path: name), options: .atomic)
-    let isImport = { (url: URL) in url.lastPathComponent.contains(" before import") }
+    // Anything else in there was not made by KronPal, so it stays.
+    func named(_ pattern: String) -> [URL] {
+      backups.filter {
+        $0.lastPathComponent.range(of: "^\(pattern)\\.json$", options: .regularExpression) != nil
+      }
+    }
     let old =
-      backups.filter { !isImport($0) }.dropFirst(Self.dailyBackups)
-      + backups.filter(isImport).dropFirst(Self.importBackups)
+      named("[0-9]{4}-[0-9]{2}-[0-9]{2}").dropFirst(Self.dailyBackups)
+      + named("[-0-9T]{19} before import").dropFirst(Self.importBackups)
     for url in old { try files.removeItem(at: url) }
   }
 
@@ -86,7 +94,7 @@ extension Store {
     next.unlinkLostReminders(Set(next.tasks.map(\.id)).subtracting(before))
     show(next)
   }
-  private func show(_ next: Journal) {
+  func show(_ next: Journal) {
     history = UndoHistory()
     lastCompleted = nil
     celebration = nil
@@ -118,7 +126,10 @@ extension Store {
       var isLogging = false
       // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
       if let old, old.since != nil, ownsTimer,
-        next.session?.taskID != old.taskID || next.session?.since != old.since
+        next.session?.taskID != old.taskID
+          // Saved times are rounded to milliseconds.
+          || next.session?.since.map(DateFormat.milliseconds)
+            != old.since.map(DateFormat.milliseconds)
       {
         var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
         // Finished before it was started here, so all of the time was spent afterwards.
@@ -273,6 +284,7 @@ extension Journal {
     var journal = store.withoutDraft(store.data)
     // None of the files contain these, and the timer changes every minute.
     journal.session = nil
+    journal.left = [:]
     journal.events.removeAll { $0.externalID != nil }
     journal.sync = SyncSettings()
     guard journal != written else { return }

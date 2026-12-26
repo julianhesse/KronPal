@@ -86,7 +86,10 @@ struct MCP {
       guard AssistantCatalog.tools.contains(where: { $0["name"] as? String == name }) else {
         throw Failure(code: -32602, message: "Unknown tool: \(name)")
       }
-      let reply = call(name, params["arguments"] as? JSON ?? [:])
+      guard let arguments = (params["arguments"] ?? JSON()) as? JSON else {
+        throw Failure(code: -32602, message: "arguments must be an object")
+      }
+      let reply = call(name, arguments)
       result = ["content": [["type": "text", "text": reply.text]], "isError": reply.isError]
     default: throw Failure(code: -32601, message: "Method not found: \(method)")
     }

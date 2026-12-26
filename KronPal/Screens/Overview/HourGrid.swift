@@ -670,15 +670,6 @@ private struct GridLabel: View {
   let width: CGFloat
   let range: String
 
-  var title: String {
-    guard width < 160 else { return item.label }
-    if item.label == "Wash the dishes" { return "Wash dishes" }
-    if store.current?.id == item.id, let colon = item.label.firstIndex(of: ":") {
-      return String(item.label[..<colon])
-    }
-    return item.label.replacingOccurrences(of: "Practice problems, set", with: "Practice, set")
-  }
-
   var body: some View {
     let task = store.task(item.id)
     let hue = store.color(item)
@@ -701,7 +692,7 @@ private struct GridLabel: View {
           Capsule().fill(hue.ink).frame(width: 3)
         }
         VStack(alignment: .leading, spacing: 1) {
-          Text(title).font(.system(size: tiny ? 9 : narrow ? 10 : 12))
+          Text(item.label).font(.system(size: tiny ? 9 : narrow ? 10 : 12))
             .lineLimit(height >= 59 ? 2 : 1).minimumScaleFactor(0.94)
           if height >= 44 && !narrow {
             Text(range).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8)

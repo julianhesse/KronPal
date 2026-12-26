@@ -39,7 +39,7 @@ struct InboxScreen: View {
         }
       }
     }.padding(.horizontal, 32).padding(.top, 20)
-      .environment(editor).onDisappear { editor.close(in: store) }
+      .environment(editor).finishesEditing { editor.close(in: store) }
   }
 
   private enum Line: Identifiable {

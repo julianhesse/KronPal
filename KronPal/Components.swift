@@ -90,7 +90,6 @@ struct TaskRow: View {
   var task: WorkItem
   var subtitle: String? = nil
   var trailing: String? = nil
-  var title: String? = nil
   var willToggle: () -> Void = {}
   /// Shows a button to focus on this task.
   var start: (() -> Void)?
@@ -109,7 +108,7 @@ struct TaskRow: View {
       }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + steps)
         .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + steps)
       VStack(alignment: .leading, spacing: 0) {
-        Text(title ?? task.title).lineLimit(1)
+        Text(task.title).lineLimit(1)
         if let subtitle {
           Text(subtitle).font(.system(size: 12)).foregroundStyle(
             store.overdue(task) ? KP.urgent : hue.ink

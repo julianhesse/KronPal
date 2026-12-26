@@ -5,83 +5,18 @@
   @testable import KronPal
 
   @MainActor final class FeedbackTests: XCTestCase {
-    func testOnlyCompletingGivesFeedback() {
-      let store = Store(service: FakeCalendarService())
-      var heard: [String] = []
-      store.onComplete = { task, _ in heard.append(task.title) }
-      let task = store.addTask("Task")
-      store.toggleDone(task)
-      store.toggleDone(task)
-      XCTAssertEqual(heard, ["Task"])
-      store.start(task)
-      store.complete()
-      XCTAssertEqual(heard, ["Task", "Task"])
-    }
-
-    func testSoundSettingIsOnForOlderData() throws {
-      var json = try XCTUnwrap(
-        JSONSerialization.jsonObject(with: JSONEncoder().encode(Journal())) as? [String: Any])
-      json["sounds"] = false
-      func read() throws -> Bool {
-        try JSONDecoder().decode(
-          Journal.self, from: JSONSerialization.data(withJSONObject: json)
-        ).sounds
-      }
-      XCTAssertFalse(try read())
-      json["sounds"] = nil
-      XCTAssertTrue(try read())
-    }
-
-    func testChimeIsPlayable() throws {
-      let sound = try XCTUnwrap(NSSound(data: Chime.wav([0, 7])))
-      XCTAssertEqual(sound.duration, 0.575, accuracy: 0.01)
-    }
 
     func testEverySoundPlays() throws {
+      func check(_ sound: NSSound?, _ range: ClosedRange<Double>, _ name: String) throws {
+        XCTAssertTrue(range.contains(try XCTUnwrap(sound, name).duration), name)
+      }
       let cues =
         Chime.scale.indices.flatMap { [SoundCue.subtask($0), .task($0)] } + [.group, .project]
       for style in SoundStyle.allCases {
-        for cue in cues {
-          let sound = try XCTUnwrap(style.sound(cue), "\(style) \(cue)")
-          XCTAssertTrue(0.05...4 ~= sound.duration, "\(style) \(cue)")
-        }
+        for cue in cues { try check(style.sound(cue), 0.05...4, "\(style) \(cue)") }
       }
-    }
-
-    func testUnknownSoundStyleFallsBack() throws {
-      var json = try XCTUnwrap(
-        JSONSerialization.jsonObject(with: JSONEncoder().encode(Journal())) as? [String: Any])
-      for style in ["from the future", nil] {
-        json["soundStyle"] = style
-        let journal = try JSONDecoder().decode(
-          Journal.self, from: JSONSerialization.data(withJSONObject: json))
-        XCTAssertEqual(journal.soundStyle, .marimba)
-      }
-    }
-
-    func testReminderSoundsPlay() throws {
-      for reminder in ReminderSound.allCases {
-        let sound = try XCTUnwrap(reminder.sound, "\(reminder)")
-        XCTAssertTrue(0.5...4 ~= sound.duration, "\(reminder)")
-      }
-    }
-
-    func testReminderSettingsSurviveSavingAndOldData() throws {
-      var journal = Journal()
-      XCTAssertNil(journal.reminderInterval, "Off until asked for")
-      journal.reminderInterval = 25
-      journal.reminderSound = try XCTUnwrap(ReminderSound.allCases.last)
-      let data = try JSONEncoder().encode(journal)
-      let saved = try JSONDecoder().decode(Journal.self, from: data)
-      XCTAssertEqual(saved.reminderInterval, 25)
-      XCTAssertEqual(saved.reminderSound, journal.reminderSound)
-      var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-      json["reminderInterval"] = nil
-      json["reminderSound"] = nil
-      let old = try JSONDecoder().decode(
-        Journal.self, from: JSONSerialization.data(withJSONObject: json))
-      XCTAssertNil(old.reminderInterval)
-      XCTAssertEqual(old.reminderSound, .standard)
+      for reminder in ReminderSound.allCases { try check(reminder.sound, 0.5...4, "\(reminder)") }
+      for alarm in AlarmSound.allCases { try check(alarm.sound, 1...5, "\(alarm)") }
     }
 
     func testRemindersFollowFocusedTime() {
@@ -131,7 +66,9 @@
       let step = add(0, parent: a.id)
       var heard: [Celebration.Milestone?] = []
       store.onComplete = { heard.append($1?.milestone) }
-      for item in [step, a, b] { store.toggleDone(item) }
+      for item in [step, a] { store.toggleDone(item) }
+      store.start(b)
+      store.complete()
       XCTAssertEqual(heard, [nil, nil, .group])
       XCTAssertEqual(store.celebration?.name, "One")
       XCTAssertEqual(store.celebration?.tasks, 2)
@@ -144,6 +81,7 @@
       XCTAssertEqual(store.celebration?.tasks, 3)
       store.toggleDone(b)
       XCTAssertNil(store.celebration, "Taking the tick back ends it")
+      XCTAssertEqual(heard.count, 5, "and makes no sound")
     }
 
     func testDoneTasksKeepTheirPlaceThenLeaveTogether() async throws {

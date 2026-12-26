@@ -23,11 +23,45 @@ import XCTest
     XCTAssertEqual(store.fraction, 0)
   }
 
-  func testEventOfferIncludesTravel() {
-    let store = Store.demo()
-    store.complete()
-    guard case .event(let event) = store.next else { return XCTFail("Missing appointment") }
-    XCTAssertEqual(event.focusTime(store), "10:45–11:45 · Leave at 10:25")
+  func testSwitchingBackContinuesTheCountdown() throws {
+    var instant = Date(timeIntervalSince1970: 1_798_000_000)
+    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    func open() -> Store {
+      Store(
+        clock: AppClock { instant }, file: url.appending(path: "test.sqlite"),
+        service: FakeCalendarService())
+    }
+    var store = open()
+    let other = store.addTask("Other")
+    // Estimate, minutes spent, minutes left after coming back.
+    for (estimate, spent, left) in [(40, 10, 40), (40, 11, 29), (10, 4, 10), (10, 5, 5)] {
+      let task = store.addTask("Write", estimate: estimate)
+      store.start(task)
+      for _ in 0..<spent {
+        instant += 60
+        store.tick()
+      }
+      store.start(other)
+      instant += 60
+      store.start(task)
+      XCTAssertEqual(store.remaining, Double(left) * 60, accuracy: 0.1, "\(spent) of \(estimate)")
+      XCTAssertEqual(store.invested(task.id), Double(spent) * 60, accuracy: 0.1)
+    }
+    // Also after a restart, and with an estimate changed in between.
+    let task = try XCTUnwrap(store.current)
+    store.start(other)
+    store.update(task.id) { $0.estimate = 30 }
+    store.quit()
+    store = open()
+    store.start(task)
+    XCTAssertEqual(store.remaining, 25 * 60, accuracy: 0.1)
+    // Finishing it ends that round.
+    store.start(other)
+    store.toggleDone(task)
+    store.toggleDone(task)
+    store.start(task)
+    XCTAssertEqual(store.remaining, 30 * 60, accuracy: 0.1)
   }
 
   func testFinishingLateStillOffersTodaysTasksInOrder() {
@@ -207,11 +241,19 @@ import XCTest
   #if os(macOS)
     func testPipKeepsItsSizeWithLongTitles() {
       let store = Store.demo()
-      let title = String(repeating: "Very long title ", count: 20)
-      store.start(store.addTask(title, estimate: 600))
-      let view = NSHostingView(rootView: PipView(pip: FocusPip()).environment(store))
-      view.layoutSubtreeIfNeeded()
-      XCTAssertEqual(view.fittingSize, FocusPip.full)
+      store.start(store.addTask(String(repeating: "Very long title ", count: 20), estimate: 600))
+      for alarming in [false, true] {
+        if alarming {
+          store.extendFocus(0)
+          store.checkAlarm()
+          XCTAssertNotNil(store.alarm)
+        }
+        let pip = FocusPip()
+        pip.setAlarming(alarming)
+        let view = NSHostingView(rootView: PipView(pip: pip).environment(store))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.fittingSize, FocusPip.full)
+      }
     }
 
     func testPipWindowWorksWithRealClicksAndKeys() async throws {
@@ -352,17 +394,34 @@ import XCTest
       XCTAssertEqual(store.screen, .focus)
     }
 
-    func testMinimumSizeWithLongTitlesAndSubtasks() {
-      let store = Store.demo()
+    func testScreensFitTheSmallestWindow() {
+      let store = Store(service: FakeCalendarService())
       let title = String(repeating: "Very long title ", count: 40)
-      let task = store.addTask(title)
-      for _ in 0..<45 { _ = store.addTask(title, parentID: task.id) }
-      store.start(task)
-      let view = NSHostingView(rootView: FocusScreen().environment(store))
-      view.frame = NSRect(x: 0, y: 0, width: 848, height: 680)
-      view.layoutSubtreeIfNeeded()
-      XCTAssertLessThanOrEqual(view.fittingSize.width, 848)
-      XCTAssertLessThanOrEqual(view.fittingSize.height, 680)
+      let project = Project(name: title, color: .green, deadline: store.day(-10))
+      store.data.projects = [project]
+      store.data.inboxOrder = .untouched
+      func check(_ name: String) {
+        let size = CGSize(width: 848, height: 680)
+        let screens: [(String, AnyView)] = [
+          ("focus", AnyView(FocusScreen())), ("inbox", AnyView(InboxScreen())),
+          ("project", AnyView(ProjectScreen(projectID: project.id))),
+        ]
+        for (screen, content) in screens {
+          let fitted = NSHostingController(rootView: content.environment(store))
+            .sizeThatFits(in: size)
+          XCTAssertLessThanOrEqual(fitted.width, size.width, "\(screen) \(name)")
+          XCTAssertLessThanOrEqual(fitted.height, size.height, "\(screen) \(name)")
+        }
+      }
+      check("empty")
+      for id in [project.id, nil] {
+        let task = store.addTask(title, projectID: id)
+        for _ in 0..<45 { store.addTask(title, parentID: task.id) }
+        var parent = task
+        for _ in 0..<5 { parent = store.addTask(title, parentID: parent.id) }
+        store.start(task)
+      }
+      check("full")
     }
   #endif
 }

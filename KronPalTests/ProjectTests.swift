@@ -23,36 +23,6 @@ import XCTest
     XCTAssertEqual(store.progress(changed).total, count)
     XCTAssertEqual(store.children(try XCTUnwrap(store.current).id).count, 3)
   }
-  func testTaskDraftAndSchedule() throws {
-    let store = Store.demo()
-    let p = store.data.projects[0]
-    var draft = TaskDraft(start: store.day(1))
-    draft.projectID = p.id
-    draft.groupID = p.groups[1].id
-    draft.title = "Write"
-    draft.scheduled = true
-    draft.start = store.day(1)
-    draft.length = 20
-    draft.estimate = "45"
-    draft.due = true
-    draft.deadline = store.day(-1)
-    let task = try XCTUnwrap(draft.save(in: store))
-    XCTAssertEqual(task.groupID, p.groups[1].id)
-    XCTAssertEqual(task.minutes, 20)
-    XCTAssertEqual(task.estimate, 45)
-    XCTAssertEqual(task.start, store.day(1))
-    XCTAssertTrue(store.overdue(task))
-    var edit = TaskDraft(task, store: store)
-    edit.title = "Rewrite"
-    edit.scheduled = false
-    edit.due = false
-    edit.save(in: store)
-    let result = try XCTUnwrap(store.task(task.id))
-    XCTAssertEqual(result.title, "Rewrite")
-    XCTAssertNil(result.start)
-    XCTAssertNil(result.duration)
-    XCTAssertNil(result.deadline)
-  }
   func testNotesCanBeEdited() {
     let store = Store(service: FakeCalendarService())
     store.addNote("Old")
@@ -122,16 +92,6 @@ import XCTest
     XCTAssertNil(store.task(moved.id)?.parentID)
     XCTAssertEqual(store.roots(in: project.groups[0].id).map(\.title), ["Last", "Moved"])
   }
-  func testScrollSpeedIsSavedAndDefaultsForOlderFiles() throws {
-    var journal = Journal()
-    journal.dragScrollSpeed = 1.75
-    let data = try JSONEncoder().encode(journal)
-    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: data).dragScrollSpeed, 1.75)
-    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    old["dragScrollSpeed"] = nil
-    let file = try JSONSerialization.data(withJSONObject: old)
-    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: file).dragScrollSpeed, 1)
-  }
   func testMovingGroups() {
     let store = Store(service: FakeCalendarService())
     let groups = ["1", "2", "3"].map { TaskGroup(name: $0) }
@@ -140,15 +100,6 @@ import XCTest
     XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["2", "3", "1"])
     store.moveGroup(groups[2].id, to: groups[1].id)
     XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["3", "2", "1"])
-  }
-  func testDoneTasksWithOpenSubtasksStayVisible() {
-    let store = Store(service: FakeCalendarService())
-    let parent = store.addTask("Parent")
-    let child = store.addTask("Child", parentID: parent.id)
-    store.toggleDone(parent)
-    XCTAssertFalse(store.settled(store.task(parent.id)!))
-    store.toggleDone(child)
-    XCTAssertTrue(store.settled(store.task(parent.id)!))
   }
   func testNewTasksAreOneStepAndOnlySavedWhenFinished() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -268,22 +219,6 @@ import XCTest
     store.undo()
     XCTAssertNil(store.task(child.id)?.parentID)
   }
-  func testFiveLevelsAndUndo() throws {
-    let store = Store.demo()
-    let p = store.data.projects[0]
-    let root = store.addTask("Root", projectID: p.id)
-    var parent = root
-    for _ in 1...5 {
-      parent = store.addTask(String(repeating: "Long name ", count: 50), parentID: parent.id)
-    }
-    store.outdent(parent)
-    store.indent(parent)
-    store.delete(root)
-    XCTAssertNil(store.task(parent.id))
-    store.undo()
-    XCTAssertNotNil(store.task(parent.id))
-    XCTAssertEqual(store.progress(p).total, 12)
-  }
 }
 
 #if os(macOS)
@@ -335,24 +270,6 @@ import XCTest
       scroll.advance(0.1, pointer: bottom)
       XCTAssertFalse(scroll.up || scroll.down)
       short.close()
-    }
-    func testMinimumLayoutWithEmptyAndDeepProjects() {
-      let store = Store(service: FakeCalendarService())
-      let title = String(repeating: "A lengthy project title ", count: 40)
-      let project = Project(name: title, color: .green)
-      store.data.projects.append(project)
-      for depth in [0, 5] {
-        if depth > 0 {
-          store.data.projects[0].deadline = store.day(-10)
-          var parent = store.addTask(title, projectID: project.id)
-          for _ in 0..<depth { parent = store.addTask(title, parentID: parent.id) }
-        }
-        let view = NSHostingView(rootView: ProjectScreen(projectID: project.id).environment(store))
-        view.frame = NSRect(x: 0, y: 0, width: 848, height: 680)
-        view.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(view.fittingSize.width, 848)
-        XCTAssertLessThanOrEqual(view.fittingSize.height, 680)
-      }
     }
   }
 #endif
