@@ -27,16 +27,17 @@ struct ContentView: View {
           if store.screen != .focus, store.lastCompleted != nil, let next = store.next {
             HStack(spacing: 14) {
               let today = store.calendar.isDate(next.start, inSameDayAs: store.today)
-              let day = today ? "" : " · " + store.sessionLabel(next.start)
+              let when =
+                today ? " at " + KP.time(next.start) : " · " + store.sessionLabel(next.start)
               switch next {
               case .task(let task):
-                Text("Next: " + task.title + day)
+                Text("Next: " + task.title + when)
                 PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: task) }
               case .block(let block, let name):
-                Text("Next: " + name + day)
+                Text("Next: " + name + when)
                 PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: block) }
               case .event(let event):
-                Text("Next: " + event.title + (today ? " at " + KP.time(event.start) : day))
+                Text("Next: " + event.title + when)
                 if store.leaveTime(event) < event.start {
                   Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
                 }
