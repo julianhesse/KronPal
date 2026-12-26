@@ -146,8 +146,7 @@ import SwiftUI
       return true
     }
     private func settle() {
-      let day = landing(velocity: velocity)
-      if abs(Double(day) - days) > 1e-6 { glide(to: day, animated: true) }
+      glide(to: landing(velocity: velocity), animated: true)
     }
   #endif
 }

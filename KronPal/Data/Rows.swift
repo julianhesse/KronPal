@@ -152,6 +152,7 @@ nonisolated extension Journal {
     copy.sync = sync
     copy.assistant = assistant
     copy.dragScrollSpeed = dragScrollSpeed
+    copy.left = left
     copy.session?.seen = session?.seen
     copy.endFinishedSession()
     return copy
@@ -256,7 +257,8 @@ nonisolated extension Journal {
       (rows["setting"] ?? []).map { ($0.id, $0["value"].text) }, uniquingKeysWith: { $1 })
     func setting(_ key: String) -> String? { saved[key] ?? nil }
     func minute(_ key: String) -> Int? {
-      setting(key).flatMap { Int($0) }.flatMap { (0...1440).contains($0) ? $0 : nil }
+      // The end of the day has no time of day, so it counts as the last minute.
+      setting(key).flatMap { Int($0) }.flatMap { (0...1440).contains($0) ? min($0, 1439) : nil }
     }
     let (open, close) = (minute("open_minute") ?? openMinute, minute("close_minute") ?? closeMinute)
     // Start and end are separate fields, so two devices can combine to an impossible day.

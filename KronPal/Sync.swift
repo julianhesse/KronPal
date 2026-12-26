@@ -42,13 +42,16 @@ nonisolated extension Journal {
   /// Returns the tasks that got a new ID themselves.
   mutating func renameReminders(_ ids: [String: String]) -> Set<UUID> {
     var replaced: Set<UUID> = []
+    var linked = Set(tasks.compactMap(\.reminderID))
     for (local, key) in ids {
       for old in Set([sync.reminderIDs?[local], local].compactMap { $0 }) where old != key {
         if hiddenReminders.remove(old) != nil { hiddenReminders.insert(key) }
-        guard !tasks.contains(where: { $0.reminderID == key }),
+        guard linked.contains(old), !linked.contains(key),
           let i = tasks.firstIndex(where: { $0.reminderID == old })
         else { continue }
         tasks[i].reminderID = key
+        linked.insert(key)
+        if !tasks.contains(where: { $0.reminderID == old }) { linked.remove(old) }
         // Imported by a version that gave out random IDs.
         let (from, to) = (tasks[i].id, WorkItem.id(reminder: key))
         guard sync.reminderIDs == nil, !tasks.contains(where: { $0.id == to }) else { continue }
@@ -67,13 +70,15 @@ nonisolated extension Journal {
   mutating func removeUnsynced() {
     let sync = sync
     events.removeAll { $0.externalID != nil && !sync.includes(.calendar, $0.calendarID) }
+    removeImports { !sync.includes(.reminders, $0.listID) }
+  }
+  /// Removes these reminders, except those the user planned, organized or worked on here.
+  mutating func removeImports(where isUnwanted: (WorkItem) -> Bool) {
     let used = Set(
       log.map(\.taskID) + tasks.compactMap(\.parentID) + [session?.taskID].compactMap { $0 })
-    let estimate = WorkItem.defaultEstimate
     tasks.removeAll {
-      $0.reminderID != nil && !sync.includes(.reminders, $0.listID) && $0.start == nil
-        && $0.projectID == nil && $0.parentID == nil && $0.estimate == estimate
-        && !used.contains($0.id)
+      $0.reminderID != nil && $0.start == nil && $0.projectID == nil && $0.parentID == nil
+        && $0.estimate == WorkItem.defaultEstimate && !used.contains($0.id) && isUnwanted($0)
     }
   }
 }
@@ -181,9 +186,17 @@ extension Store {
     data = renamed
     let excluded = data.sync.excluded
     func wanted(_ item: WorkItem) -> Bool { item.listID.map(excluded.contains) != true }
+    var linked: [String: Int] = [:]
+    for (i, task) in data.tasks.enumerated().reversed() {
+      if let id = task.reminderID { linked[id] = i }
+    }
+    let renewed = renewed(reminders.filter(wanted), linked: linked, before: before)
     // Finished in Apple Reminders while it was in focus here: keep the time, end the session.
     if let current,
-      reminders.contains(where: { $0.done && $0.reminderID == current.reminderID && wanted($0) })
+      renewed.contains(current.id)
+        || reminders.contains(where: {
+          $0.done && $0.reminderID == current.reminderID && wanted($0)
+        })
     {
       checkpoint()
       data.session = nil
@@ -193,8 +206,10 @@ extension Store {
     copy.sync.enabled.insert(.reminders)
     copy.sync.sources.removeAll { $0.kind == .reminders }
     copy.sync.sources += sources
+    var indices = Dictionary(
+      copy.tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
     for item in reminders {
-      if let id = item.reminderID, let i = copy.tasks.firstIndex(where: { $0.reminderID == id }) {
+      if let id = item.reminderID, let i = linked[id], copy.tasks[i].reminderID == id {
         // Reminders can move between lists, so this is kept up to date even for excluded ones.
         copy.tasks[i].listID = item.listID
         guard wanted(item) else { continue }
@@ -206,14 +221,16 @@ extension Store {
       {
         var item = item
         item.id = WorkItem.id(reminder: id)
-        if let i = copy.tasks.firstIndex(where: { $0.id == item.id }) {
+        if let i = indices[item.id] {
           // It was gone for a while, and its task was kept.
+          linked[id] = i
           copy.tasks[i].reminderID = id
           copy.tasks[i].listID = item.listID
           copy.tasks[i].title = item.title
           copy.tasks[i].done = item.done
           copy.tasks[i].deadline = item.deadline
         } else {
+          (linked[id], indices[item.id]) = (copy.tasks.count, copy.tasks.count)
           copy.tasks.append(item)
         }
       }
@@ -221,19 +238,66 @@ extension Store {
     // Reminders deleted in Apple Reminders: keep anything the user worked on or planned here.
     let known = Set(reminders.compactMap(\.reminderID))
     func isGone(_ key: String) -> Bool { !known.contains(key) && before?.contains(key) != false }
-    let used = Set(
-      copy.log.map(\.taskID) + copy.tasks.compactMap(\.parentID)
-        + [copy.session?.taskID].compactMap { $0 })
-    copy.tasks.removeAll {
-      $0.reminderID.map(isGone) == true && $0.start == nil
-        && !used.contains($0.id)
-    }
+    copy.removeImports { $0.reminderID.map(isGone) == true }
     for i in copy.tasks.indices
     where copy.tasks[i].reminderID.map(isGone) == true {
       copy.tasks[i].reminderID = nil
       copy.tasks[i].listID = nil
     }
     copy.removeUnsynced()
+    copy.startOver(renewed, now: now)
     data = copy
+  }
+  /// Tasks of repeating reminders that were completed and are open again for the next time, as Apple
+  /// keeps using the same reminder.
+  private func renewed(
+    _ reminders: [WorkItem], linked: [String: Int], before: Set<String>?
+  ) -> Set<UUID> {
+    struct Round: Hashable {
+      let title: String, list: String?, deadline: Date?
+      init(_ item: WorkItem) { (title, list, deadline) = (item.title, item.listID, item.deadline) }
+    }
+    // Apple also adds a finished copy, which tells a new round from a later deadline.
+    let finished = Set(
+      reminders.filter {
+        $0.done && $0.reminderID.map { before?.contains($0) == false } == true
+      }.map(Round.init))
+    // With two that look the same, it could be a copy of either. Better keep a plan than lose one.
+    let alike = Dictionary(
+      linked.values.map { (Round(data.tasks[$0]), 1) }, uniquingKeysWith: +)
+    var result: Set<UUID> = []
+    for item in reminders where !item.done {
+      guard let key = item.reminderID, let due = item.deadline,
+        let task = linked[key].map({ data.tasks[$0] }) ?? task(WorkItem.id(reminder: key)),
+        let old = task.deadline, due > old
+      else { continue }
+      let round = Round(task)
+      if task.done || finished.contains(round) && alike[round, default: 0] < 2 {
+        result.insert(task.id)
+      }
+    }
+    return result
+  }
+}
+
+nonisolated extension Journal {
+  /// Like checking off a habit: the plan was for the last time, and the subtasks are to do again.
+  fileprivate mutating func startOver(_ ids: Set<UUID>, now: Date) {
+    guard !ids.isEmpty else { return }
+    var below = ids
+    while true {
+      let count = below.count
+      for task in tasks where task.parentID.map(below.contains) == true { below.insert(task.id) }
+      if below.count == count { break }
+    }
+    for id in below { left[id] = nil }
+    for i in tasks.indices where below.contains(tasks[i].id) {
+      // Subtasks can be reminders of their own.
+      guard ids.contains(tasks[i].id) || tasks[i].done && tasks[i].reminderID == nil else { continue }
+      tasks[i].done = false
+      tasks[i].start = nil
+      tasks[i].duration = nil
+      tasks[i].touched = now
+    }
   }
 }

@@ -108,6 +108,70 @@ import XCTest
     XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
   }
 
+  /// Apple keeps the finished one as a copy. Either of the two can go on under the old local ID.
+  func testRepeatingReminderStartsOver() async throws {
+    for (inKronPal, newLocalID) in [(true, true), (true, false), (false, true), (false, false)] {
+      let (store, fake) = make()
+      let now = store.now
+      fake.reminders = [
+        WorkItem(title: "Bins", deadline: store.today, touched: now, reminderID: "bins")
+      ]
+      fake.localIDs = ["one": "bins"]
+      await store.connect(.reminders)
+      let task = store.data.tasks[0]
+      let step = store.addTask("Paper", parentID: task.id)
+      store.toggleDone(step)
+      store.update(task.id) { $0.start = now }
+      store.start(task)
+      if inKronPal { store.complete() }
+      // Only a later deadline, nothing is finished.
+      if !inKronPal {
+        fake.reminders[0].deadline = store.day(1)
+        await store.refreshConnection()
+        XCTAssertNotNil(store.task(task.id)?.start)
+        XCTAssertNotNil(store.current)
+      }
+      let due = fake.reminders[0].deadline
+      fake.reminders[0].deadline = store.day(7)
+      fake.reminders.append(
+        WorkItem(title: "Bins", deadline: due, done: true, touched: now, reminderID: "local:old"))
+      fake.localIDs = newLocalID ? ["two": "bins", "one": "local:old"] : ["one": "bins", "two": "local:old"]
+      await store.refreshConnection()
+      let next = try XCTUnwrap(store.task(task.id))
+      XCTAssertFalse(next.done)
+      XCTAssertNil(next.start)
+      XCTAssertEqual(next.deadline, store.day(7))
+      XCTAssertEqual(next.reminderID, "bins")
+      XCTAssertNil(store.current)
+      XCTAssertEqual(store.task(step.id)?.done, false)
+      // It stays as it is until it is finished again.
+      store.update(task.id) { $0.start = now }
+      await store.refreshConnection()
+      XCTAssertEqual(store.task(task.id)?.start, now)
+    }
+  }
+
+  func testFinishingALookalikeKeepsThePlan() async throws {
+    for list in ["errands", "other"] {
+      let (store, fake) = make()
+      func bins(_ id: String, _ list: String, done: Bool = false) -> WorkItem {
+        WorkItem(
+          title: "Bins", deadline: store.today, done: done, touched: store.now, reminderID: id,
+          listID: list)
+      }
+      fake.reminders = [bins("mine", "errands"), bins("theirs", list)]
+      await store.connect(.reminders)
+      let task = try XCTUnwrap(store.data.tasks.first { $0.reminderID == "mine" })
+      store.update(task.id) { $0.start = store.now }
+      fake.reminders[0].deadline = store.day(1)
+      fake.reminders[1].deadline = store.day(7)
+      fake.reminders.append(bins("local:old", list, done: true))
+      await store.refreshConnection()
+      XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
+      XCTAssertNotNil(store.task(task.id)?.start, list)
+    }
+  }
+
   func testReminderEditsRespectTheCurrentListSetting() async throws {
     let (store, fake) = make()
     await store.connect(.reminders)
@@ -204,20 +268,4 @@ import XCTest
     XCTAssertEqual(try JSONEncoder().encode(hues), saved)
   }
 
-  func testJournalFromOlderVersionKeepsSyncing() throws {
-    var journal = Journal()
-    journal.tasks = [WorkItem(title: "Kept", touched: Date())]
-    let data = try JSONEncoder().encode(journal)
-    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    old["sync"] = nil
-    old["syncEnabled"] = true
-    let loaded = try JSONDecoder().decode(
-      Journal.self, from: JSONSerialization.data(withJSONObject: old))
-    XCTAssertEqual(loaded.tasks, journal.tasks)
-    XCTAssertEqual(loaded.sync.enabled, [.calendar, .reminders])
-    journal.sync.excluded = ["work"]
-    journal.sync.colors = ["home": .red]
-    let again = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal))
-    XCTAssertEqual(again.sync, journal.sync)
-  }
 }

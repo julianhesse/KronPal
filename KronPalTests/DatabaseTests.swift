@@ -80,6 +80,55 @@ import XCTest
     XCTAssertEqual(store.data.dismissed, [day])
     XCTAssertNil(store.data.session)
   }
+
+  func testSettingsSurviveAndOlderFilesGetDefaults() throws {
+    func json(_ journal: Journal) throws -> [String: Any] {
+      try JSONSerialization.jsonObject(with: JSONEncoder().encode(journal)) as! [String: Any]
+    }
+    func read(_ json: [String: Any]) throws -> Journal {
+      try JSONDecoder().decode(Journal.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+    var journal = Journal()
+    journal.sounds = false
+    journal.soundStyle = try XCTUnwrap(SoundStyle.allCases.last)
+    journal.reminderInterval = 25
+    journal.reminderSound = try XCTUnwrap(ReminderSound.allCases.last)
+    journal.alarmSound = .prism
+    journal.autoPip = false
+    journal.inboxOrder = .deadline
+    let format = DateFormat(.current)
+    for delay in [nil, 300] {
+      journal.alarmRepeat = delay
+      XCTAssertEqual(Journal(journal.rows(format), format), journal)
+    }
+    // Kept by each device for itself.
+    journal.dragScrollSpeed = 1.75
+    journal.sync.excluded = ["work"]
+    journal.sync.colors = ["home": .red]
+    journal.inboxOrder = .newest
+    XCTAssertEqual(try read(json(journal)), journal)
+
+    var old = try json(journal)
+    for key in [
+      "sounds", "soundStyle", "reminderInterval", "reminderSound", "alarms", "alarmSounds",
+      "alarmSound", "alarmRepeat", "autoPip", "dragScrollSpeed", "assistant", "sync",
+    ] { old[key] = nil }
+    // One switch for both of Apple's apps.
+    old["syncEnabled"] = true
+    var expected = Journal()
+    expected.sync.enabled = [.calendar, .reminders]
+    XCTAssertEqual(try read(old), expected)
+    old["soundStyle"] = "from the future"
+    XCTAssertEqual(try read(old).soundStyle, .marimba)
+    // Closing at midnight has no time of day.
+    var rows = journal.rows(format)
+    for i in rows["setting"]!.indices where rows["setting"]![i].id == "close_minute" {
+      rows["setting"]![i].values["value"] = .text("1440")
+    }
+    let late = Store(data: Journal(rows, format), service: FakeCalendarService())
+    XCTAssertEqual(late.data.closeMinute, 1439)
+    XCTAssertFalse(late.free(on: late.day(1)).isEmpty)
+  }
   func testDamagedFilesAreLeftAlone() async throws {
     let garbage = Data("not a journal".utf8)
     try garbage.write(to: legacy)
@@ -98,20 +147,19 @@ import XCTest
     again.addTask("Lost")
     XCTAssertFalse(again.isSaved)
     XCTAssertEqual(try Data(contentsOf: file), garbage)
-  }
-  func testNewerDatabaseIsNotOpened() throws {
-    open().addTask("A")
+    // The same for one from a newer version.
+    try FileManager.default.removeItem(at: file)
+    try FileManager.default.removeItem(at: legacy)
+    let working = open()
+    working.addTask("A")
     let sql = try SQLite(file.path)
     try sql.run("PRAGMA user_version = 99")
     sql.close()
     XCTAssertFalse(open().isSaved)
-  }
-  func testMissingFileIsReported() throws {
-    let store = open()
-    store.addTask("A")
+    // A file that is gone is noticed.
     try FileManager.default.removeItem(at: file)
-    XCTAssertFalse(store.save())
-    XCTAssertNotNil(store.storageError)
+    XCTAssertFalse(working.save())
+    XCTAssertNotNil(working.storageError)
   }
   func testSaveFailureSurvivesSyncUntilSavingWorksAgain() async throws {
     let fake = FakeCalendarService()
@@ -263,6 +311,17 @@ import XCTest
     let there = open(calendar: hawaii)
     XCTAssertEqual(there.data.tasks[0].deadline, DateFormat(hawaii).local("2026-12-25"))
     XCTAssertEqual(there.data.log[0].day, DateFormat(hawaii).local("2026-12-25"))
+    // The same without starting again.
+    let start = store.now
+    store.update(task.id) { $0.start = start }
+    store.use(hawaii)
+    XCTAssertEqual(store.data.tasks[0].deadline, there.data.tasks[0].deadline)
+    XCTAssertEqual(store.data.log[0].day, there.data.log[0].day)
+    XCTAssertEqual(store.data.tasks[0].start, DateFormat.instant(DateFormat.instant(start)))
+    XCTAssertEqual(store.today, hawaii.startOfDay(for: start))
+    XCTAssertEqual(try store.database?.outgoing().contains { $0.table == "time_entry" }, true)
+    store.addTask("New", deadline: christmas.addingTimeInterval(11 * 3600))
+    XCTAssertEqual(open(calendar: berlin).data.tasks.last?.deadline, christmas)
   }
 
   func testDeletedProjectCanBeRestored() throws {
@@ -373,6 +432,14 @@ import XCTest
         #"{"format":"kronpal","version":1,"task_group":[{"name":"A","project_id":"\#(UUID())"}]}"#,
         "project is not in the file"
       ),
+      (
+        #"{"format":"kronpal","version":1,"time_block":[{"project_id":"\#(UUID())","start":"2026-12-25T09:00:00.000Z","minutes":60}]}"#,
+        "project is not in the file"
+      ),
+      (
+        #"{"format":"kronpal","version":1,"habit":[{"task_id":"\#(UUID())","since":"2026-12-01","every":1,"unit":"day"}]}"#,
+        "task is not in the file"
+      ),
     ] {
       try Data(text.utf8).write(to: file)
       XCTAssertThrowsError(try store.importFile(file)) {
@@ -387,7 +454,7 @@ import XCTest
     try store.importFile(file)
     XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B"])
   }
-  func testFirstWorkOfTheDayIsBackedUp() throws {
+  func testBackupsOncePerDay() throws {
     var date = Date()
     let store = Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
     let blocked = folder.appending(path: "Backups")
@@ -400,21 +467,18 @@ import XCTest
     store.tick()
     XCTAssertNil(store.backupError)
     XCTAssertEqual(store.backups.count, 1)
-  }
-  func testBackupsOncePerDay() throws {
-    var date = Date()
-    let store = Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
-    store.addTask("A")
-    XCTAssertTrue(store.backups.isEmpty)
+    let own = ["2020-01-01 copy.json", "my before import.json"]
+    for name in own { try Data().write(to: blocked.appending(path: name)) }
     for _ in 0..<33 {
       date += 86400
       store.tick()
       store.tick()
     }
     XCTAssertNil(store.backupError)
-    XCTAssertEqual(store.backups.count, 30)
-    XCTAssertEqual(
-      store.backups.first?.lastPathComponent, DateFormat(.current).day(date) + ".json")
+    let names = Set(store.backups.map(\.lastPathComponent))
+    XCTAssertEqual(names.count, 32)
+    XCTAssertTrue(names.isSuperset(of: own), "Files KronPal did not make stay")
+    XCTAssertTrue(names.contains(DateFormat(.current).day(date) + ".json"))
   }
   func testOpenFolderFiles() throws {
     var journal = full()

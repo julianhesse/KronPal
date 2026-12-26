@@ -114,6 +114,73 @@ import XCTest
     XCTAssertEqual(a.rows, b.rows)
     XCTAssertEqual(a.store.data.tasks.filter { $0.parentID == nil }.count, 1)
   }
+
+  func testUndoKeepsWhatOtherDevicesChangedSince() throws {
+    let (a, b) = (device("a"), device("b"))
+    let groups = ["A", "B", "C"].map { TaskGroup(name: $0) }
+    let project = Project(name: "Home", color: .blue, groups: groups)
+    a.store.data.projects = [project]
+    let x = a.store.addTask("X", projectID: project.id)
+    let y = a.store.addTask("Y", projectID: project.id, parentID: x.id)
+    let block = a.store.reserve(project.id, start: start)
+    // Undoing this would put them into each other.
+    a.store.outdent(y)
+    try sync(a, b)
+    b.date += 60
+    b.store.place(x.id, at: DropMark(item: .task(y.id), edge: nil))
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertNil(a.store.task(y.id)?.parentID)
+    XCTAssertEqual(a.store.children(y.id).map(\.id), [x.id])
+
+    a.store.rename(x, "Mine")
+    a.store.updateBlock(block.id) { $0.duration = 90 }
+    try sync(a, b)
+    b.date += 60
+    b.store.rename(x, "Theirs")
+    b.store.updateBlock(block.id) { $0.duration = 120 }
+    try sync(a, b)
+    a.store.undo()
+    a.store.undo()
+    XCTAssertEqual(a.store.task(x.id)?.title, "Theirs")
+    XCTAssertEqual(a.store.block(block.id)?.duration, 120)
+    a.store.redo()
+    a.store.redo()
+    XCTAssertEqual(a.store.task(x.id)?.title, "Theirs")
+    XCTAssertEqual(a.store.block(block.id)?.duration, 120)
+    // Moved on to another group there.
+    let z = a.store.addTask("Z", projectID: project.id, groupID: groups[0].id)
+    a.store.undoable("Move") { a.store.update(z.id) { $0.groupID = groups[1].id } }
+    a.store.updateBlock(block.id) { $0.duration = 30 }
+    try sync(a, b)
+    b.date += 60
+    b.store.update(z.id) { $0.groupID = groups[2].id }
+    b.store.updateBlock(block.id) { $0.groupID = groups[2].id }
+    try sync(a, b)
+    a.store.undo()
+    a.store.undo()
+    XCTAssertEqual(a.store.task(z.id)?.groupID, groups[2].id)
+    XCTAssertEqual(a.store.block(block.id)?.groupID, groups[2].id)
+    XCTAssertEqual(a.store.block(block.id)?.duration, 120, "Only the length is taken back")
+    // Both delete the time block and both bring it back.
+    a.store.deleteBlock(block.id)
+    b.store.deleteBlock(block.id)
+    try sync(a, b)
+    b.date += 60
+    b.store.undo()
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertEqual(a.store.data.blocks.map(\.id), [block.id])
+  }
+  func testOtherChangesDoNotTouchARunningTimer() throws {
+    let (a, b) = (device("a", clock: 0.00031), device("b"))
+    a.store.start(a.store.addTask("Write"))
+    b.store.addTask("Other")
+    a.date += 30
+    try send(b, to: [a])
+    XCTAssertTrue(a.store.running)
+    XCTAssertTrue(a.store.data.log.isEmpty)
+  }
   func testDraftSurvivesIncomingChanges() throws {
     let (a, b) = (device("a"), device("b"))
     let project = Project(name: "Home", color: .blue)

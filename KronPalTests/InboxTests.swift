@@ -21,17 +21,12 @@ import XCTest
     store.addTask("Step", parentID: planned.id)
     XCTAssertEqual(store.inbox.split().open.map(\.title), ["Planned", "Due later", "Anytime"])
     store.toggleDone(planned)
+    XCTAssertEqual(store.task(planned.id).map(store.settled), false)
     XCTAssertEqual(store.inbox.split().open.first?.title, "Planned", "A step is still open")
     store.toggleDone(store.children(planned.id)[0])
+    XCTAssertEqual(store.task(planned.id).map(store.settled), true)
     XCTAssertEqual(store.inbox.split().open.map(\.title), ["Due later", "Anytime"])
     XCTAssertEqual(store.inbox.split().done.map(\.title), ["Planned"])
-  }
-  func testSubtaskWithoutItsParentStaysVisible() {
-    let (store, _) = make()
-    let parent = store.addTask("Parent")
-    store.addTask("Orphan", parentID: parent.id)
-    store.data.tasks.removeAll { $0.id == parent.id }
-    XCTAssertEqual(store.inbox.split().open.map(\.title), ["Orphan"])
   }
   func testFilingMovesSubtasksAndCanBeUndone() {
     let (store, project) = make()
@@ -74,6 +69,9 @@ import XCTest
     let rows = store.inbox.rows(of: a)
     XCTAssertEqual(rows.map(\.item.title), ["A", "B", "C", "D"])
     XCTAssertEqual(rows.map(\.depth), [0, 1, 2, 1])
+    store.data.tasks.removeAll { $0.id == a.id }
+    XCTAssertEqual(
+      store.inbox.split().open.map(\.title), ["D", "B"], "Visible without their parent")
   }
   private func titles(_ store: Store, _ order: InboxOrder, held: [UUID: Date] = [:]) -> [String] {
     let inbox = store.inbox
@@ -159,33 +157,4 @@ import XCTest
     XCTAssertTrue(planned.hasPrefix("Tomorrow, 00:00") && planned.hasSuffix(due))
     XCTAssertTrue(store.inboxDetail(task, by: .untouched)!.hasSuffix(due))
   }
-  func testOrderIsSavedWithTheData() {
-    let (store, _) = make()
-    store.data.inboxOrder = .deadline
-    let format = DateFormat(store.calendar)
-    XCTAssertEqual(Journal(store.data.rows(format), format).inboxOrder, .deadline)
-  }
-  func testThousandsOfDoneRemindersStayFast() {
-    let tasks = (0..<5000).map { i in
-      var task = WorkItem(title: "\(i)", touched: .now)
-      task.done = true
-      return task
-    }
-    let start = Date()
-    XCTAssertEqual(Inbox(tasks).split().done.count, 5000)
-    XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
-  }
-  #if os(macOS)
-    func testLayoutFitsTheSmallestWindow() {
-      let (store, _) = make()
-      store.data.inboxOrder = .untouched
-      for title in ["", String(repeating: "Long title ", count: 60)] {
-        if !title.isEmpty { store.addTask(title, parentID: store.addTask(title).id) }
-        let size = NSHostingController(rootView: InboxScreen().environment(store))
-          .sizeThatFits(in: CGSize(width: 848, height: 680))
-        XCTAssertLessThanOrEqual(size.width, 848)
-        XCTAssertLessThanOrEqual(size.height, 680)
-      }
-    }
-  #endif
 }

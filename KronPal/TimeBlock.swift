@@ -1,7 +1,7 @@
 import Foundation
 
 /// Time set aside for a project or one of its groups, without picking the tasks yet.
-nonisolated struct TimeBlock: Codable, Identifiable, Equatable {
+nonisolated struct TimeBlock: Codable, Identifiable, Hashable {
   static let defaultLength = 60
   var id = UUID()
   var projectID: UUID

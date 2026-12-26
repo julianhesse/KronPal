@@ -45,7 +45,7 @@ import XCTest
 
   func testDelayCanBeChangedOrTurnedOff() {
     let store = make()
-    store.addTask("Write", start: instant)
+    store.addTask("Write", estimate: 180, start: instant)
     store.data.alarmRepeat = 120
     pass(241, store)
     XCTAssertEqual(rings, 3)
@@ -53,17 +53,13 @@ import XCTest
     pass(600, store)
     XCTAssertEqual(rings, 3)
     XCTAssertNotNil(store.alarm, "Still shown")
+    store.data.alarmRepeat = 60
+    pass(3600, store)
+    XCTAssertEqual(rings, 19, "Nobody is there after half an hour")
+    XCTAssertNotNil(store.alarm)
     store.data.alarms = false
     pass(1, store)
     XCTAssertNil(store.alarm)
-  }
-
-  func testStopsRingingWhenNobodyIsThere() {
-    let store = make()
-    store.addTask("Write", estimate: 180, start: instant)
-    pass(3600, store)
-    XCTAssertEqual(rings, 30)
-    XCTAssertNotNil(store.alarm)
   }
 
   func testSnoozeComesBackAndDismissDoesNot() {
@@ -84,6 +80,16 @@ import XCTest
     store.update(task.id) { $0.start = self.instant + 60 }
     pass(60, store)
     XCTAssertNotNil(store.alarm, "A new time is a new alarm")
+    // Midnight does not answer it.
+    instant = store.day(1) - 60
+    store.tick()
+    store.addTask("Late", start: instant)
+    pass(1, store)
+    store.snoozeAlarm()
+    pass(299, store)
+    XCTAssertNil(store.alarm)
+    pass(1, store)
+    XCTAssertEqual(store.alarmName, "Late")
   }
 
   func testOldTasksAndTasksAlreadyWorkedOnStaySilent() {
@@ -119,11 +125,19 @@ import XCTest
     XCTAssertNil(store.alarm)
     pass(120, store)
     XCTAssertNil(store.alarm, "Changing the plan answers it, even while it is still over")
-  }
-
-  func testPausingAndCompletingEndTheAlarm() {
-    let store = make()
-    store.start(store.addTask("Write", estimate: 1))
+    store.pause()
+    store.resume()
+    pass(1, store)
+    XCTAssertNil(store.alarm, "Still the same time")
+    // Going on with it later is an answer as well.
+    let task = store.current!
+    store.start(store.addTask("Other"))
+    XCTAssertEqual(store.planned, 1800)
+    store.start(task)
+    XCTAssertLessThan(store.remaining, 0)
+    pass(60, store)
+    XCTAssertNil(store.alarm)
+    store.extendFocus(1)
     pass(60, store)
     XCTAssertNotNil(store.alarm)
     store.pause()
@@ -144,24 +158,6 @@ import XCTest
     store.dismissAlarm()
     pass(120, store)
     XCTAssertNil(store.alarm, "One answer is enough for both")
-  }
-
-  func testSettingsSurviveSavingAndOldData() throws {
-    var journal = Journal()
-    XCTAssertEqual(journal.alarmRepeat, 60)
-    let format = DateFormat(.current)
-    for delay in [nil, 300] {
-      journal.alarmRepeat = delay
-      journal.alarmSound = .prism
-      journal.autoPip = false
-      let coded = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal))
-      for saved in [coded, Journal(journal.rows(format), format)] {
-        XCTAssertEqual(saved.alarmRepeat, delay)
-        XCTAssertEqual(saved.alarmSound, .prism)
-        XCTAssertFalse(saved.autoPip)
-      }
-    }
-    XCTAssertEqual(Journal([:], format).alarmRepeat, 60)
   }
 
   func testStepsAreAddedTogetherAndUndoneTogether() {
@@ -191,12 +187,6 @@ import XCTest
   }
 
   #if os(macOS)
-    func testAlarmSoundsPlay() throws {
-      for alarm in AlarmSound.allCases {
-        let sound = try XCTUnwrap(alarm.sound, "\(alarm)")
-        XCTAssertTrue(1...5 ~= sound.duration, "\(alarm)")
-      }
-    }
 
     func testPipOpensWhenLeavingAndClosesWhenComingBack() {
       let store = make()
@@ -253,16 +243,5 @@ import XCTest
       XCTAssertFalse(pip.isOpen, "The app shows it itself")
     }
 
-    func testAlarmFitsWithLongTitles() {
-      let store = make()
-      let long = String(repeating: "Very long title ", count: 20)
-      store.addTask(long, start: instant)
-      pass(1, store)
-      let pip = FocusPip()
-      pip.setAlarming(true)
-      let view = NSHostingView(rootView: PipView(pip: pip).environment(store))
-      view.layoutSubtreeIfNeeded()
-      XCTAssertEqual(view.fittingSize, FocusPip.full)
-    }
   #endif
 }

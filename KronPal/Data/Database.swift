@@ -5,7 +5,7 @@ import Foundation
 /// where it changed, so changes from several devices can be merged.
 final class Database {
   let url: URL
-  let format: DateFormat
+  private(set) var format: DateFormat
   private(set) var device = ""
   private let sql: SQLite
   private let now: () -> Date
@@ -117,6 +117,15 @@ final class Database {
     return Record(table: table.name, id: id, values: row(table, raw).values, stamps: stamps(raw))
   }
 
+  /// Reads everything again as days of another time zone.
+  func load(in calendar: Calendar) throws -> Journal {
+    let old = format
+    format = DateFormat(calendar)
+    do { return try load() } catch {
+      format = old
+      throw error
+    }
+  }
   func load() throws -> Journal {
     var rows: Rows = [:]
     var positions: [String: [String: Double]] = [:]
@@ -138,6 +147,7 @@ final class Database {
     journal.dragScrollSpeed = try decode("drag_scroll_speed", Double.self) ?? 1
     journal.sync = try decode("apple_sync", SyncSettings.self) ?? SyncSettings()
     journal.assistant = try decode("assistant", AssistantSettings.self) ?? AssistantSettings()
+    journal.left = try decode("left_timers", [UUID: LeftTimer].self) ?? [:]
     journal.session?.seen = try deviceSetting("timer_seen").flatMap(DateFormat.instant)
     journal.events += try sql.run("SELECT * FROM calendar_cache ORDER BY rowid").compactMap { raw in
       guard let id = raw["id"]?.text.flatMap(UUID.init),
@@ -451,6 +461,7 @@ final class Database {
     }
     if old.sync != new.sync { try put("apple_sync", new.sync) }
     if old.assistant != new.assistant { try put("assistant", new.assistant) }
+    if old.left != new.left { try put("left_timers", new.left) }
     if old.session?.seen != new.session?.seen {
       try setDeviceSetting("timer_seen", new.session?.seen.map(DateFormat.instant))
     }

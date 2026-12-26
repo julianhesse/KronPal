@@ -53,7 +53,7 @@ struct OverviewScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         TodayPanel().frame(width: compact ? 270 : 320)
       }
-    }.environment(editor).onDisappear { editor.close(in: store) }
+    }.environment(editor).finishesEditing { editor.close(in: store) }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }
         if span == .month { span = .week }
@@ -73,7 +73,7 @@ struct OverviewScreen: View {
     let count = span == .week ? 7 : 1
     let visible = store.today >= first && store.today < store.day(count, from: first)
     let sameMonth = store.calendar.isDate(first, equalTo: store.today, toGranularity: .month)
-    let focus = (span == .month ? sameMonth : visible) ? store.today : first
+    let focus = (span == .month ? sameMonth : visible) ? store.today : new == .month ? date : first
     anchor = start(of: new, for: focus)
     span = new
   }

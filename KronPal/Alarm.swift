@@ -45,6 +45,14 @@ extension Store {
       else { return nil }
       return alarm
     }
+    // Those planned before midnight are not part of today any more.
+    let snoozed = alarmMemory.silent.filter { $0.value != .distantFuture }.keys
+    due += snoozed.filter { alarm in
+      guard case .start(let start) = alarm.reason, !due.contains(alarm),
+        let task = task(alarm.taskID), task.start == start, !task.done, task.id != current?.id
+      else { return false }
+      return !workedOn(task, since: start)
+    }
     if running, ownsTimer, remaining <= 0, let current {
       due.append(Alarm(taskID: current.id, reason: .timeUp(planned: planned)))
     }

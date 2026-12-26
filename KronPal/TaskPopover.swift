@@ -69,11 +69,11 @@ struct TaskDraft: Equatable {
 
   /// Sets the end by time of day. An end before the start means the next day.
   mutating func setEnd(_ date: Date, calendar: Calendar) {
-    func minute(_ d: Date) -> Int {
-      calendar.component(.hour, from: d) * 60 + calendar.component(.minute, from: d)
-    }
-    let gap = (minute(date) - minute(start) + 1440) % 1440
-    length = gap == 0 ? 1440 : gap
+    let time = calendar.dateComponents([.hour, .minute], from: date)
+    // Not a difference of two times of day, which is wrong when the clocks change in between.
+    guard let end = calendar.nextDate(after: start, matching: time, matchingPolicy: .nextTime)
+    else { return }
+    length = max(1, Int((end.timeIntervalSince(start) / 60).rounded(.up)))
   }
 
   @discardableResult func save(in store: Store, as action: String? = nil) -> WorkItem? {
@@ -112,7 +112,8 @@ struct TaskDraft: Equatable {
     item.start = scheduled ? start : nil
     item.duration = scheduled && length != item.estimate ? length : nil
     // The rhythm says when a habit is due.
-    item.deadline = due && rhythm == nil ? store.day(0, from: deadline) : nil
+    let repeats = rhythm != nil && canRepeat(in: store)
+    item.deadline = due && !repeats ? store.day(0, from: deadline) : nil
     return item
   }
 }
@@ -181,6 +182,24 @@ extension Store {
   /// Saves a task made on the calendar and selects it, so that it can be resized right away.
   func create(_ new: TaskDraft, in store: Store) {
     selected = new.save(in: store)?.id
+  }
+}
+
+/// Saves open edits when the screen goes away, the app quits or the time zone changes.
+private struct FinishesEditing: ViewModifier {
+  @Environment(Store.self) private var store
+  @State private var id = UUID()
+  let finish: () -> Void
+  func body(content: Content) -> some View {
+    content.onAppear { store.editors[id] = finish }.onDisappear {
+      store.editors[id] = nil
+      finish()
+    }
+  }
+}
+extension View {
+  func finishesEditing(_ finish: @escaping () -> Void) -> some View {
+    modifier(FinishesEditing(finish: finish))
   }
 }
 

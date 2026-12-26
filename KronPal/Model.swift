@@ -35,6 +35,33 @@ nonisolated struct WorkItem: Codable, Identifiable, Equatable {
   var listID: String?
   var minutes: Int { duration ?? estimate }
 
+  /// Takes back an edit. Unlike a new edit, it leaves alone what has changed again since. Fields that
+  /// only make sense together are taken back together. The group can also differ because it follows a
+  /// parent or was deleted, which is no edit of this task.
+  mutating func revert(from edited: WorkItem, to old: WorkItem, groupFollows: Bool) {
+    func take<T: Equatable>(_ field: WritableKeyPath<WorkItem, T>) {
+      if self[keyPath: field] == edited[keyPath: field] {
+        self[keyPath: field] = old[keyPath: field]
+      }
+    }
+    if (projectID, parentID) == (edited.projectID, edited.parentID),
+      groupFollows || groupID == edited.groupID,
+      (old.projectID, old.groupID, old.parentID)
+        != (edited.projectID, edited.groupID, edited.parentID)
+    {
+      (projectID, groupID, parentID) = (old.projectID, old.groupID, old.parentID)
+    }
+    if (start, duration) == (edited.start, edited.duration) {
+      (start, duration) = (old.start, old.duration)
+    }
+    take(\.title)
+    take(\.estimate)
+    take(\.deadline)
+    take(\.done)
+    take(\.touched)
+    take(\.reminderID)
+    take(\.listID)
+  }
   /// Repeats an edit on this task. Fields the edit left alone keep what they have now, so changes
   /// made elsewhere in the meantime survive.
   mutating func apply(from old: WorkItem, to new: WorkItem) {
@@ -104,6 +131,15 @@ nonisolated struct Session: Codable, Equatable {
   /// The device it was started or resumed on. Only that one can tell whether the user was away.
   var device: String?
 }
+/// Where the countdown of a task was when the user switched to another one.
+nonisolated struct LeftTimer: Codable, Equatable {
+  var planned: Double
+  var elapsed: Double
+  /// The estimate back then, as it can change in the meantime.
+  var estimate: Int
+  /// A short look at a task does not count. It starts with its full time again.
+  var isWorthKeeping: Bool { elapsed >= 300 && elapsed > planned / 4 }
+}
 /// Everything the app works with. `Database` saves it, and the coding here only reads files from
 /// before there was a database.
 nonisolated struct Journal: Codable, Equatable {
@@ -117,6 +153,8 @@ nonisolated struct Journal: Codable, Equatable {
   var notes: [Note] = []
   var log: [Entry] = []
   var session: Session?
+  /// Unfinished countdowns by task, on this device only.
+  var left: [UUID: LeftTimer] = [:]
   var openMinute = 510
   var closeMinute = 1110
   /// Multiplies how fast a list scrolls while something is dragged near its edge.
@@ -206,18 +244,32 @@ struct AppClock {
   }
 }
 
+private struct TaskIndex {
+  let byID: [UUID: WorkItem]
+  let children: [UUID: [WorkItem]]
+}
+
 @Observable final class Store {
   var data: Journal {
     didSet {
-      logTotals = nil
-      agendaCache = nil
-      habitCache = nil
-      if !holdsSaving { save() }
+      // The timer saves every minute, which has nothing to do with most of this. Arrays that did not
+      // change share their storage, so comparing them takes no time.
+      if data.log != oldValue.log { logTotals = nil }
+      let sameTasks = data.tasks == oldValue.tasks
+      if !sameTasks { taskIndex = nil }
+      if !sameTasks || data.events != oldValue.events || data.blocks != oldValue.blocks
+        || data.projects != oldValue.projects
+      {
+        agendaCache = nil
+      }
+      if data.habits != oldValue.habits || data.habitLog != oldValue.habitLog { habitCache = nil }
+      if holdsSaving { isUnsaved = true } else { save() }
     }
   }
   /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
   @ObservationIgnored var agendaCache: AgendaCache?
   @ObservationIgnored var habitCache: (day: Day, states: [UUID: HabitState])?
+  @ObservationIgnored private var taskIndex: TaskIndex?
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
   /// Seconds per entry, from the same moment as `logTotals`.
   @ObservationIgnored private var logged: [UUID: Double] = [:]
@@ -232,10 +284,11 @@ struct AppClock {
   }
   private(set) var minute: Date
   private(set) var today: Date
-  let calendar: Calendar
+  private(set) var calendar: Calendar
   let clock: AppClock
   @ObservationIgnored let database: Database?
   @ObservationIgnored private var holdsSaving = false
+  @ObservationIgnored private var isUnsaved = false
   /// False for demos and tests, and when the saved data could not be read.
   var isSaved: Bool { database != nil }
   private(set) var storageError: String?
@@ -346,12 +399,17 @@ struct AppClock {
     }
     data.session = s
   }
-  /// Writes several changes to disk together. False when they could not be saved.
-  func savingOnce(_ change: () -> Void) -> Bool {
+  /// Writes several changes to disk together. Nested calls are saved with the outermost one.
+  func savingTogether<T>(_ change: () -> T) -> T {
+    guard !holdsSaving else { return change() }
     holdsSaving = true
-    change()
+    let result = change()
     holdsSaving = false
-    return save()
+    if isUnsaved {
+      isUnsaved = false
+      save()
+    }
+    return result
   }
   @discardableResult func save() -> Bool {
     guard commit(data) else { return false }
@@ -374,9 +432,19 @@ struct AppClock {
     let start = date.map { calendar.startOfDay(for: $0) } ?? today
     return calendar.date(byAdding: .day, value: offset, to: start)!
   }
-  func task(_ id: UUID?) -> WorkItem? { data.tasks.first { $0.id == id } }
+  func task(_ id: UUID?) -> WorkItem? { id.flatMap { indexedTasks().byID[$0] } }
   func project(_ id: UUID?) -> Project? { data.projects.first { $0.id == id } }
-  func children(_ id: UUID) -> [WorkItem] { data.tasks.filter { $0.parentID == id } }
+  func children(_ id: UUID) -> [WorkItem] { indexedTasks().children[id] ?? [] }
+  /// Built once per change, as every row of an outline looks for its subtasks and parents.
+  private func indexedTasks() -> TaskIndex {
+    let tasks = data.tasks  // Read first so views keep observing the data when the cache is warm.
+    if let taskIndex { return taskIndex }
+    let result = TaskIndex(
+      byID: Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+      children: Dictionary(grouping: tasks.filter { $0.parentID != nil }, by: { $0.parentID! }))
+    taskIndex = result
+    return result
+  }
   var current: WorkItem? { task(data.session?.taskID) }
   var running: Bool { data.session?.since != nil }
   var live: Double { data.session?.since.map { max(0, now.timeIntervalSince($0)) } ?? 0 }
@@ -396,13 +464,31 @@ struct AppClock {
       resume()
       return
     }
-    checkpoint()
-    lastCompleted = nil
-    data.session = Session(
-      taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now,
-      device: database?.device)
-    update(item.id) { $0.touched = now }
-    settleAlarm()
+    savingTogether {
+      checkpoint()
+      lastCompleted = nil
+      var next = data
+      next.left = next.left.filter { task($0.key)?.done == false }
+      if let current, let session = next.session {
+        let timer = LeftTimer(
+          planned: session.planned, elapsed: session.elapsed, estimate: current.estimate)
+        next.left[current.id] = timer.isWorthKeeping ? timer : nil
+      }
+      var session = Session(
+        taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now,
+        device: database?.device)
+      if let timer = next.left.removeValue(forKey: item.id) {
+        session.planned = max(0, timer.planned + Double(item.estimate - timer.estimate) * 60)
+        session.elapsed = timer.elapsed
+      }
+      next.session = session
+      data = next
+      update(item.id) { $0.touched = now }
+    }
+    // An answer to the last time it was over says nothing about this time.
+    alarmMemory.silent = alarmMemory.silent.filter { $0.key.taskID != item.id || $0.key.isStart }
+    // Going on with one whose time is over is an answer already.
+    settleTimeUp()
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
@@ -445,8 +531,38 @@ struct AppClock {
     s.device = database?.device
     data.session = s
   }
-  /// Saves the time so far. A timer from another device keeps running there.
-  func quit() { if ownsTimer { checkpoint() } }
+  /// Saves what is still being typed and the time so far. A timer from another device keeps running
+  /// there.
+  func quit() {
+    finishEditing()
+    if ownsTimer { checkpoint() }
+  }
+  /// What saves the edits in the editors on screen.
+  @ObservationIgnored var editors: [UUID: () -> Void] = [:]
+  func finishEditing() { for finish in Array(editors.values) { finish() } }
+  /// Follows the user to another time zone. Days are midnights there, so everything is read again.
+  func use(_ new: Calendar) {
+    guard new.timeZone != calendar.timeZone else { return }
+    finishEditing()
+    finishDraft("")
+    if ownsTimer { checkpoint() }
+    if let database {
+      guard save() else { return }
+      do {
+        let next = try database.load(in: new)
+        calendar = new
+        show(next)
+      } catch {
+        errorMessage = error.localizedDescription
+        return
+      }
+    } else {
+      calendar = new
+    }
+    (logTotals, agendaCache, habitCache) = (nil, nil, nil)
+    minute = calendar.dateInterval(of: .minute, for: now)!.start
+    today = calendar.startOfDay(for: now)
+  }
   func toggleTimer() { if running { pause() } else { resume() } }
   func adjust(_ minutes: Int) {
     tick()
@@ -483,6 +599,7 @@ struct AppClock {
   func toggleDone(_ item: WorkItem) {
     guard let item = task(item.id) else { return }
     tick()
+    if data.left[item.id] != nil { data.left[item.id] = nil }
     let wasFocused = current?.id == item.id
     if wasFocused {
       checkpoint()

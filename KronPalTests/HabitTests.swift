@@ -94,20 +94,11 @@ import XCTest
       .after(1, .week), since: "2026-01-01", ["2026-01-08", "2026-01-16"], today: "2026-01-16")
     XCTAssertEqual(weekly.recent.map(\.onTime), [true, false])
     XCTAssertNil(weekly.consistency, "Two times say little")
-  }
-  func testConsistencyLooksAtTheLastTen() {
     let days = [-30] + (0..<12).map { $0 * 2 }
     let start = day("2026-01-01")
     let habit = HabitState(
       .after(2, .day), since: start + -40, days: days.map { start + $0 }, today: start + 22)
-    XCTAssertEqual(habit.consistency, "10 of the last 10 on time")
-  }
-  func testANewRhythmDoesNotJudgeThePast() {
-    // Monthly until the 20th, then weekly. The days before do not count.
-    let habit = state(
-      .after(1, .week), since: "2026-03-20", ["2026-01-20", "2026-02-20", "2026-03-20"],
-      today: "2026-03-20")
-    XCTAssertEqual(habit.recent.map(\.onTime), [true])
+    XCTAssertEqual(habit.consistency, "10 of the last 10 on time", "Only the last ten count")
   }
 
   // MARK: Fixed days
@@ -174,22 +165,15 @@ import XCTest
       .on([1]), since: "2026-12-09", ["2026-12-07", "2026-12-08"], today: "2026-12-09")
     XCTAssertEqual(mondays.due, day("2026-12-14"))
     XCTAssertTrue(mondays.recent.isEmpty)
+    // Monthly until the 20th, then weekly. The days before are not judged.
+    let changed = state(
+      .after(1, .week), since: "2026-03-20", ["2026-01-20", "2026-02-20", "2026-03-20"],
+      today: "2026-03-20")
+    XCTAssertEqual(changed.recent.map(\.onTime), [true])
   }
 
   // MARK: Checking off
 
-  func testUncheckingKeepsOtherEdits() throws {
-    let s = make()
-    var draft = TaskDraft(start: instant)
-    draft.title = "Clean"
-    draft.rhythm = .after(1, .week)
-    draft.lastDone = Day(s.today, in: s.calendar)
-    let task = try XCTUnwrap(draft.save(in: s))
-    s.toggleDone(task)
-    XCTAssertTrue(s.data.habitLog.isEmpty)
-    XCTAssertEqual(s.task(task.id)?.title, "Clean", "Only the day is taken back")
-    XCTAssertEqual(s.data.habits.count, 1)
-  }
   func testRedoingACheckOffEndsTheTimer() throws {
     let s = make()
     let task = s.addTask("Clean")
@@ -248,6 +232,16 @@ import XCTest
     XCTAssertFalse(s.ticked(try XCTUnwrap(s.task(task.id))))
     s.toggleDone(task)
     XCTAssertEqual(s.data.habitLog.count, 2)
+    // A day entered with a new habit is taken back without the habit.
+    var draft = TaskDraft(start: instant)
+    draft.title = "Dust"
+    draft.rhythm = .after(1, .week)
+    draft.lastDone = Day(s.today, in: s.calendar)
+    let new = try XCTUnwrap(draft.save(in: s))
+    s.toggleDone(new)
+    XCTAssertFalse(s.data.habitLog.contains { $0.taskID == new.id })
+    XCTAssertEqual(s.task(new.id)?.title, "Dust")
+    XCTAssertEqual(s.data.habits.count, 2)
   }
   func testFocusTwiceOnOneDayCountsOnce() {
     let s = make()

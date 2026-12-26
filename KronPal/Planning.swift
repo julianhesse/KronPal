@@ -48,6 +48,8 @@ enum AgendaItem: Identifiable {
 struct AgendaCache {
   let all: [AgendaItem]
   let days: [Date: [AgendaItem]]
+  /// When to leave for an event, by when the way there ends.
+  let travel: [Date: Date]
 }
 struct Placement: Identifiable {
   let item: AgendaItem
@@ -94,7 +96,11 @@ extension Store {
         cursor = day(1, from: cursor)
       } while cursor < item.end
     }
-    let result = AgendaCache(all: all, days: days)
+    let result = AgendaCache(
+      all: all, days: days,
+      travel: Dictionary(
+        journal.events.filter { $0.kind == .travel }.map { ($0.end, $0.start) },
+        uniquingKeysWith: { first, _ in first }))
     agendaCache = result
     return result
   }
@@ -173,7 +179,7 @@ extension Store {
     return task.title
   }
   func leaveTime(_ event: Appointment) -> Date {
-    data.events.first { $0.kind == .travel && $0.end == event.start }?.start ?? event.start
+    indexed().travel[event.start] ?? event.start
   }
   /// Things at the same time count once, such as tasks planned inside time set aside for them.
   func capacity(on date: Date, without id: UUID? = nil) -> Capacity {
@@ -211,8 +217,9 @@ extension Store {
     _ candidates: [(task: WorkItem, relief: Int)], from base: Date, clears: Bool
   ) -> Move? {
     guard !candidates.isEmpty else { return nil }
-    // Past the last scheduled item the next day is completely free.
-    let last = max(base, agenda.map(\.end).max() ?? base)
+    // Past the last scheduled item the next day is completely free. One planned for the year 2226 by
+    // mistake must not make this search go on until then.
+    let last = min(max(base, agenda.map(\.end).max() ?? base), day(60, from: base))
     var target = day(1, from: base)
     while target <= day(1, from: last) {
       let capacity = capacity(on: target)

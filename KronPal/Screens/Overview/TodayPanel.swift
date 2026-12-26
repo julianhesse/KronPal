@@ -72,8 +72,6 @@ struct TodayPanel: View {
         let remaining = max(0, task.minutes - Int(store.invested(task.id) / 60))
         TaskRow(
           task: task, subtitle: detail, trailing: KP.duration(remaining),
-          title: task.title.replacingOccurrences(
-            of: "Practice problems, set", with: "Practice, set"),
           willToggle: {
             linger.willToggle(
               task, in: title, at: rows.firstIndex { $0.id == task.id } ?? 0, detail: detail)

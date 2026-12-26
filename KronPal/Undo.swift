@@ -43,7 +43,7 @@ extension Store {
     let before = withoutDraft(data)
     let (old, oldBlocks) = (before.tasks, before.blocks)
     let (oldHabits, oldEntries) = (before.habits, before.habitLog)
-    let result = change()
+    let result = savingTogether(change)
     history.recording = false
     let after = withoutDraft(data)
     let (new, blocks, habits, entries) = (after.tasks, after.blocks, after.habits, after.habitLog)
@@ -63,8 +63,8 @@ extension Store {
       .init(
         name: name, before: changed.map { from[$0] ?? none($0) },
         after: changed.map { to[$0] ?? none($0) },
-        oldBlocks: oldBlocks.filter { !blocks.contains($0) },
-        newBlocks: blocks.filter { !oldBlocks.contains($0) },
+        oldBlocks: Self.missing(oldBlocks, in: blocks),
+        newBlocks: Self.missing(blocks, in: oldBlocks),
         oldHabits: Self.missing(oldHabits, in: habits),
         newHabits: Self.missing(habits, in: oldHabits),
         oldEntries: Self.missing(oldEntries, in: entries),
@@ -75,23 +75,27 @@ extension Store {
   }
   func undo() {
     guard let step = history.undo.popLast() else { return }
-    restore(step.before, from: step.after)
-    restore(step.oldBlocks, from: step.newBlocks)
-    restore(\.habits, step.oldHabits, from: step.newHabits)
-    restore(\.habitLog, step.oldEntries, from: step.newEntries)
+    savingTogether {
+      restore(step.before, from: step.after)
+      restore(step.oldBlocks, from: step.newBlocks)
+      restore(\.habits, step.oldHabits, from: step.newHabits)
+      restore(\.habitLog, step.oldEntries, from: step.newEntries)
+    }
     forgetCompleted()
     history.redo.append(step)
   }
   func redo() {
     guard let step = history.redo.popLast() else { return }
-    if let current, step.checkedOff == current.id {
-      checkpoint()
-      data.session = nil
+    savingTogether {
+      if let current, step.checkedOff == current.id {
+        checkpoint()
+        data.session = nil
+      }
+      restore(step.after, from: step.before)
+      restore(step.newBlocks, from: step.oldBlocks)
+      restore(\.habits, step.newHabits, from: step.oldHabits)
+      restore(\.habitLog, step.newEntries, from: step.oldEntries)
     }
-    restore(step.after, from: step.before)
-    restore(step.newBlocks, from: step.oldBlocks)
-    restore(\.habits, step.newHabits, from: step.oldHabits)
-    restore(\.habitLog, step.newEntries, from: step.oldEntries)
     forgetCompleted()
     history.undo.append(step)
   }
@@ -101,7 +105,7 @@ extension Store {
     if let last = lastCompleted, task(last.id).map(ticked) != true { lastCompleted = nil }
   }
   private static func missing<T: Hashable>(_ all: [T], in others: [T]) -> [T] {
-    // Most changes have nothing to do with habits, and there can be years of entries.
+    // Most changes only touch tasks, and there can be years of entries.
     all == others ? [] : Array(Set(all).subtracting(others))
   }
   private func restore<T: HabitPart>(
@@ -120,25 +124,44 @@ extension Store {
   }
   private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
     guard !target.isEmpty || !replaced.isEmpty else { return }
+    func byID(_ blocks: [TimeBlock]) -> [UUID: TimeBlock] {
+      Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    func hasGroup(_ block: TimeBlock) -> Bool {
+      guard let owner = project(block.projectID) else { return false }
+      return block.groupID.map { id in owner.groups.contains { $0.id == id } } ?? true
+    }
+    let (old, edited) = (byID(target), byID(replaced))
     let present = Set(data.blocks.map(\.id))
-    let edited = Set(replaced.map(\.id))
-    var blocks = data.blocks.filter { !edited.contains($0.id) }
-    for var block in target {
-      // Deleted elsewhere since, which wins over bringing back an older edit.
-      guard present.contains(block.id) || !edited.contains(block.id),
-        let owner = project(block.projectID)
-      else { continue }
-      if let group = block.groupID, !owner.groups.contains(where: { $0.id == group }) {
-        block.groupID = owner.groups.first?.id
+    // Changed, deleted or brought back elsewhere since, which wins over an older edit.
+    var blocks = data.blocks.compactMap { now -> TimeBlock? in
+      guard let edited = edited[now.id] else { return now }
+      let sameTime = (now.start, now.duration) == (edited.start, edited.duration)
+      // A deleted group was replaced by another one, which is no edit of this block.
+      let samePlace =
+        now.projectID == edited.projectID && (now.groupID == edited.groupID || !hasGroup(edited))
+      guard let old = old[now.id] else { return sameTime && samePlace ? nil : now }
+      var block = now
+      if sameTime { (block.start, block.duration) = (old.start, old.duration) }
+      if samePlace, (old.projectID, old.groupID) != (edited.projectID, edited.groupID),
+        project(old.projectID) != nil
+      {
+        (block.projectID, block.groupID) = (old.projectID, old.groupID)
       }
-      blocks.append(block)
+      return block
+    }
+    blocks += target.filter {
+      edited[$0.id] == nil && !present.contains($0.id) && project($0.projectID) != nil
+    }
+    for i in blocks.indices where old[blocks[i].id] != nil && !hasGroup(blocks[i]) {
+      blocks[i].groupID = project(blocks[i].projectID)?.groups.first?.id
     }
     data.blocks = blocks
   }
   private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
     let edited = Dictionary(
       replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
-    // Bring back only what the action changed. The rest may have been synced or edited since.
+    // Bring back only what the action changed, unless it was synced or edited again since.
     let slots = target.compactMap { slot -> UndoHistory.Slot? in
       guard var item = slot.item, let after = edited[slot.id] ?? nil else { return slot }
       // Deleted elsewhere since, which wins over bringing back an older edit.
@@ -148,7 +171,8 @@ extension Store {
         item.title = now.title
         item.deadline = now.deadline
       }
-      now.apply(from: after, to: item)
+      let isGroupGone = project(after.projectID)?.groups.contains { $0.id == after.groupID } != true
+      now.revert(from: after, to: item, groupFollows: after.parentID != nil || isGroupGone)
       return .init(id: slot.id, index: slot.index, item: now)
     }
     // End the timer properly if its task disappears or is completed again.
@@ -192,6 +216,31 @@ extension Store {
     for i in copy.tasks.indices {
       guard let parent = copy.tasks[i].parentID, !present.contains(parent) else { continue }
       if ids.contains(parent) || ids.contains(copy.tasks[i].id) { copy.tasks[i].parentID = nil }
+    }
+    // Moved into each other elsewhere since: this step leaves the task where it is now.
+    var parents = Dictionary(
+      copy.tasks.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
+    func isBelowItself(_ id: UUID) -> Bool {
+      var seen: Set<UUID> = []
+      var above = parents[id] ?? nil
+      while let parent = above, seen.insert(parent).inserted {
+        if parent == id { return true }
+        above = parents[parent] ?? nil
+      }
+      return false
+    }
+    for i in copy.tasks.indices {
+      let id = copy.tasks[i].id
+      guard ids.contains(id), isBelowItself(id) else { continue }
+      if let was = old[id] {
+        (copy.tasks[i].projectID, copy.tasks[i].groupID) = (was.projectID, was.groupID)
+        copy.tasks[i].parentID = was.parentID.flatMap { present.contains($0) ? $0 : nil }
+        parents[id] = copy.tasks[i].parentID
+      }
+      if isBelowItself(id) {
+        copy.tasks[i].parentID = nil
+        parents[id] = .some(nil)
+      }
     }
     data = copy
     celebration = nil

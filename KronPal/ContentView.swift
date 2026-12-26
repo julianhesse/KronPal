@@ -17,6 +17,8 @@ struct ContentView: View {
         case .project(let id): ProjectScreen(projectID: id)
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The days on screen are midnights of the time zone.
+        .id(store.calendar.timeZone)
     }.foregroundStyle(.white).background(.black).ignoresSafeArea()
       .frame(minWidth: 1080, minHeight: 680)
       .overlay(alignment: .bottom) {

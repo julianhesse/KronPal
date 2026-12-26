@@ -22,6 +22,7 @@ struct MyApp: App {
     private let termination: AnyCancellable
     private let calendarChanges: AnyCancellable
     private let switches: [AnyCancellable]
+    private let travels: AnyCancellable
   #endif
   init() {
     let initial = Store.launch()
@@ -60,6 +61,12 @@ struct MyApp: App {
         .debounce(for: .seconds(1), scheduler: RunLoop.main)
         .sink { _ in Task { @MainActor in await initial.refreshConnection() } }
       let center = NotificationCenter.default
+      travels = center.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)
+        .sink { _ in
+          NSTimeZone.resetSystemTimeZone()
+          initial.use(.current)
+          Task { @MainActor in await initial.refreshConnection() }
+        }
       switches = [
         center.publisher(for: NSApplication.didResignActiveNotification)
           .sink { _ in FocusPip.shared.leftApp(initial) },

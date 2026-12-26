@@ -32,8 +32,6 @@ struct ProjectPanel: View {
             case .task(let task):
               TaskRow(
                 task: task, subtitle: task.start.map(store.sessionLabel),
-                title: task.title.replacingOccurrences(
-                  of: "Practice problems, set", with: "Practice, set"),
                 willToggle: {
                   linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
                 })
