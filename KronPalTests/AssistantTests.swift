@@ -116,6 +116,10 @@ import XCTest
   func testTaskStillBeingTypedIsHidden() throws {
     let (store, tools) = make()
     let project = store.data.projects[0]
+    func count() throws -> Int? {
+      rows(try tools.call("list_projects", [:]), "projects")[0]["tasks"] as? Int
+    }
+    let tasks = try count()
     let draft = store.beginDraft(
       in: project.id, at: DropMark(item: .group(project.groups[0].id), edge: nil))
     let free = store.freeSlot(60)
@@ -127,6 +131,7 @@ import XCTest
     store.change(draft) {
       store.update(draft) { ($0.start, $0.duration) = (free, 60) }
     }
+    XCTAssertEqual(try count(), tasks)
     let day = try agenda()
     XCTAssertEqual(day["planned_minutes"] as? Int, before["planned_minutes"] as? Int)
     XCTAssertEqual(rows(day, "free") as NSArray, rows(before, "free") as NSArray)

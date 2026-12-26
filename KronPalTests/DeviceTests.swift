@@ -162,6 +162,37 @@ import XCTest
     XCTAssertEqual(a.store.task(z.id)?.groupID, groups[2].id)
     XCTAssertEqual(a.store.block(block.id)?.groupID, groups[2].id)
     XCTAssertEqual(a.store.block(block.id)?.duration, 120, "Only the length is taken back")
+    // A subtask stays with its task.
+    let part = a.store.addTask("Part", parentID: z.id)
+    a.store.undoable("Move") {
+      a.store.assign(z, projectID: project.id, groupID: groups[0].id)
+    }
+    try sync(a, b)
+    b.date += 60
+    b.store.assign(z, projectID: project.id, groupID: groups[1].id)
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertEqual(a.store.task(z.id)?.groupID, groups[1].id)
+    XCTAssertEqual(a.store.task(part.id)?.groupID, groups[1].id)
+    // A new task that was edited there is not taken away again.
+    let new = a.store.undoable("New Task") { a.store.addTask("New") }
+    a.store.undo()
+    XCTAssertNil(a.store.task(new.id))
+    a.store.redo()
+    try sync(a, b)
+    b.date += 60
+    b.store.rename(new, "Better")
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertEqual(a.store.task(new.id)?.title, "Better")
+    // The group it was moved to is gone, and it was moved on.
+    a.store.update(z.id) { $0.groupID = groups[0].id }
+    a.store.undoable("Move") { a.store.update(z.id) { $0.groupID = groups[2].id } }
+    a.store.data.projects[0].groups.removeLast()
+    a.store.update(z.id) { $0.groupID = groups[1].id }
+    a.store.undo()
+    XCTAssertEqual(a.store.task(z.id)?.groupID, groups[1].id)
+    try sync(a, b)
     // Both delete the time block and both bring it back.
     a.store.deleteBlock(block.id)
     b.store.deleteBlock(block.id)

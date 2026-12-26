@@ -469,6 +469,8 @@ import XCTest
     XCTAssertEqual(store.backups.count, 1)
     let own = ["2020-01-01 copy.json", "my before import.json"]
     for name in own { try Data().write(to: blocked.appending(path: name)) }
+    let named = blocked.appending(path: "2020-01-02.json")
+    try FileManager.default.createDirectory(at: named, withIntermediateDirectories: true)
     for _ in 0..<33 {
       date += 86400
       store.tick()
@@ -478,6 +480,7 @@ import XCTest
     let names = Set(store.backups.map(\.lastPathComponent))
     XCTAssertEqual(names.count, 32)
     XCTAssertTrue(names.isSuperset(of: own), "Files KronPal did not make stay")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: named.path))
     XCTAssertTrue(names.contains(DateFormat(.current).day(date) + ".json"))
   }
   func testOpenFolderFiles() throws {

@@ -52,7 +52,7 @@ struct AssistantTools {
 
   private func projects() -> JSON {
     let list = store.data.projects.map { p -> JSON in
-      let progress = store.progress(p)
+      let progress = store.progress(p, without: store.draftID)
       var json: JSON = [
         "id": p.id.uuidString, "name": p.name,
         "groups": p.groups.map { ["id": $0.id.uuidString, "name": $0.name] },

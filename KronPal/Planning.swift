@@ -286,10 +286,10 @@ extension Store {
   func projectSeconds(_ id: UUID, on date: Date? = nil) -> Double {
     data.tasks.filter { $0.projectID == id }.reduce(0) { $0 + invested($1.id, on: date) }
   }
-  func progress(_ p: Project) -> ProgressSummary {
+  func progress(_ p: Project, without id: UUID? = nil) -> ProgressSummary {
     // Habits are never finished, but the project can be.
     let roots = data.tasks.filter {
-      $0.projectID == p.id && $0.parentID == nil && habit($0) == nil
+      $0.projectID == p.id && $0.parentID == nil && $0.id != id && habit($0) == nil
     }
     let estimate = roots.reduce(0) { $0 + $1.estimate }
     let seconds = projectSeconds(p.id)

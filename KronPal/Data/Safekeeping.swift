@@ -11,8 +11,11 @@ extension Store {
   var backups: [URL] {
     guard let backupFolder else { return [] }
     let files = try? FileManager.default.contentsOfDirectory(
-      at: backupFolder, includingPropertiesForKeys: nil)
-    return (files ?? []).filter { $0.pathExtension == "json" }.sorted {
+      at: backupFolder, includingPropertiesForKeys: [.isRegularFileKey])
+    return (files ?? []).filter {
+      $0.pathExtension == "json"
+        && (try? $0.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }.sorted {
       $0.lastPathComponent > $1.lastPathComponent
     }
   }

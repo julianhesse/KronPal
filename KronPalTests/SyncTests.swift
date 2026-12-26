@@ -117,6 +117,7 @@ import XCTest
         WorkItem(title: "Bins", deadline: store.today, touched: now, reminderID: "bins")
       ]
       fake.localIDs = ["one": "bins"]
+      fake.repeating = ["bins"]
       await store.connect(.reminders)
       let task = store.data.tasks[0]
       let step = store.addTask("Paper", parentID: task.id)
@@ -160,6 +161,7 @@ import XCTest
           listID: list)
       }
       fake.reminders = [bins("mine", "errands"), bins("theirs", list)]
+      fake.repeating = ["mine", "theirs"]
       await store.connect(.reminders)
       let task = try XCTUnwrap(store.data.tasks.first { $0.reminderID == "mine" })
       store.update(task.id) { $0.start = store.now }
@@ -170,6 +172,24 @@ import XCTest
       XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
       XCTAssertNotNil(store.task(task.id)?.start, list)
     }
+  }
+
+  func testReopeningAnOrdinaryReminderKeepsThePlan() async throws {
+    let (store, fake) = make()
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    store.data.left[task.id] = LeftTimer(planned: 1800, elapsed: 540, estimate: 30)
+    fake.reminders[0].done = true
+    await store.refreshConnection()
+    fake.reminders[0].done = false
+    fake.reminders[0].deadline = store.day(1)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertNotNil(store.task(task.id)?.start)
+    store.start(task)
+    XCTAssertEqual(store.remaining, 1800, accuracy: 1, "Finishing it there ends the countdown")
   }
 
   func testReminderEditsRespectTheCurrentListSetting() async throws {

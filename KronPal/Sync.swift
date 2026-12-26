@@ -139,9 +139,9 @@ extension Store {
         guard connecting || connected(kind) else { return nil }
         apply(sources, events, until: end)
       case .reminders:
-        let (sources, reminders, ids) = try await service.reminders()
+        let (sources, reminders, ids, repeating) = try await service.reminders()
         guard connecting || connected(kind) else { return nil }
-        apply(sources, reminders, ids)
+        apply(sources, reminders, ids, repeating)
       }
       return nil
     } catch { return error }
@@ -171,7 +171,8 @@ extension Store {
     }
   }
   private func apply(
-    _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String]
+    _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String],
+    _ repeating: Set<String>
   ) {
     var renamed = data
     let replaced = renamed.renameReminders(ids)
@@ -190,7 +191,8 @@ extension Store {
     for (i, task) in data.tasks.enumerated().reversed() {
       if let id = task.reminderID { linked[id] = i }
     }
-    let renewed = renewed(reminders.filter(wanted), linked: linked, before: before)
+    let renewed = renewed(
+      reminders.filter(wanted), repeating: repeating, linked: linked, before: before)
     // Finished in Apple Reminders while it was in focus here: keep the time, end the session.
     if let current,
       renewed.contains(current.id)
@@ -246,12 +248,13 @@ extension Store {
     }
     copy.removeUnsynced()
     copy.startOver(renewed, now: now)
+    copy.forgetFinishedCountdowns()
     data = copy
   }
   /// Tasks of repeating reminders that were completed and are open again for the next time, as Apple
   /// keeps using the same reminder.
   private func renewed(
-    _ reminders: [WorkItem], linked: [String: Int], before: Set<String>?
+    _ reminders: [WorkItem], repeating: Set<String>, linked: [String: Int], before: Set<String>?
   ) -> Set<UUID> {
     struct Round: Hashable {
       let title: String, list: String?, deadline: Date?
@@ -267,7 +270,7 @@ extension Store {
       linked.values.map { (Round(data.tasks[$0]), 1) }, uniquingKeysWith: +)
     var result: Set<UUID> = []
     for item in reminders where !item.done {
-      guard let key = item.reminderID, let due = item.deadline,
+      guard let key = item.reminderID, repeating.contains(key), let due = item.deadline,
         let task = linked[key].map({ data.tasks[$0] }) ?? task(WorkItem.id(reminder: key)),
         let old = task.deadline, due > old
       else { continue }

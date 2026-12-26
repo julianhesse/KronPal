@@ -78,8 +78,9 @@ extension Store {
     savingTogether {
       restore(step.before, from: step.after)
       restore(step.oldBlocks, from: step.newBlocks)
-      restore(\.habits, step.oldHabits, from: step.newHabits)
-      restore(\.habitLog, step.oldEntries, from: step.newEntries)
+      let kept = kept(step.before)
+      restore(\.habits, step.oldHabits, from: step.newHabits, except: kept)
+      restore(\.habitLog, step.oldEntries, from: step.newEntries, except: kept)
     }
     forgetCompleted()
     history.redo.append(step)
@@ -93,8 +94,9 @@ extension Store {
       }
       restore(step.after, from: step.before)
       restore(step.newBlocks, from: step.oldBlocks)
-      restore(\.habits, step.newHabits, from: step.oldHabits)
-      restore(\.habitLog, step.newEntries, from: step.oldEntries)
+      let kept = kept(step.after)
+      restore(\.habits, step.newHabits, from: step.oldHabits, except: kept)
+      restore(\.habitLog, step.newEntries, from: step.oldEntries, except: kept)
     }
     forgetCompleted()
     history.undo.append(step)
@@ -108,9 +110,15 @@ extension Store {
     // Most changes only touch tasks, and there can be years of entries.
     all == others ? [] : Array(Set(all).subtracting(others))
   }
+  /// Tasks this step would have removed, but which were edited elsewhere since.
+  private func kept(_ target: [UndoHistory.Slot]) -> Set<UUID> {
+    Set(target.filter { $0.item == nil && task($0.id) != nil }.map(\.id))
+  }
   private func restore<T: HabitPart>(
-    _ list: WritableKeyPath<Journal, [T]>, _ target: [T], from replaced: [T]
+    _ list: WritableKeyPath<Journal, [T]>, _ target: [T], from replaced: [T],
+    except kept: Set<UUID>
   ) {
+    let replaced = replaced.filter { !kept.contains($0.taskID) }
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ items: [T]) -> [UUID: T] {
       Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -137,9 +145,11 @@ extension Store {
     var blocks = data.blocks.compactMap { now -> TimeBlock? in
       guard let edited = edited[now.id] else { return now }
       let sameTime = (now.start, now.duration) == (edited.start, edited.duration)
-      // A deleted group was replaced by another one, which is no edit of this block.
+      // A deleted group was replaced by the first one, which is no edit of this block.
       let samePlace =
-        now.projectID == edited.projectID && (now.groupID == edited.groupID || !hasGroup(edited))
+        now.projectID == edited.projectID
+        && (now.groupID == edited.groupID
+          || !hasGroup(edited) && now.groupID == project(now.projectID)?.groups.first?.id)
       guard let old = old[now.id] else { return sameTime && samePlace ? nil : now }
       var block = now
       if sameTime { (block.start, block.duration) = (old.start, old.duration) }
@@ -158,12 +168,24 @@ extension Store {
     }
     data.blocks = blocks
   }
+  /// Leaves out what changes without an edit, such as the group when it is deleted.
+  private func isEdited(_ now: WorkItem, since made: WorkItem) -> Bool {
+    let isSynced = isSyncedReminder(now)
+    return (now.projectID, now.parentID, now.done) != (made.projectID, made.parentID, made.done)
+      || (now.estimate, now.start, now.duration) != (made.estimate, made.start, made.duration)
+      || !isSynced && (now.title, now.deadline) != (made.title, made.deadline)
+  }
   private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
     let edited = Dictionary(
       replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
     // Bring back only what the action changed, unless it was synced or edited again since.
     let slots = target.compactMap { slot -> UndoHistory.Slot? in
-      guard var item = slot.item, let after = edited[slot.id] ?? nil else { return slot }
+      guard var item = slot.item, let after = edited[slot.id] ?? nil else {
+        guard let now = task(slot.id) else { return slot }
+        // Created by this step: it only goes away as it was. Deleted by it: it is back already.
+        guard let made = edited[slot.id] ?? nil else { return nil }
+        return isEdited(now, since: made) ? nil : slot
+      }
       // Deleted elsewhere since, which wins over bringing back an older edit.
       guard var now = task(slot.id) else { return nil }
       // The edit may predate syncing this list.
@@ -171,8 +193,10 @@ extension Store {
         item.title = now.title
         item.deadline = now.deadline
       }
-      let isGroupGone = project(after.projectID)?.groups.contains { $0.id == after.groupID } != true
-      now.revert(from: after, to: item, groupFollows: after.parentID != nil || isGroupGone)
+      let groups = project(after.projectID)?.groups ?? []
+      let isReplaced =
+        !groups.contains { $0.id == after.groupID } && now.groupID == groups.first?.id
+      now.revert(from: after, to: item, groupFollows: after.parentID != nil || isReplaced)
       return .init(id: slot.id, index: slot.index, item: now)
     }
     // End the timer properly if its task disappears or is completed again.
@@ -242,6 +266,8 @@ extension Store {
         parents[id] = .some(nil)
       }
     }
+    copy.placeSubtasks()
+    copy.forgetFinishedCountdowns()
     data = copy
     celebration = nil
     for slot in slots {
