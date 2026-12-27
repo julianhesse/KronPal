@@ -92,7 +92,15 @@ nonisolated struct Appointment: Codable, Identifiable, Equatable {
   var allDay = false
   var externalID: String?
   var calendarID: String?
+  var details: EventDetails?
+  /// Shown, but its time can still be planned.
+  var isFree: Bool { details?.isFree == true }
   var end: Date { start.addingTimeInterval(Double(duration) * 60) }
+}
+/// What else is known about an event from Apple Calendar.
+nonisolated struct EventDetails: Codable, Equatable {
+  /// Marked as free in Apple Calendar, such as a birthday or a holiday.
+  var isFree: Bool?
 }
 nonisolated struct Note: Codable, Identifiable, Equatable {
   var id = UUID()
@@ -173,6 +181,12 @@ nonisolated struct Journal: Codable, Equatable {
   var alarmSound = AlarmSound.standard
   /// Seconds until an unanswered alarm rings again. Nil to ring once.
   var alarmRepeat: Int? = 60
+  /// Notifications from the system, which also arrive while KronPal is closed.
+  var notifications = false
+  var notifyTasks = true
+  /// Minutes before an event starts. Nil for none.
+  var notifyEvents: Int? = 10
+  var notifyDeadlines = true
   /// Opens picture in picture when the user switches to another app.
   var autoPip = true
   var inboxOrder = InboxOrder.newest
@@ -263,6 +277,7 @@ private struct TaskIndex {
         agendaCache = nil
       }
       if data.habits != oldValue.habits || data.habitLog != oldValue.habitLog { habitCache = nil }
+      noticesChanged = true
       if holdsSaving { isUnsaved = true } else { save() }
     }
   }
@@ -316,6 +331,10 @@ private struct TaskIndex {
   @ObservationIgnored var onReminder: () -> Void = {}
   /// The alarm waiting for an answer.
   var alarm: Alarm?
+  /// Something changed since the notifications were last compared with the plan.
+  @ObservationIgnored var noticesChanged = true
+  /// Hands all of them to the system again, such as after the user allowed them.
+  @ObservationIgnored var noticesReset = false
   @ObservationIgnored var alarmMemory = AlarmMemory()
   /// Runs with true each time the alarm rings, and with false when it is over.
   @ObservationIgnored var onAlarm: (Bool) -> Void = { _ in }

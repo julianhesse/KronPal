@@ -34,10 +34,17 @@ struct MyApp: App {
     initial.onReminder = { [weak initial] in
       if let sound = initial?.data.reminderSound { Feedback.play(sound) }
     }
+    #if os(macOS)
+      if initial.isSaved { SystemNotices.shared.start() }
+      let notifier = initial.isSaved ? Notifier(initial, SystemNotices.shared) : nil
+    #endif
     ticker = Timer.publish(every: 1, tolerance: 0.1, on: .main, in: .common)
       .autoconnect().sink { _ in
         initial.tick()
         initial.checkAlarm()
+        #if os(macOS)
+          notifier?.update()
+        #endif
       }
     initial.onAlarm = { [weak initial] ringing in
       guard let initial else { return }
@@ -55,6 +62,7 @@ struct MyApp: App {
         for: NSApplication.willTerminateNotification
       ).sink { _ in
         initial.quit()
+        notifier?.finish()
         initial.openFolder.finish()
       }
       calendarChanges = NotificationCenter.default.publisher(for: .EKEventStoreChanged)
@@ -71,7 +79,11 @@ struct MyApp: App {
         center.publisher(for: NSApplication.didResignActiveNotification)
           .sink { _ in FocusPip.shared.leftApp(initial) },
         center.publisher(for: NSApplication.didBecomeActiveNotification)
-          .sink { _ in FocusPip.shared.cameBack() },
+          .sink { _ in
+            FocusPip.shared.cameBack()
+            guard initial.hasUnsent else { return }
+            Task { @MainActor in await initial.refreshConnection() }
+          },
       ]
       Task { @MainActor in await initial.refreshConnection() }
       if initial.isSaved {

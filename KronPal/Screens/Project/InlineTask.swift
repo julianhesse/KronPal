@@ -375,7 +375,11 @@ private struct TaskChips: View {
         } label: {
           chip(
             task.deadline == nil ? "flag" : "flag.fill",
-            labels ? task.deadline?.formatted(.dateTime.month().day()) ?? "Deadline" : nil)
+            labels
+              ? task.deadline.map {
+                $0.formatted(.dateTime.month().day())
+                  + (store.dueTime(task).map { ", " + $0 } ?? "")
+              } ?? "Deadline" : nil)
         }.foregroundStyle(store.overdue(task) ? KP.urgent : store.color(task).ink)
           // Apple Reminders decides about the deadline of its tasks.
           .disabled(store.isSyncedReminder(task)).help("Deadline").accessibilityLabel("Deadline")

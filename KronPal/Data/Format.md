@@ -108,5 +108,6 @@ KronPal itself works with `kronpal.sqlite`, a normal SQLite database with the sa
 - `reminder_list_id` in `task`: the reminder's list on this Mac
 - `timer`: the running timer, with `task_id`, `step_id`, `planned_seconds`, `elapsed_seconds`, `running_since`, `away_since` and `device_id`
 - `calendar_cache`: a copy of your events from Apple Calendar
+- `event_detail`: more about those events, such as whether they are marked as free
 - `device_setting`: settings only for this Mac
 - `pending_change`: rows not yet sent to other devices

@@ -321,7 +321,11 @@ struct TaskPopover: View {
             if let reminder {
               Text("Deadline")
               Spacer()
-              Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+              Text(
+                reminder.deadline.map {
+                  $0.formatted(date: .abbreviated, time: .omitted)
+                    + (store.dueTime(reminder).map { ", " + $0 } ?? "")
+                } ?? "None")
             } else {
               Toggle("Deadline", isOn: $draft.due)
               Spacer()
@@ -530,6 +534,9 @@ struct EventPopover: View {
         Text(event.start.formatted(date: .long, time: .omitted))
         Text(
           event.allDay ? "All day" : KP.time(event.start) + " – " + KP.time(event.end))
+        if event.isFree, !event.allDay {
+          Text("Marked as free, so its time can be planned").foregroundStyle(.secondary)
+        }
         if !event.allDay, store.leaveTime(event) < event.start {
           Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
         }

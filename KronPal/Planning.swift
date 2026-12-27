@@ -45,6 +45,13 @@ enum AgendaItem: Identifiable {
     }
   }
 }
+extension AgendaItem {
+  /// False for what only informs about a day, so that other things can be planned at the same time.
+  var takesTime: Bool {
+    if case .event(let event) = self { return !event.allDay && !event.isFree }
+    return true
+  }
+}
 struct AgendaCache {
   let all: [AgendaItem]
   let days: [Date: [AgendaItem]]
@@ -126,7 +133,10 @@ extension Store {
       else { return nil }
       return task
     }
-    // A step inside its parent's block is part of the same plan.
+    return withoutSteps(open)
+  }
+  /// A step inside its parent's block is part of the same plan.
+  func withoutSteps(_ open: [WorkItem]) -> [WorkItem] {
     let blocks = Dictionary(
       open.map { ($0.id, AgendaItem.task($0)) }, uniquingKeysWith: { first, _ in first })
     return open.filter { task in
@@ -188,7 +198,8 @@ extension Store {
     var seconds: Double = 0
     var counted = begin
     for item in agenda(on: date) where item.id != id {
-      if case .event(let e) = item, e.kind == .rest || e.allDay { continue }
+      if !item.takesTime { continue }
+      if case .event(let e) = item, e.kind == .rest { continue }
       let until = min(item.end, end)
       guard until > counted else { continue }
       seconds += until.timeIntervalSince(max(item.start, counted))

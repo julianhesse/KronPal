@@ -95,12 +95,19 @@ import XCTest
     journal.reminderSound = try XCTUnwrap(ReminderSound.allCases.last)
     journal.alarmSound = .prism
     journal.autoPip = false
+    journal.notifications = true
+    journal.notifyTasks = false
+    journal.notifyDeadlines = false
     journal.inboxOrder = .deadline
     let format = DateFormat(.current)
     for delay in [nil, 300] {
       journal.alarmRepeat = delay
+      journal.notifyEvents = delay == nil ? nil : 0
       XCTAssertEqual(Journal(journal.rows(format), format), journal)
     }
+    // Newer than the files read below.
+    (journal.notifications, journal.notifyTasks, journal.notifyDeadlines) = (false, true, true)
+    journal.notifyEvents = 10
     // Kept by each device for itself.
     journal.dragScrollSpeed = 1.75
     journal.sync.excluded = ["work"]

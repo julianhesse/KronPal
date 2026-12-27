@@ -34,16 +34,24 @@ final class FakeCalendarService: CalendarService {
       repeating
     )
   }
-  func setCompleted(_ id: String, _ done: Bool) { completions[id] = done }
+  var failure: Error?
+  func setCompleted(_ id: String, _ done: Bool) throws {
+    if let failure { throw failure }
+    completions[id] = done
+  }
 }
 enum CalendarFailure: LocalizedError {
   case denied(SyncKind)
   case missing, unavailable
+  /// Completed or reopened here, but not in Apple Reminders yet.
+  case unsent(String)
   var errorDescription: String? {
     switch self {
     case .denied(let kind):
       "Allow \(kind == .calendar ? "Calendar" : "Reminders") access in System Settings under Privacy & Security, then try again."
     case .missing: "The linked reminder could not be found."
+    case .unsent(let title):
+      "“\(title)” could not be updated in Apple Reminders. KronPal keeps your change and tries again."
     case .unavailable: "Reminders could not be read. Nothing was changed. Please try again."
     }
   }
@@ -56,6 +64,7 @@ enum CalendarFailure: LocalizedError {
     let start: Date, end: Date
     let allDay: Bool
     let calendar: String?
+    let details: EventDetails
   }
   nonisolated private struct RawReminder: Sendable {
     let title: String, id: String
@@ -82,10 +91,11 @@ enum CalendarFailure: LocalizedError {
       let events = await Task.detached {
         box.store.events(
           matching: box.store.predicateForEvents(withStart: from, end: to, calendars: nil)
-        ).map {
+        ).filter { !Self.isOff($0) }.map {
           RawEvent(
             title: $0.title ?? "Event", id: $0.calendarItemIdentifier, start: $0.startDate,
-            end: $0.endDate, allDay: $0.isAllDay, calendar: $0.calendar?.calendarIdentifier)
+            end: $0.endDate, allDay: $0.isAllDay, calendar: $0.calendar?.calendarIdentifier,
+            details: EventDetails(isFree: $0.availability == .free ? true : nil))
         }
       }.value
       return (
@@ -94,9 +104,16 @@ enum CalendarFailure: LocalizedError {
           Appointment(
             title: $0.title, start: $0.start,
             duration: Int($0.end.timeIntervalSince($0.start) / 60),
-            allDay: $0.allDay, externalID: $0.id, calendarID: $0.calendar)
+            allDay: $0.allDay, externalID: $0.id, calendarID: $0.calendar, details: $0.details)
         }
       )
+    }
+    /// Canceled, or an invitation the user declined. Apple Calendar hides those as well.
+    nonisolated private static func isOff(_ event: EKEvent) -> Bool {
+      event.status == .canceled
+        || event.hasAttendees
+          && event.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined }
+            == true
     }
     func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>) {
       guard try await store.requestFullAccessToReminders() else {

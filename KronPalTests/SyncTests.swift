@@ -91,6 +91,81 @@ import XCTest
     XCTAssertEqual(fake.completions["Milk"], true)
   }
 
+  func testFailedCompletionIsKeptAndSentAgain() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    XCTAssertNotNil(store.errorMessage)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    XCTAssertNotNil(store.errorMessage, "Still not in Apple Reminders")
+    XCTAssertTrue(store.hasUnsent)
+    fake.failure = nil
+    await store.refreshConnection()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    XCTAssertNil(store.errorMessage)
+    XCTAssertFalse(store.hasUnsent)
+    // From now on Apple Reminders decides again.
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+  }
+
+  func testFailedCompletionDoesNotFinishTheNextRound() async throws {
+    let (store, fake) = make()
+    fake.repeating = ["Milk"]
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    // Completed on the phone in the meantime.
+    fake.failure = nil
+    fake.reminders[0].deadline = store.day(7)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertFalse(store.hasUnsent)
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(7))
+  }
+
+  func testFreeEventsLeaveTheirTimeOpen() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "kronpal.sqlite")
+    let fake = FakeCalendarService()
+    let store = Store(file: file, service: fake)
+    let start = store.day(1) + 12 * 3600
+    fake.sources = [work]
+    fake.events = [
+      Appointment(
+        title: "Birthday", start: start, duration: 60, externalID: "a", calendarID: "work",
+        details: EventDetails(isFree: true))
+    ]
+    await store.connect(.calendar)
+    XCTAssertTrue(store.isFree(start, 30))
+    XCTAssertEqual(store.capacity(on: start).minutes, 0)
+    XCTAssertEqual(store.free(on: start).count, 1)
+    store.database?.close()
+    let again = Store(file: file, service: fake)
+    XCTAssertEqual(again.data.events, store.data.events)
+    fake.events[0].details = nil
+    await again.refreshConnection()
+    XCTAssertFalse(again.isFree(start, 30))
+    XCTAssertEqual(again.capacity(on: start).minutes, 60)
+  }
+
+  func testDueTimesAreShown() {
+    let (store, _) = make()
+    let day = store.addTask("Day", deadline: store.day(1))
+    let time = store.addTask("Time", deadline: store.day(1) + 15 * 3600)
+    XCTAssertNil(store.dueTime(day))
+    XCTAssertEqual(store.dueTime(time), "15:00")
+    XCTAssertEqual(store.deadlineLabel(time)?.hasSuffix(", 15:00"), true)
+  }
+
   func testReturningReminderBringsItsNewTitle() async throws {
     let (store, fake) = make()
     await store.connect(.reminders)

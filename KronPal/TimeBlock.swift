@@ -94,7 +94,7 @@ extension Store {
         result.append(DateInterval(start: cursor, end: end))
       }
     }
-    for item in agenda(on: date) where item.id != id && !item.allDay {
+    for item in agenda(on: date) where item.id != id && item.takesTime {
       add(until: min(item.start, close))
       cursor = max(cursor, item.end)
     }
@@ -171,7 +171,7 @@ extension Store {
     var cursor = max(block.start, now)
     for item in agenda where item.end > cursor && item.start < block.end && item.id != id {
       if case .block = item { continue }
-      if case .event(let event) = item, event.allDay { continue }
+      guard item.takesTime else { continue }
       if item.start > cursor,
         let start = fit(minutes, in: DateInterval(start: cursor, end: item.start))
       {
@@ -185,7 +185,7 @@ extension Store {
   func isFree(_ start: Date, _ minutes: Int, except id: UUID? = nil) -> Bool {
     let end = start.addingTimeInterval(Double(minutes) * 60)
     return !(agenda(on: start) + agenda(on: end)).contains {
-      $0.id != id && !$0.allDay && $0.start < end && $0.end > start
+      $0.id != id && $0.takesTime && $0.start < end && $0.end > start
     }
   }
 }

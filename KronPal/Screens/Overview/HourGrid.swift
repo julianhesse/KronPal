@@ -453,7 +453,7 @@ private struct DayColumn: View {
       .accessibilityAction(named: store.ticked(task) ? "Reopen" : "Complete", toggle)
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
-      EventButton(event: event) { label }.help(item.label + " · " + range)
+      EventButton(event: event) { label }.opacity(event.isFree ? 0.6 : 1).help(item.label + " · " + range)
     case .block(let block, let name):
       // Moves and resizes like a task.
       let stand = WorkItem(
