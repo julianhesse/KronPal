@@ -72,7 +72,7 @@ struct ProjectPanel: View {
     Text(text).font(.system(size: 13)).foregroundStyle(KP.secondary)
   }
   var pace: String {
-    let summary = store.progress(project)
+    let summary = store.progress(project, without: store.draftID)
     guard let date = project.deadline, let pace = summary.pace else {
       return "Set a deadline to see your daily pace."
     }

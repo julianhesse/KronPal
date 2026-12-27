@@ -24,7 +24,7 @@ import SwiftUI
           Toggle("Allow AI apps to use KronPal", isOn: $store.data.assistant.enabled)
         } footer: {
           Text(
-            "Connected AI apps can read your projects, tasks and free time, and add or schedule "
+            "Connected AI apps can read your projects, tasks, tags and free time, and add or schedule "
               + "tasks while KronPal is open. They cannot delete anything. What they read may be "
               + "sent to the company behind the AI."
           ).foregroundStyle(.secondary)
@@ -34,6 +34,12 @@ import SwiftUI
             Toggle("Share event names", isOn: $store.data.assistant.eventNames)
           } footer: {
             Text("When this is off, AI apps only see when you are busy.")
+              .foregroundStyle(.secondary)
+          }
+          Section {
+            Toggle("Share task notes", isOn: $store.data.assistant.taskNotes)
+          } footer: {
+            Text("When this is off, AI apps only see which tasks have notes, but not the text.")
               .foregroundStyle(.secondary)
           }
           Section {

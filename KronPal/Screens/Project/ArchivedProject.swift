@@ -24,7 +24,7 @@ struct ArchivedProject: View {
             Text("Notes").font(.system(size: 16)).padding(.top, 16).padding(.leading, 10)
               .accessibilityAddTraits(.isHeader)
             ForEach(notes) { note in
-              Text(note.text).font(.system(size: 14)).textSelection(.enabled)
+              LinkedText(note.text).font(.system(size: 14)).textSelection(.enabled)
                 .padding(.horizontal, 10).padding(.vertical, 4)
             }
           }
@@ -81,12 +81,21 @@ struct ArchivedGroup: View {
   }
   private func row(_ task: WorkItem) -> some View {
     let spent = Int(store.invested(task.id) / 60)
-    return HStack(spacing: 8) {
-      Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
-        .foregroundStyle(KP.secondary).accessibilityLabel(task.done ? "Done" : "Open")
-      Text(task.title).lineLimit(1).help(task.title)
-      Spacer(minLength: 4)
-      if spent > 0 { Text(KP.duration(spent)).foregroundStyle(KP.secondary) }
-    }.font(.system(size: 14)).frame(height: 28).accessibilityElement(children: .combine)
+    return VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        Image(systemName: task.done ? "checkmark.circle.fill" : "circle")
+          .foregroundStyle(KP.secondary).accessibilityLabel(task.done ? "Done" : "Open")
+        Text(task.title).lineLimit(1).help(task.title)
+        Spacer(minLength: 4)
+        if spent > 0 { Text(KP.duration(spent)).foregroundStyle(KP.secondary) }
+      }.font(.system(size: 14)).frame(height: 28).accessibilityElement(children: .combine)
+      if !task.notes.isEmpty || !task.tags.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
+          if !task.notes.isEmpty { LinkedText(task.notes).textSelection(.enabled) }
+          if !task.tags.isEmpty { Text(task.tags.map { "#" + $0 }.joined(separator: "  ")) }
+        }.font(.system(size: 13)).foregroundStyle(KP.secondary)
+          .fixedSize(horizontal: false, vertical: true).padding(.leading, 26).padding(.bottom, 6)
+      }
+    }
   }
 }

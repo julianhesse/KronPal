@@ -94,6 +94,7 @@ struct MyApp: App {
         width: 1440, height: 900
       ).commands {
         UndoCommands(store: store)
+        SearchCommands(store: store)
         PipCommands(store: store)
       }
       Settings { Preferences().environment(store).preferredColorScheme(.dark) }

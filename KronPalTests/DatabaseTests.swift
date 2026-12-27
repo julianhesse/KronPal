@@ -96,6 +96,7 @@ import XCTest
     journal.alarmSound = .prism
     journal.autoPip = false
     journal.inboxOrder = .deadline
+    journal.searchOrder = .project
     let format = DateFormat(.current)
     for delay in [nil, 300] {
       journal.alarmRepeat = delay
@@ -106,6 +107,7 @@ import XCTest
     journal.sync.excluded = ["work"]
     journal.sync.colors = ["home": .red]
     journal.inboxOrder = .newest
+    journal.searchOrder = .match
     XCTAssertEqual(try read(json(journal)), journal)
 
     var old = try json(journal)
@@ -422,7 +424,7 @@ import XCTest
     store.addTask("Kept")
     let file = folder.appending(path: "bad.json")
     for (text, problem) in [
-      ("[]", "not a KronPal file"), (#"{"format":"kronpal","version":2}"#, "newer version"),
+      ("[]", "not a KronPal file"), (#"{"format":"kronpal","version":3}"#, "newer version"),
       (#"{"format":"kronpal","version":1,"task":[{}]}"#, "title"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","done":"yes"}]}"#, "done"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","deadline":"soon"}]}"#, "soon"),

@@ -35,6 +35,21 @@ nonisolated struct SyncSettings: Codable, Equatable {
 nonisolated extension WorkItem {
   /// Each device imports reminders itself, so a reminder has to become the same task on all of them.
   static func id(reminder key: String) -> UUID { UUID(stable: "reminder:" + key) }
+
+  /// What Apple Reminders decides about.
+  fileprivate mutating func takeOver(_ reminder: WorkItem) {
+    title = reminder.title
+    deadline = reminder.deadline
+    // Completed here, Reminders notes a slightly different time. Any other time means that it was
+    // reopened and finished again.
+    let isSame =
+      if let completed, let other = reminder.completed {
+        abs(completed.timeIntervalSince(other)) < 60
+      } else {
+        completed != nil
+      }
+    if reminder.done != done || !isSame { setDone(reminder.done, at: reminder.completed) }
+  }
 }
 
 nonisolated extension Journal {
@@ -79,7 +94,8 @@ nonisolated extension Journal {
       log.map(\.taskID) + tasks.compactMap(\.parentID) + [session?.taskID].compactMap { $0 })
     tasks.removeAll {
       $0.reminderID != nil && $0.start == nil && $0.projectID == nil && $0.parentID == nil
-        && $0.estimate == WorkItem.defaultEstimate && !used.contains($0.id) && isUnwanted($0)
+        && $0.estimate == WorkItem.defaultEstimate && $0.notes.isEmpty && $0.tags.isEmpty
+        && !$0.important && !used.contains($0.id) && isUnwanted($0)
     }
   }
 }
@@ -110,6 +126,7 @@ extension Store {
     errorMessage = failure?.localizedDescription
   }
   func disconnect(_ kind: SyncKind) {
+    finishDetails()
     var copy = data
     copy.sync.enabled.remove(kind)
     copy.removeUnsynced()
@@ -117,6 +134,7 @@ extension Store {
   }
   /// Turning a source off takes effect right away. Turning it on needs a refresh to load its items.
   func setSynced(_ source: SyncSource, _ on: Bool) {
+    finishDetails()
     var copy = data
     if on { copy.sync.excluded.remove(source.id) } else { copy.sync.excluded.insert(source.id) }
     copy.removeUnsynced()
@@ -175,6 +193,9 @@ extension Store {
     _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String],
     _ repeating: Set<String>
   ) {
+    // What is being typed about a reminder can be all that keeps it. Other changes in Apple's apps
+    // do not interrupt the typing.
+    if removesReminder(besides: reminders) { finishDetails() }
     var renamed = data
     let replaced = renamed.renameReminders(ids)
     // Reminders missing here can still be on their way to this device. Only one that was here
@@ -216,9 +237,7 @@ extension Store {
         // Reminders can move between lists, so this is kept up to date even for excluded ones.
         copy.tasks[i].listID = item.listID
         guard wanted(item) else { continue }
-        copy.tasks[i].title = item.title
-        copy.tasks[i].done = item.done
-        copy.tasks[i].deadline = item.deadline
+        copy.tasks[i].takeOver(item)
       } else if let id = item.reminderID, wanted(item), !item.done,
         !copy.hiddenReminders.contains(id)
       {
@@ -229,9 +248,7 @@ extension Store {
           linked[id] = i
           copy.tasks[i].reminderID = id
           copy.tasks[i].listID = item.listID
-          copy.tasks[i].title = item.title
-          copy.tasks[i].done = item.done
-          copy.tasks[i].deadline = item.deadline
+          copy.tasks[i].takeOver(item)
         } else {
           (linked[id], indices[item.id]) = (copy.tasks.count, copy.tasks.count)
           copy.tasks.append(item)
@@ -251,6 +268,18 @@ extension Store {
     copy.startOver(renewed, now: now)
     copy.forgetFinishedCountdowns()
     data = copy
+  }
+  /// Whether a reminder shown here was deleted or moved to a list that is not synced.
+  private func removesReminder(besides reminders: [WorkItem]) -> Bool {
+    let lists = Dictionary(
+      reminders.map { ($0.reminderID, $0.listID) }, uniquingKeysWith: { first, _ in first })
+    let before = data.sync.reminderIDs.map { Set($0.values) }
+    return data.tasks.contains { task in
+      guard let id = task.reminderID, isSyncedReminder(task) else { return false }
+      // One that was never here can still be on its way.
+      guard let list = lists[id] else { return before?.contains(id) != false }
+      return !data.sync.includes(.reminders, list)
+    }
   }
   /// Tasks of repeating reminders that were completed and are open again for the next time, as Apple
   /// keeps using the same reminder.
@@ -298,7 +327,7 @@ nonisolated extension Journal {
     for i in tasks.indices where below.contains(tasks[i].id) {
       // Subtasks can be reminders of their own.
       guard ids.contains(tasks[i].id) || tasks[i].done && tasks[i].reminderID == nil else { continue }
-      tasks[i].done = false
+      tasks[i].setDone(false)
       tasks[i].start = nil
       tasks[i].duration = nil
       tasks[i].touched = now

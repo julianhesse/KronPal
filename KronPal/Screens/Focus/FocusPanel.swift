@@ -73,6 +73,7 @@ struct FocusPanel: View {
                 task: task, subtitle: store.project(task.projectID)?.name ?? "Inbox",
                 trailing: KP.duration(mins) + (store.remaining < 0 ? " over" : " left")
               ).help(task.title)
+              FocusNotes(task: task).id(task.id)
               if !store.children(task.id).isEmpty {
                 FocusChildren(parent: task.id, depth: 0)
                   .padding(.leading, 20).overlay(alignment: .leading) { KP.control.frame(width: 2) }

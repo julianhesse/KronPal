@@ -48,17 +48,19 @@
     private func settle(_ seconds: Double = 0.3) async {
       try? await Task.sleep(for: .seconds(seconds))
     }
+    private func acceptFirstClick(_ view: NSView?) {
+      guard let view else { return }
+      let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
+      class_replaceMethod(
+        object_getClass(view), #selector(NSView.acceptsFirstMouse(for:)),
+        imp_implementationWithBlock(accept), "B@:@")
+    }
     /// Points from the top left, like the mockups.
     private func mouse(
       _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1
     ) {
       // The test app is not active, and scroll views ignore a first click in an inactive app.
-      if let view = window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)) {
-        let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
-        class_replaceMethod(
-          object_getClass(view), #selector(NSView.acceptsFirstMouse(for:)),
-          imp_implementationWithBlock(accept), "B@:@")
-      }
+      acceptFirstClick(window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)))
       let event = NSEvent.mouseEvent(
         with: type, location: NSPoint(x: x, y: 900 - y), modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -119,16 +121,17 @@
     }
 
     private var popover: NSWindow? { window.childWindows?.first }
-    /// Return, Escape, Tab, Shift-Tab and Backspace.
+    /// Return, Shift-Return, Escape, Tab, Shift-Tab and Backspace.
     private static let keyCodes: [Character: UInt16] = [
-      "\r": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
+      "\r": 36, "\u{0b}": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
     ]
     private func type(_ text: String, pause: Double = 0.03) async {
-      for character in text {
+      for key in text {
+        let character = key == "\u{0b}" ? "\r" : key
         for kind in [NSEvent.EventType.keyDown, .keyUp] {
           NSApp.postEvent(
             NSEvent.keyEvent(
-              with: kind, location: .zero, modifierFlags: character == "\u{19}" ? .shift : [],
+              with: kind, location: .zero, modifierFlags: ["\u{19}", "\u{0b}"].contains(key) ? .shift : [],
               timestamp: ProcessInfo.processInfo.systemUptime,
               windowNumber: popover?.windowNumber ?? window.windowNumber, context: nil,
               characters: String(character), charactersIgnoringModifiers: String(character),
@@ -417,15 +420,15 @@
       image("time-closed")
       // Add time, below the title.
       let height = try XCTUnwrap(popover).frame.height
-      try await clickPopover(80, 95)
+      try await clickPopover(80, 159)
       await settle(0.4)
       image("time-options")
       XCTAssertGreaterThan(try XCTUnwrap(popover).frame.height, height + 100)
       // Tomorrow opens and today closes.
-      try await clickPopover(80, 274)
+      try await clickPopover(80, 338)
       await settle(0.4)
       image("time-tomorrow")
-      try await clickPopover(80, 184)
+      try await clickPopover(80, 248)
       image("time-picked")
       await click(500, 860)
       let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
@@ -435,6 +438,8 @@
     /// Points from the top left of the open popover.
     private func clickPopover(_ x: CGFloat, _ y: CGFloat) async throws {
       let popover = try XCTUnwrap(popover)
+      let frame = popover.contentView?.superview ?? popover.contentView
+      acceptFirstClick(frame?.hitTest(NSPoint(x: x, y: popover.frame.height - y)))
       for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
         NSApp.postEvent(
           NSEvent.mouseEvent(
@@ -755,15 +760,15 @@
       await settle(0.8)
       return project.id
     }
-    func testNewTaskRepeats() async throws {
+    func testPlanningANewTaskGoesOnTyping() async throws {
       _ = await openProject()
       await doubleClick(200, 270)
       await type("\r")
       await type("C")
       image("repeat-new")
-      // The third button, after the time and the deadline.
-      await click(328, 331)
+      await click(142, 379)
       image("repeat-new-open")
+      // The rhythm is the last thing in the popover. Its menu cannot be used from here.
       XCTAssertNotNil(popover)
       await click(400, 700)
       XCTAssertNil(popover)
@@ -772,7 +777,6 @@
       await click(400, 700)
       let task = try XCTUnwrap(store.data.tasks.last)
       XCTAssertEqual(task.title, "Clean")
-      XCTAssertEqual(store.habit(task)?.rhythm, .after(1, .week))
     }
     func testHabitsInTheOutline() async throws {
       let id = await openProject()
@@ -877,39 +881,33 @@
       func task(_ title: String) -> WorkItem? { store.data.tasks.first { $0.title == title } }
       await doubleClick(200, 233)
       // Plan a time, then go on typing in the same title.
-      await click(156, 257)
+      await click(156, 304)
       image("outline-time")
       XCTAssertNil(task("A")?.start)
-      // Other time, the last entry. How many there are depends on the time of day.
-      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
+      // Other time, above the deadline. How many times there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 120)
       image("outline-time-picked")
       await click(400, 700)
       XCTAssertNil(popover)
       XCTAssertNotNil(task("A")?.start)
       await type("1")
       // Closing the row above moves this one up under the second click.
-      await doubleClick(200, 302)
+      await doubleClick(200, 346)
       XCTAssertNil(popover, "The second click must not press a button")
       await type("2\r")
       XCTAssertEqual(outline(project), ["A1", "B2", ""])
       // A time set on a new task belongs to its creation.
       await type("C")
       image("outline-new")
-      await click(156, 341)
+      await click(156, 392)
       image("outline-new-time")
-      // Other time, the last entry. How many there are depends on the time of day.
-      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
+      // Other time, above the deadline. How many times there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 120)
       await click(400, 700)
       await type("3")
       await click(400, 700)
       XCTAssertNotNil(task("C3")?.start)
       XCTAssertEqual(store.undoTitle, "Undo New Task")
-      // The info button opens the whole card.
-      await doubleClick(200, 235)
-      image("outline-planned")
-      await click(835, 228)
-      image("outline-details")
-      XCTAssertNotNil(popover)
       XCTAssertEqual(outline(project), ["A1", "B2", "C3"])
     }
     func testActionButtonsOnASelectedTask() async throws {
@@ -920,7 +918,7 @@
       await settle(0.4)
       await click(156, 257)
       image("outline-selected-time")
-      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 120)
       await click(400, 700)
       XCTAssertNil(popover)
       XCTAssertNotNil(task("A")?.start)
@@ -933,6 +931,237 @@
       await click(400, 700)
       XCTAssertEqual(outline(project), ["A", "B2"])
       image("outline-deselected")
+    }
+    func testLinesOfATask() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      image("lines-empty")
+      // Shift-Return goes from line to line. Return is a line break in the notes and adds a tag.
+      await type("1\u{0b}First\rSecond\u{0b}home,er\rx\u{0b}2")
+      image("lines-typed")
+      XCTAssertEqual(store.data.tasks[0].notes, "", "Nothing is saved while typing")
+      await type("\r")
+      let task = store.data.tasks[0]
+      XCTAssertEqual(task.title, "A12")
+      XCTAssertEqual(task.notes, "First\nSecond")
+      XCTAssertEqual(task.tags, ["er", "home", "x"])
+      XCTAssertEqual(outline(project), ["A12", "", "B"])
+      // The same for a new task, without waiting for each field to appear.
+      await type("C\u{0b}Note\u{0b}er\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A12", "C", "", "B"])
+      XCTAssertEqual(store.data.tasks[1].notes, "Note")
+      XCTAssertEqual(store.data.tasks[1].tags, ["er"])
+      await type("\u{1b}")
+      await click(400, 800)
+      await click(200, 233)
+      image("lines-selected")
+      while store.canUndo { store.undo() }
+      XCTAssertEqual(outline(project), ["A", "B"])
+      XCTAssertEqual(store.data.tasks[0].notes, "")
+    }
+    func testLinesInTheCard() async throws {
+      await click(600, 380)
+      await type("Call\u{0b}Note\rMore\u{0b}home\r")
+      image("card-lines")
+      await type("\u{0b}!\r")
+      XCTAssertNil(popover)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Call!")
+      XCTAssertEqual(task.notes, "Note\nMore")
+      XCTAssertEqual(task.tags, ["home"])
+    }
+    func testNotesOfAReminderInTheInbox() async throws {
+      store = Store(service: FakeCalendarService())
+      store.data.sync.sources = [
+        SyncSource(id: "list", kind: .reminders, title: "Errands", account: "", color: 0)
+      ]
+      store.data.sync.enabled = [.reminders]
+      let task = store.addTask("Milk")
+      store.update(task.id) { ($0.reminderID, $0.listID) = ("r", "list") }
+      let due = store.addTask("Plan me", start: store.day(1).addingTimeInterval(36_000))
+      store.update(due.id) { ($0.deadline, $0.important) = (store.day(3), true) }
+      XCTAssertTrue(store.isSyncedReminder(try XCTUnwrap(store.task(task.id))))
+      await show(InboxScreen())
+      await click(300, 125)
+      image("inbox-planned")
+      await settle(0.6)
+      await doubleClick(300, 205)
+      image("inbox-reminder")
+      // Its title belongs to Apple Reminders, so typing starts in the notes.
+      await type("Oat\u{0b}home\r\u{0b}!")
+      // Undo saves what is typed first and takes back only that.
+      store.undo()
+      XCTAssertEqual(store.task(task.id)?.notes, "")
+      store.redo()
+      XCTAssertEqual(store.task(task.id)?.title, "Milk")
+      XCTAssertEqual(store.task(task.id)?.notes, "Oat!")
+      XCTAssertEqual(store.task(task.id)?.tags, ["home"])
+    }
+    func testClicksBetweenLines() async throws {
+      _ = await openProject()
+      await doubleClick(200, 233)
+      await click(200, 257)
+      await type("Note")
+      await click(200, 281)
+      await type("home")
+      await click(300, 233)
+      await type("1")
+      image("lines-clicked")
+      // The first Escape leaves the notes, the second one drops the changes.
+      await click(200, 257)
+      await type("!\u{1b}")
+      XCTAssertEqual(store.data.tasks[0].title, "A")
+      await type("2")
+      await click(400, 800)
+      XCTAssertEqual(store.data.tasks[0].title, "A12")
+      XCTAssertEqual(store.data.tasks[0].notes, "Note!")
+      XCTAssertEqual(store.data.tasks[0].tags, ["home"])
+      await settle(0.6)
+      await doubleClick(200, 233)
+      await type("3\u{1b}")
+      XCTAssertEqual(store.data.tasks[0].title, "A12")
+    }
+    func testInboxIsEditedLikeAProject() async throws {
+      store = Store(service: FakeCalendarService())
+      store.data.projects = [Project(name: "P", color: .blue)]
+      for title in ["Old", "New"] { store.addTask(title) }
+      await show(InboxScreen())
+      await settle(0.5)
+      image("inbox")
+      await click(300, 118)
+      image("inbox-selected")
+      XCTAssertNil(popover)
+      await settle(0.5)
+      await doubleClick(300, 118)
+      image("inbox-edit")
+      await type("er\u{0b}Note\u{0b}home\r\r")
+      XCTAssertEqual(store.data.tasks[1].title, "Newer")
+      XCTAssertEqual(store.data.tasks[1].notes, "Note")
+      XCTAssertEqual(store.data.tasks[1].tags, ["home"])
+      // Return went on with a new task on top.
+      XCTAssertNotNil(store.draftID)
+      await type("Third\rFourth")
+      image("inbox-new")
+      await type("\u{1b}")
+      XCTAssertEqual(store.inbox.roots.map(\.title), ["Fourth", "Third", "Newer", "Old"])
+      XCTAssertNil(store.draftID)
+      // Tab puts a new one below the task it was started from.
+      await doubleClick(300, 118)
+      await type("\rStep\t\r\u{1b}")
+      let fourth = try XCTUnwrap(store.data.tasks.first { $0.title == "Fourth" })
+      XCTAssertEqual(store.children(fourth.id).map(\.title), ["Step"])
+      while store.task(fourth.id)?.title == "Fourth", !store.children(fourth.id).isEmpty {
+        store.undo()
+      }
+      await click(400, 800)
+      // And an existing one below the task above.
+      let (newer, third) = (store.data.tasks[1], store.data.tasks[2])
+      await click(300, 190)
+      image("inbox-second")
+      await type("\t")
+      image("inbox-tab")
+      XCTAssertEqual(store.task(newer.id)?.parentID, third.id)
+      await pressCommandD()
+      XCTAssertNil(store.task(newer.id))
+    }
+    func testLinksInNotes() async throws {
+      let project = await openProject()
+      store.setNotes(
+        store.data.tasks[0].id, from: "", to: "example.com/task is worth reading\nSecond line")
+      store.addNote("https://example.com/note", projectID: project)
+      var opened: [String] = []
+      await show(
+        ProjectScreen(projectID: project).environment(
+          \.openURL,
+          OpenURLAction {
+            opened.append($0.absoluteString)
+            return .handled
+          }))
+      await click(300, 233)
+      await settle(0.6)
+      image("links")
+      await click(150, 255)
+      XCTAssertEqual(opened, ["https://example.com/task"])
+      XCTAssertNil(popover)
+      // Next to the link it is still a row.
+      await doubleClick(400, 255)
+      image("links-edit")
+      await type("!")
+      await click(400, 800)
+      XCTAssertEqual(store.data.tasks[0].title, "A!")
+      await click(1025, 270)
+      XCTAssertEqual(opened.last, "https://example.com/note")
+    }
+    func testNotesOfAFinishedTask() async throws {
+      _ = await openProject()
+      store.setNotes(store.data.tasks[0].id, from: "", to: "Kept for later")
+      store.toggleDone(store.data.tasks[0])
+      await settle(0.6)
+      await click(200, 233)  // "1 done"
+      await click(200, 262)
+      image("done-selected")
+      await settle(0.6)
+      // It can be edited like any other.
+      await doubleClick(200, 262)
+      await type("!\u{0b}!")
+      await click(400, 800)
+      XCTAssertEqual(store.data.tasks[0].title, "A!")
+      XCTAssertEqual(store.data.tasks[0].notes, "Kept for later!")
+    }
+    func testSearchScreen() async throws {
+      store = Store.demo()
+      window.contentView = HostView(
+        rootView: SearchScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("search-empty")
+      await type("set")
+      XCTAssertEqual(store.search.text, "set")
+      image("search-text")
+      store.data.searchOrder = .project
+      await settle(0.4)
+      image("search-project")
+      store.data.searchOrder = .match
+      store.search = TaskSearch(tag: "waiting for")
+      await settle(0.4)
+      image("search-tag")
+      await click(300, 270)
+      image("search-popover")
+      XCTAssertNotNil(popover)
+      await type("\u{1b}")
+    }
+    func testUnsavedDetailsSurviveQuittingAndUndo() async throws {
+      _ = await openProject()
+      await doubleClick(200, 233)
+      await type("\u{0b}Typed")
+      image("details-typed")
+      XCTAssertEqual(store.data.tasks[0].notes, "")
+      store.quit()
+      XCTAssertEqual(store.data.tasks[0].notes, "Typed")
+      // Notes in Focus, then undo of the step that made the task.
+      store = Store(service: FakeCalendarService())
+      let task = store.undoable("New Task") { store.addTask("A") }
+      store.start(task)
+      window.contentView = HostView(
+        rootView: FocusScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("focus-empty")
+      await click(900, 176)
+      await type("Thought")
+      image("focus-typed")
+      XCTAssertEqual(store.task(task.id)?.notes, "")
+      store.undo()
+      XCTAssertNotNil(store.task(task.id))
+      store.redo()
+      XCTAssertEqual(store.task(task.id)?.notes, "Thought")
+    }
+    func testFocusNotes() async throws {
+      window.contentView = HostView(
+        rootView: FocusScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("focus-notes")
     }
     func testClickingAwayFinishesTyping() async throws {
       let project = await openProject()

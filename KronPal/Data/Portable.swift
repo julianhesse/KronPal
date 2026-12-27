@@ -3,7 +3,7 @@ import Foundation
 /// `kronpal.json`: everything the user has in KronPal, in one documented file. It has the same
 /// tables and fields as the database.
 nonisolated enum Portable {
-  static let version = 1
+  static let version = 2
 
   static func encode(_ journal: Journal, _ format: DateFormat) throws -> Data {
     let rows = journal.rows(format)
@@ -37,6 +37,9 @@ nonisolated enum Portable {
     guard file["format"] as? String == "kronpal" else {
       guard var journal = try? JSONDecoder().decode(Journal.self, from: data) else {
         throw DataError("This is not a KronPal file.")
+      }
+      for tag in journal.tasks.flatMap(\.tags) where tag.count > Tag.longest {
+        throw DataError("The tag “\(tag)” is longer than \(Tag.longest) characters.")
       }
       journal.session = nil
       journal.repair()
@@ -72,6 +75,7 @@ nonisolated enum Portable {
     }
     try check("task_group", "project_id", projects, "project")
     try check("time_block", "project_id", projects, "project")
+    try check("task_tag", "task_id", tasks, "task")
     try check("habit", "task_id", tasks, "task")
     try check("habit_entry", "task_id", tasks, "task")
     var repeating = Set<UUID>()
@@ -86,6 +90,7 @@ nonisolated enum Portable {
 
   private static let required = [
     "project": ["name"], "task_group": ["name", "project_id"], "task": ["title"], "note": ["text"],
+    "task_tag": ["task_id", "name"],
     "event": ["title", "start", "minutes"],
     "time_block": ["project_id", "start", "minutes"], "time_entry": ["task_id", "day", "seconds"],
     "habit": ["task_id", "since"], "habit_entry": ["task_id", "day"],
@@ -122,11 +127,14 @@ nonisolated enum Portable {
       if let text = value.text {
         let isValid =
           switch column.name {
-          case "planned_start", "start", "started_at", "last_touched", "archived_at":
+          case "planned_start", "start", "started_at", "last_touched", "completed_at",
+            "archived_at":
             DateFormat.instant(text) != nil
           case "since": Day(text) != nil
           case "day" where table.name == "habit_entry": Day(text) != nil
           case "deadline", "day": format.local(text) != nil
+          case "name" where table.name == "task_tag":
+            (Tag.clean(text)?.count).map { $0 <= Tag.longest } == true
           case "unit": Rhythm.Unit(rawValue: text) != nil
           case "weekdays": Rhythm.days(text) != nil
           case "project_id", "group_id", "parent_id", "task_id": UUID(uuidString: text) != nil
@@ -218,6 +226,10 @@ nonisolated struct OpenFiles {
       for task in tasks {
         text += String(repeating: "  ", count: depth) + "- [\(task.done ? "x" : " ")] "
         text += line(task.title) + " (" + details(task) + ")\n"
+        if !task.notes.isEmpty {
+          let start = String(repeating: "  ", count: depth + 1) + "> "
+          text += task.notes.components(separatedBy: .newlines).map { start + $0 + "\n" }.joined()
+        }
         add(children[task.id] ?? [], depth + 1)
       }
     }
@@ -242,6 +254,7 @@ nonisolated struct OpenFiles {
   }
   private func details(_ task: WorkItem) -> String {
     var parts = ["\(task.minutes) min"]
+    if task.important { parts.append("important") }
     if let start = task.start {
       let c = calendar.dateComponents([.hour, .minute], from: start)
       parts.append(
@@ -250,6 +263,8 @@ nonisolated struct OpenFiles {
     if let deadline = task.deadline {
       parts.append("due " + format.deadline(deadline).replacingOccurrences(of: "T", with: " "))
     }
+    if let date = task.completed { parts.append("done " + format.day(date)) }
+    if !task.tags.isEmpty { parts.append("tags: " + task.tags.joined(separator: ", ")) }
     if let habit = journal.habits.first(where: { $0.taskID == task.id }) {
       let text = habit.rhythm.text
       parts.append("repeats " + text.prefix(1).lowercased() + text.dropFirst())
@@ -289,6 +304,9 @@ nonisolated struct OpenFiles {
       line(text).replacingOccurrences(of: "\\", with: "\\\\")
         .replacingOccurrences(of: ";", with: "\\;").replacingOccurrences(of: ",", with: "\\,")
     }
+    func description(_ text: String) -> String {
+      text.components(separatedBy: .newlines).map(escaped).joined(separator: "\\n")
+    }
     // Lines may have 75 bytes. Longer ones continue after a line break and a space.
     func folded(_ text: String) -> String {
       var result = ""
@@ -315,8 +333,10 @@ nonisolated struct OpenFiles {
         "BEGIN:VEVENT", "UID:\(task.id.uuidString)@kronpal", "DTSTAMP:" + stamp(task.touched),
         "DTSTART:" + stamp(start),
         "DTEND:" + stamp(start.addingTimeInterval(Double(task.minutes) * 60)),
-        folded("SUMMARY:" + (task.done ? "✓ " : "") + escaped(task.title)), "END:VEVENT",
+        folded("SUMMARY:" + (task.done ? "✓ " : "") + escaped(task.title)),
       ]
+      if !task.notes.isEmpty { lines.append(folded("DESCRIPTION:" + description(task.notes))) }
+      lines.append("END:VEVENT")
     }
     for block in journal.blocks where !archive.contains(block) {
       lines += [

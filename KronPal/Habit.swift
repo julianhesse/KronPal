@@ -217,7 +217,9 @@ extension Store {
   /// Checked off: done for good, or for today if it repeats.
   func ticked(_ task: WorkItem) -> Bool { task.done || habit(task)?.doneToday == true }
   /// Whether there is something to do. A habit only waits once it is nearly due.
-  func waits(_ task: WorkItem) -> Bool { !task.done && habit(task)?.isLow != false }
+  func waits(_ task: WorkItem) -> Bool {
+    !task.done && task.id != draftID && habit(task)?.isLow != false
+  }
   /// True for a habit and everything below it.
   func isInHabit(_ task: WorkItem) -> Bool {
     guard !data.habits.isEmpty else { return false }
@@ -289,7 +291,7 @@ extension Store {
           guard child.done else { continue }
           reopened.append(child.id)
           update(child.id) {
-            $0.done = false
+            $0.setDone(false)
             $0.start = nil
             $0.duration = nil
           }
@@ -301,6 +303,8 @@ extension Store {
   }
   /// Takes back that it was done today.
   func uncheck(_ item: WorkItem) {
+    // Undo saves what is being typed first, which would then be the last step.
+    finishDetails()
     let entry = HabitEntry(taskID: item.id, day: Day(today, in: calendar))
     // Right after checking it off, its time and subtasks come back as well.
     if let step = history.undo.last, step.checkedOff == item.id, step.newEntries.contains(entry) {
