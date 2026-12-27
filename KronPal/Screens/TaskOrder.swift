@@ -1,11 +1,13 @@
-import Foundation
+import SwiftUI
 
-/// How the inbox is sorted. All but the first also split it into sections.
-nonisolated enum InboxOrder: String, Codable, CaseIterable {
-  case newest, important, scheduled, deadline, untouched, shortest, list
+/// How the inbox and the results of a search are sorted. Most orders also split them into sections.
+nonisolated enum TaskOrder: String, Codable, CaseIterable {
+  case match, project, newest, important, scheduled, deadline, untouched, shortest, list
 
   var name: String {
     switch self {
+    case .match: "Best match"
+    case .project: "Project"
     case .newest: "Newest"
     case .important: "Important first"
     case .scheduled: "Scheduled"
@@ -17,6 +19,8 @@ nonisolated enum InboxOrder: String, Codable, CaseIterable {
   }
   var icon: String {
     switch self {
+    case .match: "magnifyingglass"
+    case .project: "folder"
     case .newest: "clock"
     case .important: "star"
     case .scheduled: "calendar"
@@ -28,7 +32,7 @@ nonisolated enum InboxOrder: String, Codable, CaseIterable {
   }
 }
 
-struct InboxSection: Identifiable, Equatable {
+struct TaskSection: Identifiable, Equatable {
   let title: String
   var tasks: [WorkItem]
   var id: String { title }
@@ -39,12 +43,19 @@ extension Store {
   /// for today is under Today. `held` has the tasks ticked off a moment ago with the time they were
   /// last touched before that, which keeps them in place.
   func inboxSections(
-    _ tasks: [WorkItem], in inbox: Inbox, by order: InboxOrder, held: [UUID: Date] = [:]
-  ) -> [InboxSection] {
+    _ tasks: [WorkItem], in inbox: Inbox, by order: TaskOrder, held: [UUID: Date] = [:]
+  ) -> [TaskSection] {
+    sections(tasks, by: order, held: held) { inbox.rows(of: $0).map(\.item) }
+  }
+  /// `family` has a task and those below it that are shown with it.
+  func sections(
+    _ tasks: [WorkItem], by order: TaskOrder, held: [UUID: Date] = [:],
+    family: @escaping (WorkItem) -> [WorkItem] = { [$0] }
+  ) -> [TaskSection] {
     // Sections come in the order of their rank, tasks inside them in the order of their key.
     typealias Place = (rank: Int, title: String, key: Double)
     func open(_ task: WorkItem) -> [WorkItem] {
-      inbox.rows(of: task).map(\.item).filter { !$0.done || held[$0.id] != nil }
+      family(task).filter { !$0.done || held[$0.id] != nil }
     }
     let (today, tomorrow, dayAfter, nextWeek) = (day(0), day(1), day(2), day(7))
     func place(_ date: Date?, none: String) -> Place {
@@ -58,8 +69,17 @@ extension Store {
 
     let find: (WorkItem) -> Place
     switch order {
-    case .newest:
-      return tasks.isEmpty ? [] : [InboxSection(title: "", tasks: tasks)]
+    case .match, .newest:
+      return tasks.isEmpty ? [] : [TaskSection(title: "", tasks: tasks)]
+    case .project:
+      let places = Dictionary(
+        data.projects.enumerated().map { ($1.id, ($0, $1.name)) },
+        uniquingKeysWith: { first, _ in first })
+      let inbox = (places.count, "Inbox")
+      find = {
+        let place = $0.projectID.flatMap { places[$0] } ?? inbox
+        return (place.0, place.1, 0)
+      }
     case .important:
       find = {
         open($0).contains(where: \.important) ? (0, "Important", 0) : (1, "Everything else", 0)
@@ -74,7 +94,7 @@ extension Store {
       let recent = calendar.date(byAdding: .day, value: -7, to: minute)!
       find = {
         // Finishing a step means the task was worked on, so done ones count here.
-        let date = inbox.rows(of: $0).map { held[$0.item.id] ?? $0.item.touched }.max()!
+        let date = family($0).map { held[$0.id] ?? $0.touched }.max()!
         let key = date.timeIntervalSinceReferenceDate
         if date <= stale { return (0, "Three weeks or longer", key) }
         return date <= recent ? (1, "One to three weeks", key) : (2, "Less than a week", key)
@@ -106,21 +126,21 @@ extension Store {
       }
       return (a.key, $0.index) < (b.key, $1.index)
     }
-    var sections: [InboxSection] = []
+    var sections: [TaskSection] = []
     var rank: Int?
     for item in sorted {
       if rank == item.place.rank, sections.last?.title == item.place.title {
         sections[sections.count - 1].tasks.append(item.task)
       } else {
-        sections.append(InboxSection(title: item.place.title, tasks: [item.task]))
+        sections.append(TaskSection(title: item.place.title, tasks: [item.task]))
         rank = item.place.rank
       }
     }
     return sections
   }
 
-  /// The line below a task's title, about what the inbox is sorted by.
-  func inboxDetail(_ task: WorkItem, by order: InboxOrder) -> String? {
+  /// The line below a task's title, about what the list is sorted by.
+  func detail(_ task: WorkItem, by order: TaskOrder) -> String? {
     guard !task.done, current?.id != task.id else { return status(task) }
     // An overdue task has its line in red, which needs the reason next to it.
     let overdue = overdue(task) ? deadlineLabel(task).map { " · " + $0 } ?? "" : ""
@@ -131,7 +151,58 @@ extension Store {
       let sameYear = calendar.isDate(task.touched, equalTo: today, toGranularity: .year)
       let format = Date.FormatStyle.dateTime.month().day()
       return "Last changed " + task.touched.formatted(sameYear ? format : format.year()) + overdue
-    case .newest, .important, .shortest, .list: return status(task)
+    case .match, .project, .newest, .important, .shortest, .list: return status(task)
     }
+  }
+}
+
+/// A list with its sections as one flat list, so a task keeps its row when it moves to another one.
+enum ListLine: Identifiable {
+  case title(String, count: Int, section: Int)
+  case task(WorkItem)
+  var id: String {
+    switch self {
+    case .title(let title, _, let section): "title:\(section):" + title
+    case .task(let task): task.id.uuidString
+    }
+  }
+  static func lines(_ sections: [TaskSection]) -> [ListLine] {
+    sections.enumerated().flatMap { i, section in
+      (section.title.isEmpty
+        ? [] : [ListLine.title(section.title, count: section.tasks.count, section: i)])
+        + section.tasks.map(ListLine.task)
+    }
+  }
+}
+struct SectionTitle: View {
+  let title: String
+  let count: Int
+  var body: some View {
+    HStack(spacing: 6) {
+      Text(title).fontWeight(.medium).lineLimit(1)
+      Text("\(count)").foregroundStyle(KP.secondary)
+    }.font(.system(size: 14)).padding(.leading, 11).padding(.top, 12).padding(.bottom, 3)
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+  }
+}
+struct OrderMenu: View {
+  @Binding var order: TaskOrder
+  let choices: [TaskOrder]
+  var body: some View {
+    Menu {
+      Picker(
+        "Sort by",
+        selection: Binding(
+          get: { order },
+          set: { new in withAnimation(KP.motion(.smooth(duration: 0.3))) { order = new } })
+      ) {
+        ForEach(choices, id: \.self) { Label($0.name, systemImage: $0.icon).tag($0) }
+      }.pickerStyle(.inline)
+    } label: {
+      Label(order.name, systemImage: "arrow.up.arrow.down")
+        .font(.system(size: 14, weight: .medium)).labelStyle(.titleAndIcon)
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.horizontal, 14)
+      .frame(height: 32).background(KP.raised, in: Capsule())
+      .help("Sort the list").accessibilityLabel("Sort by " + order.name)
   }
 }

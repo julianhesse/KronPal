@@ -38,6 +38,9 @@ nonisolated enum Portable {
       guard var journal = try? JSONDecoder().decode(Journal.self, from: data) else {
         throw DataError("This is not a KronPal file.")
       }
+      for tag in journal.tasks.flatMap(\.tags) where tag.count > Tag.longest {
+        throw DataError("The tag “\(tag)” is longer than \(Tag.longest) characters.")
+      }
       journal.session = nil
       journal.repair()
       return journal

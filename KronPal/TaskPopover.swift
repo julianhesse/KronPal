@@ -204,9 +204,9 @@ extension Store {
   }
   /// Escape drops what was changed about a task, but keeps a new one that has a name.
   func escape(in store: Store) { close(in: store, save: draft?.taskID == nil) }
-  /// Deletes a task and closes its popover without saving.
+  /// Deletes a task and closes its popover. What was typed there comes back with undo.
   func delete(_ task: WorkItem, in store: Store) {
-    close(in: store, save: false)
+    close(in: store)
     if selected == task.id { deselect() }
     store.delete(task)
   }
@@ -234,6 +234,14 @@ private struct FinishesEditing: ViewModifier {
   }
 }
 extension View {
+  /// Closes and saves the popovers of an editor in time. A new task is not there yet, so nothing can
+  /// take it away.
+  func finishes(_ editor: TaskEditor, in store: Store) -> some View {
+    finishesEditing { editor.close(in: store) }
+      .finishesEditing(isDetail: true) {
+        if editor.draft?.taskID != nil { editor.close(in: store) }
+      }
+  }
   /// Command-D deletes the task that is selected. An open popover has its own button for that.
   func deletesTask(_ delete: @escaping () -> Void) -> some View {
     background {
@@ -294,38 +302,50 @@ struct TaskPopover: View {
   @Environment(TaskEditor.self) var editor
   let place: TaskEditor.Anchor
   @State var draft: TaskDraft
-  @FocusState private var titleFocused: Bool
+  @FocusState private var line: TaskLine?
+  @State private var titleSelection: TextSelection?
 
   private var hue: Tone { store.color(draft) }
 
   var body: some View {
     let task = store.task(draft.taskID)
     let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
-    let canRepeat = draft.canRepeat(in: store)
-    let isHabit = canRepeat && draft.rhythm != nil
     let ticked = task.map(store.ticked) == true
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
-        if let reminder {
-          Text(reminder.title).textSelection(.enabled).lineLimit(4).padding(.vertical, 10)
-        } else {
-          TextField("New task", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
-            .lineLimit(1...4).focused($titleFocused)
-            .onSubmit { editor.close(in: store) }
-            .onKeyPress(.return) {
-              editor.close(in: store)
-              return .handled
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if let reminder {
+              Text(reminder.title).textSelection(.enabled).lineLimit(4)
+              Spacer(minLength: 0)
+            } else {
+              TextField(
+                "New task", text: $draft.title, selection: $titleSelection, axis: .vertical
+              ).textFieldStyle(.plain)
+                .lineLimit(1...4).focused($line, equals: .title)
+                .onSubmit { editor.close(in: store) }
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                  if press.modifiers.contains(.shift) {
+                    line = .notes
+                  } else {
+                    editor.close(in: store)
+                  }
+                  return .handled
+                }
             }
-            .padding(.vertical, 10)
-        }
-        if reminder != nil { Spacer(minLength: 0) }
-        ImportantButton(important: $draft.important)
-      }.font(.system(size: 17, weight: .semibold))
-        .fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
-      VStack(alignment: .leading, spacing: 8) {
-        ScheduleFields(draft: $draft)
-      }.padding(.vertical, 10).modifier(PopoverCard())
+            ImportantButton(important: $draft.important)
+          }.font(.system(size: 17, weight: .semibold))
+          NotesField(text: $draft.notes, line: $line).nextLine { line = .tags }
+          TagField(tags: $draft.tags, typed: $draft.newTag, line: $line)
+            .nextLine {
+              line = reminder == nil ? .title : .notes
+              // Focusing selects everything, and the next key would replace the title.
+              Task { titleSelection = TextSelection(insertionPoint: draft.title.endIndex) }
+            }
+        }.padding(.vertical, 10)
+      }.fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
+      WhenFields(draft: $draft).padding(.vertical, 10).modifier(PopoverCard())
       VStack(spacing: 8) {
         HStack {
           Text("Project")
@@ -344,31 +364,6 @@ struct TaskPopover: View {
           Text("Use whole minutes, for example 45.").font(.system(size: 11))
             .foregroundStyle(KP.urgent).frame(maxWidth: .infinity, alignment: .leading)
         }
-        if !isHabit {
-          Divider()
-          HStack {
-            if let reminder {
-              Text("Deadline")
-              Spacer()
-              Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
-            } else {
-              Toggle("Deadline", isOn: $draft.due)
-              Spacer()
-              if draft.due {
-                DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
-                  .labelsHidden()
-              }
-            }
-          }.frame(minHeight: 22)
-        }
-      }.padding(.vertical, 10).modifier(PopoverCard())
-      if canRepeat {
-        VStack(alignment: .leading, spacing: 8) {
-          RepeatFields(draft: $draft)
-        }.padding(.vertical, 10).modifier(PopoverCard())
-      }
-      VStack(alignment: .leading, spacing: 8) {
-        DetailFields(draft: $draft)
       }.padding(.vertical, 10).modifier(PopoverCard())
       if let date = task?.completed {
         Text("Done " + date.formatted(date: .abbreviated, time: .shortened))
@@ -410,7 +405,7 @@ struct TaskPopover: View {
         if editor.anchor == place, let current = editor.draft { draft = current }
       }
       .onChange(of: draft) { if editor.draft != nil { editor.draft = draft } }
-      .onAppear { titleFocused = draft.taskID == nil }
+      .onAppear { if draft.taskID == nil { line = .title } }
   }
 
   private var projectMenu: some View {
@@ -431,6 +426,42 @@ struct TaskPopover: View {
   }
 }
 
+/// Everything about when a task is done: its time, its deadline and whether it comes back.
+struct WhenFields: View {
+  @Environment(Store.self) private var store
+  @Binding var draft: TaskDraft
+  /// Shows free times to pick from.
+  var picking = false
+  var body: some View {
+    let canRepeat = draft.canRepeat(in: store)
+    let reminder = store.task(draft.taskID).flatMap { store.isSyncedReminder($0) ? $0 : nil }
+    VStack(alignment: .leading, spacing: 8) {
+      ScheduleFields(draft: $draft, picking: picking)
+      // The rhythm says when a habit is due.
+      if !canRepeat || draft.rhythm == nil {
+        Divider()
+        HStack {
+          if let reminder {
+            Text("Deadline")
+            Spacer()
+            Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+          } else {
+            Toggle("Deadline", isOn: $draft.due)
+            Spacer()
+            if draft.due {
+              DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+                .labelsHidden()
+            }
+          }
+        }.frame(minHeight: 22)
+      }
+      if canRepeat {
+        Divider()
+        RepeatFields(draft: $draft)
+      }
+    }
+  }
+}
 /// When a task is planned, or a button to plan it.
 struct ScheduleFields: View {
   @Environment(Store.self) private var store

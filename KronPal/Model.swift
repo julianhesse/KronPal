@@ -105,7 +105,7 @@ nonisolated struct WorkItem: Codable, Identifiable, Equatable {
     if old.notes != new.notes {
       // Text written elsewhere in the meantime is worth more than a tidy note.
       let isLost = notes != old.notes && notes != new.notes && !notes.isEmpty
-      notes = isLost && !new.notes.isEmpty ? new.notes + "\n\n" + notes : isLost ? notes : new.notes
+      notes = isLost ? TextEdits.join(new.notes, notes) : new.notes
     }
   }
 
@@ -250,7 +250,8 @@ nonisolated struct Journal: Codable, Equatable {
   var alarmRepeat: Int? = 60
   /// Opens picture in picture when the user switches to another app.
   var autoPip = true
-  var inboxOrder = InboxOrder.newest
+  var inboxOrder = TaskOrder.newest
+  var searchOrder = TaskOrder.match
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   var assistant = AssistantSettings()

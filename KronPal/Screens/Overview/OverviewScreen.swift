@@ -68,7 +68,7 @@ struct OverviewScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         TodayPanel().frame(width: compact ? 270 : 320)
       }
-    }.environment(editor).finishesEditing { editor.close(in: store) }
+    }.environment(editor).finishes(editor, in: store)
       .deletesTask { if let task = selected { editor.delete(task, in: store) } }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }

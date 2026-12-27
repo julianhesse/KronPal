@@ -68,11 +68,16 @@ struct TextEdits: Equatable {
   }
   func joined(_ other: TextEdits) -> [String: String] { last.merging(other.last, uniquingKeysWith: max) }
 
+  /// The first text, followed by the paragraphs only the second one has. Both can already contain
+  /// the same third text.
+  static func join(_ first: String, _ second: String) -> String {
+    let known = Set(first.components(separatedBy: "\n\n"))
+    let new = second.components(separatedBy: "\n\n").filter { !$0.isEmpty && !known.contains($0) }
+    return ((first.isEmpty ? [] : [first]) + new).joined(separator: "\n\n")
+  }
   /// Both texts, the one with the newer stamp first. Every device gets the same result.
   static func join(_ a: (text: String, stamp: String), _ b: (text: String, stamp: String)) -> String {
-    if b.text.isEmpty || a.text.contains(b.text) { return a.text }
-    if a.text.isEmpty || b.text.contains(a.text) { return b.text }
     let (first, second) = (a.stamp, a.text) > (b.stamp, b.text) ? (a, b) : (b, a)
-    return first.text + "\n\n" + second.text
+    return join(first.text, second.text)
   }
 }

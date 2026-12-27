@@ -162,7 +162,7 @@ struct NoteRow: View {
             .onExitCommand { draft = nil }
           #endif
       } else {
-        Text(note.text).fixedSize(horizontal: false, vertical: true)
+        LinkedText(note.text).fixedSize(horizontal: false, vertical: true)
           .onTapGesture(count: 2, perform: edit)
       }
       Spacer(minLength: 0)

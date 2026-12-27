@@ -79,8 +79,9 @@ struct TaskSearch: Equatable {
 }
 
 extension Store {
-  /// The best results first: found by title, then important ones, then the newest.
-  func found(_ search: TaskSearch) -> [WorkItem] {
+  /// The best results first: found by title, then important ones, then the newest. In any other
+  /// order the newest come first, to be sorted from there.
+  func found(_ search: TaskSearch, by order: TaskOrder = .match) -> [WorkItem] {
     guard !search.isEmpty else { return [] }
     let words = SearchWords(search.text)
     let key = search.tag.map(Tag.key)
@@ -94,6 +95,7 @@ extension Store {
       guard key == nil || text.tags.contains(where: { $0 == key }),
         words.match(text, project: task.projectID.map { names[$0] ?? [] } ?? inbox)
       else { return nil }
+      guard order == .match else { return (task, index, 0) }
       // Not by when they were touched, or ticking one off would move it away under the pointer.
       return (task, index, (words.isInTitle(text) ? 0 : 2) + (task.important ? 0 : 1))
     }.sorted { ($0.rank, $1.index) < ($1.rank, $0.index) }.map(\.task)
@@ -116,14 +118,20 @@ extension WorkItem {
   /// Addresses in the notes, each once.
   var links: [URL] { Self.links(in: notes) }
   nonisolated static func links(in text: String) -> [URL] {
-    guard !text.isEmpty,
-      let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    else { return [] }
     var seen: Set<URL> = []
-    return detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
-      .compactMap(\.url)
-      // Nothing that opens files or runs something in another app.
-      .filter { ["http", "https", "mailto"].contains($0.scheme?.lowercased()) }
-      .filter { seen.insert($0).inserted }
+    return linkRanges(in: text).map(\.url).filter { seen.insert($0).inserted }
+  }
+  nonisolated private static let linkDetector = try? NSDataDetector(
+    types: NSTextCheckingResult.CheckingType.link.rawValue)
+  nonisolated static func linkRanges(in text: String) -> [(range: Range<String.Index>, url: URL)] {
+    guard !text.isEmpty, let linkDetector else { return [] }
+    return linkDetector.matches(in: text, range: NSRange(text.startIndex..., in: text))
+      .compactMap { match in
+        // Nothing that opens files or runs something in another app.
+        guard let url = match.url, let range = Range(match.range, in: text),
+          ["http", "https", "mailto"].contains(url.scheme?.lowercased())
+        else { return nil }
+        return (range, url)
+      }
   }
 }

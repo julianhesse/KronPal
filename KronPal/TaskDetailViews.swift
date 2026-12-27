@@ -103,7 +103,7 @@ struct TagField: View {
   @Binding var tags: [String]
   /// What is being typed. Whoever saves the tags has to include it.
   @Binding var typed: String
-  @FocusState private var typing: Bool
+  let line: FocusState<TaskLine?>.Binding
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -116,22 +116,21 @@ struct TagField: View {
           }.buttonStyle(.plain).help("Remove tag").accessibilityLabel("Remove tag " + tag)
         }
         TextField(
-          "Add tag", text: $typed, prompt: Text(tags.isEmpty ? "Add tags" : "Add tag")
-        ).textFieldStyle(.plain).focused($typing).frame(width: 110, height: 24)
+          "Add tag", text: $typed, prompt: Text(tags.isEmpty ? "Tags" : "Add tag")
+        ).textFieldStyle(.plain).focused(line, equals: .tags)
+          .frame(width: 110, height: tags.isEmpty ? 18 : 24)
           .onSubmit(add)
+          // Like in the notes, the first Escape only leaves the field.
+          .onKeyPress(.escape) {
+            line.wrappedValue = nil
+            return .handled
+          }
           .onChange(of: typed) { if typed.contains(",") { add() } }
       }
-      let ideas = suggestions
-      if typing, !ideas.isEmpty {
-        FlowLayout {
-          ForEach(ideas, id: \.self) { idea in
-            Button {
-              typed = ""
-              tags = store.known(tags + [idea])
-            } label: {
-              TagChip(name: idea, icon: "plus").opacity(0.7)
-            }.buttonStyle(.plain).help("Add tag").accessibilityLabel("Add tag " + idea)
-          }
+      if line.wrappedValue == .tags {
+        TagIdeas(tags: tags, typed: typed) {
+          typed = ""
+          tags = store.known(tags + [$0])
         }
       }
     }
@@ -139,47 +138,93 @@ struct TagField: View {
   private func add() {
     tags = store.known(tags + Tag.split(typed))
     typed = ""
-    typing = true
+    line.wrappedValue = .tags
   }
-  /// Those used most, or those that go on like what is being typed.
-  private var suggestions: [String] {
+}
+/// Tags to pick from: those used most, or those that go on like what is being typed.
+struct TagIdeas: View {
+  @Environment(Store.self) private var store
+  let tags: [String]
+  let typed: String
+  let pick: (String) -> Void
+  var body: some View {
     let used = Set(tags.map(Tag.key))
     let start = Tag.key(Tag.clean(typed) ?? "")
-    return store.tags.filter { !used.contains($0.id) && $0.id.hasPrefix(start) && $0.id != start }
-      .sorted { $0.open > $1.open }.prefix(5).map(\.name)
+    let ideas = store.tags.filter {
+      !used.contains($0.id) && $0.id.hasPrefix(start) && $0.id != start
+    }.sorted { $0.open > $1.open }.prefix(5).map(\.name)
+    if !ideas.isEmpty {
+      FlowLayout {
+        ForEach(ideas, id: \.self) { idea in
+          Button {
+            pick(idea)
+          } label: {
+            TagChip(name: idea, icon: "plus").opacity(0.7)
+          }.buttonStyle(.plain).help("Add tag").accessibilityLabel("Add tag " + idea)
+        }
+      }
+    }
   }
 }
 
 /// Plain text with line breaks. It grows with what is written, up to a point.
 struct NotesField: View {
   @Binding var text: String
-  var autofocus = false
-  @FocusState private var writing: Bool
+  let line: FocusState<TaskLine?>.Binding
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Text(text + " ").frame(maxWidth: .infinity, alignment: .topLeading).padding(.horizontal, 5)
-        .hidden().frame(minHeight: 34, maxHeight: 150, alignment: .top)
+        .hidden().frame(minHeight: 18, maxHeight: 150, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .overlay(alignment: .topLeading) {
-          TextEditor(text: $text).scrollContentBackground(.hidden).focused($writing)
+          TextEditor(text: $text).scrollContentBackground(.hidden).focused(line, equals: .notes)
             .accessibilityLabel("Notes")
             // Leaves only the field at first, as text takes longer to write than a title.
             .onKeyPress(.escape) {
-              writing = false
+              line.wrappedValue = nil
               return .handled
             }
         }
         .overlay(alignment: .topLeading) {
           if text.isEmpty {
-            Text("Add notes").foregroundStyle(.tertiary).padding(.leading, 5)
+            Text("Notes").foregroundStyle(.tertiary).padding(.leading, 5)
               .allowsHitTesting(false).accessibilityHidden(true)
           }
         }.padding(.horizontal, -5)  // The editor keeps 5 points free at each side.
       NoteLinks(text: text)
-    }.onAppear { if autofocus { writing = true } }
+    }
   }
 }
+extension View {
+  /// Shift-Return goes on in the next line of the task.
+  func nextLine(_ next: @escaping () -> Void) -> some View {
+    onKeyPress(keys: [.return], phases: .down) { press in
+      guard press.modifiers.contains(.shift) else { return .ignored }
+      next()
+      return .handled
+    }
+  }
+}
+/// Text with web and mail addresses to click.
+struct LinkedText: View {
+  let text: String
+  init(_ text: String) { self.text = text }
+  var body: some View {
+    // Links would be in the color of the system otherwise.
+    Text(attributed).tint(.primary)
+  }
+  private var attributed: AttributedString {
+    var result = AttributedString(text)
+    for (range, url) in WorkItem.linkRanges(in: text) {
+      guard let range = Range(range, in: result) else { continue }
+      result[range].link = url
+      result[range].underlineStyle = .single
+    }
+    return result
+  }
+}
+/// The addresses in a text that is being edited, where they cannot be clicked.
 struct NoteLinks: View {
   let text: String
   var body: some View {
@@ -204,16 +249,6 @@ struct NoteLinks: View {
   }
 }
 
-/// Everything about a task that is neither time nor place.
-struct DetailFields: View {
-  @Binding var draft: TaskDraft
-  var body: some View {
-    TagField(tags: $draft.tags, typed: $draft.newTag)
-    Divider()
-    NotesField(text: $draft.notes)
-  }
-}
-
 /// The notes of the task in focus, to read while working on it and to write down more.
 struct FocusNotes: View {
   @Environment(Store.self) private var store
@@ -222,13 +257,15 @@ struct FocusNotes: View {
   @State private var draft: String?
   /// The notes as they were when writing began.
   @State private var original = ""
+  @FocusState private var line: TaskLine?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       if draft != nil {
         NotesField(
           text: Binding(get: { draft ?? "" }, set: { if draft != nil { draft = $0 } }),
-          autofocus: true)
+          line: $line
+        ).onAppear { line = .notes }
         HStack {
           Spacer()
           Button("Done", action: save).buttonStyle(.plain).foregroundStyle(KP.focus)
@@ -246,13 +283,12 @@ struct FocusNotes: View {
         }.buttonStyle(.plain).padding(.horizontal, -11).padding(.vertical, -9)
       } else {
         HStack(alignment: .top, spacing: 8) {
-          Text(task.notes).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          LinkedText(task.notes).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
           Button(action: edit) { Image(systemName: "pencil").contentShape(Rectangle()) }
             .buttonStyle(.plain).foregroundStyle(KP.secondary).help("Edit notes")
             .accessibilityLabel("Edit notes")
         }
-        NoteLinks(text: task.notes)
       }
     }.font(.system(size: 13)).padding(.horizontal, 11).padding(.vertical, 9)
       .overlay {

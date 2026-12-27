@@ -24,14 +24,30 @@ Keep what belongs to a task with the task, and find it again. A title alone cann
 | Topic | Behavior |
 |---|---|
 | Text | Plain text with line breaks. No formatting, so it stays portable. |
-| Where to edit | In the task popover, in the outline behind a new button next to the others, and in Focus below the current task |
-| Links | Web and mail addresses in the text are listed below the field as links. Nothing is loaded from them. |
+| Where to edit | On the line below the title, in the task card, in the rows of projects and the inbox, and in Focus below the current task |
+| Selected task | Its row shows the notes and all tags |
+| Links | Web and mail addresses are underlined and can be clicked, also in the notes of a project. While editing they are listed below the field in the card and in Focus. Nothing is loaded from them. |
 | In lists | A small icon says that there are notes |
-| Escape in the field | Leaves the field first. A second Escape does what it always did: it drops changes to an existing task and keeps a new one. This is one step more than for a title, as text takes longer to write than a title. |
-| No title yet | A new task with notes but no title is called "Untitled task", so closing the popover never throws them away. The title says nothing about the notes, as AI apps can always see titles. In the outline, the notes button waits for a title, like the ones to move and start. |
-| Changed elsewhere meanwhile | If the notes also changed outside the open editor, or on two devices at the same time, both versions are kept below each other |
+| Escape in the field | Leaves the field first, in a row to the title. A second Escape does what it always did: it drops changes to an existing task and keeps a new one. This is one step more than for a title, as text takes longer to write than a title. |
+| No title yet | A new task with notes but no title is called "Untitled task", so closing the popover never throws them away. The title says nothing about the notes, as AI apps can always see titles. |
+| Changed elsewhere meanwhile | If the notes also changed outside the open editor, or on two devices at the same time, both versions are kept below each other, without repeating paragraphs they share |
 | Focus | The text belongs to the task it was typed for, even if another one starts meanwhile |
 | Apple Reminders | Notes stay in KronPal, in both directions. Title and deadline remain locked as before. |
+
+### Editing in a row
+
+The same in projects and in the inbox. One click selects a task, a double click or Return edits it.
+
+| Topic | Behavior |
+|---|---|
+| Lines | Title, notes and tags, in this order, as in the card |
+| Shift-Return | Goes on in the next line, and from the tags back to the title |
+| Return | In the title it saves and starts the next task. In the notes it is a line break. In the tags it adds the tag, or does the same as in the title if nothing was typed. |
+| Escape | Leaves notes and tags for the title. There it drops changes to a task, and keeps a new one that has a name. A reminder has no title to go to, so what was typed is kept. |
+| Tab | Indents from the title. A new task in the inbox goes below the one it was started from. In notes and tags it goes to the next line, Shift-Tab to the one before. |
+| Pills | One for time, deadline and repeat, which shows only what is set. Then estimate, project, important and focus. |
+| New task in the inbox | Is typed on top and moves to where the sorting puts it when it is finished |
+| Apple Reminders | The title cannot be changed, so typing starts in the notes |
 
 ### Tags
 
@@ -47,16 +63,17 @@ Keep what belongs to a task with the task, and find it again. A title alone cann
 
 ### Search
 
-- A new screen in the sidebar below Inbox, also with Command-K.
+- A new screen in the sidebar between Focus and Inbox, also with Command-K.
 - Looks through titles, notes, tags and project names. All words have to occur, in any order. A word with `#` only matches tags.
 - Without text it lists all tags with the number of open tasks. Clicking one shows its tasks. Tag and text can be combined.
+- Sorted by best match, or like the inbox: by project, newest, importance, time, deadline, last change or length, with the same sections. The choice is kept.
 - Open tasks first, finished ones behind a line as in the inbox. Tasks ticked off here keep their place for a moment, as elsewhere.
 - Rows open the usual popover. "Show in project" goes to where the task is.
 - The search inside a project follows the same rules, plus group names as before.
 
 ### Important
 
-- A star in the popover and in the menus of a task. Rows show it in front of the title.
+- A star in the card, in the row of a selected task and in the menus. Rows show it in front of the title.
 - The inbox can be sorted by "Important first".
 - "Today is filling up" suggests moving other tasks first. "Anytime today" shows important ones before the rest, after those that are due.
 - It is only a hint. It never blocks or moves anything.

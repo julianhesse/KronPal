@@ -10,7 +10,7 @@ struct ProjectScreen: View {
   }
 }
 
-struct ProjectDetail: View {
+struct ProjectDetail: View, RowEditing {
   let project: Project
   @Environment(Store.self) var store
   @State var editor: ProjectDraft?
@@ -65,10 +65,8 @@ struct ProjectDetail: View {
       if let task = store.task(store.located), task.projectID == project.id { reveal(task) }
       store.located = nil
     }
-    .environment(taskEditor).finishesEditing {
-      endEditing()
-      taskEditor.close(in: store)
-    }
+    .environment(taskEditor).finishesEditing { endEditing() }.finishes(taskEditor, in: store)
+    .finishesEditing(isDetail: true, endDetails)
     .deletesTask { if let task = deletable { remove(task) } }
     .sheet(item: $editor) { draft in
       ProjectEditor(project: project, draft: draft) { id in
@@ -78,34 +76,23 @@ struct ProjectDetail: View {
     }
     #if os(macOS)
       .background(
-        ProjectKeys(typing: { inline?.detail == nil ? inline?.id : nil }) { event in
+        RowKeys(edit: { inline }) { event in
           guard editor == nil, taskEditor.draft == nil, !searchFocus else { return false }
           let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-          if [125, 126].contains(event.keyCode), flags.isEmpty || flags == .init([]) {
-            select(event.keyCode == 125 ? 1 : -1)
-            return true
-          }
-          // A selected row can be hidden by now, for example because it was completed.
-          guard let task = store.task(selected), visibleRows.contains(task.id) else { return false }
-          if [125, 126].contains(event.keyCode), flags == .option {
+          if [125, 126].contains(event.keyCode), flags == .option, let task = store.task(selected),
+            visibleRows.contains(task.id)
+          {
             store.shift(task, event.keyCode == 125 ? 1 : -1)
             return true
           }
-          guard flags.isEmpty || flags == .shift else { return false }
-          switch event.keyCode {
-          case 48: move(task, out: flags == .shift)
-          case 51, 117: remove(task)
-          case 36: edit(task)
-          default: return false
-          }
-          return true
+          return press(event)
         })
     #endif
   }
 
   /// The task being typed or selected, unless a popover or the search field is in use.
   private var deletable: WorkItem? {
-    guard editor == nil, taskEditor.draft == nil, !searchFocus, inline?.detail == nil,
+    guard editor == nil, taskEditor.draft == nil, !searchFocus, inline?.draft == nil,
       let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
     else { return nil }
     return task
@@ -199,7 +186,7 @@ struct ProjectDetail: View {
       .background(KP.raised, in: Capsule())
   }
   var progress: some View {
-    let summary = store.progress(project)
+    let summary = store.progress(project, without: store.draftID)
     let minutes = Int(summary.invested / 60)
     let segments = min(40, summary.total)
     return HStack(spacing: 32) {
@@ -234,63 +221,3 @@ struct ProjectDetail: View {
 extension Project {
   var isExam: Bool { name.lowercased().split(separator: " ").last == "exam" }
 }
-
-#if os(macOS)
-  private struct ProjectKeys: NSViewRepresentable {
-    /// The task whose title is being typed.
-    let typing: () -> UUID?
-    let handle: (NSEvent) -> Bool
-    class KeyView: NSView {
-      var monitor: Any?
-      var typing: () -> UUID? = { nil }
-      var handle: ((NSEvent) -> Bool)?
-      /// Keys pressed before the title field they are meant for is there.
-      private var held: [NSEvent] = []
-      /// A field that did not show up in time. Nothing waits for it any longer.
-      private var missing: UUID?
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let monitor {
-          NSEvent.removeMonitor(monitor)
-          self.monitor = nil
-        }
-        guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-          guard let self, let window = self.window, window.isKeyWindow, window === event.window
-          else { return event }
-          if self.hold(event) { return nil }
-          guard !(window.firstResponder is NSText), self.handle?(event) == true
-          else { return event }
-          return nil
-        }
-      }
-
-      /// A new row takes a moment to appear, and fast typing must not lose keys until then.
-      private func hold(_ event: NSEvent) -> Bool {
-        if held.isEmpty {
-          guard isWaiting, !event.modifierFlags.contains(.command) else { return false }
-          Task { @MainActor in
-            for _ in 0..<200 where isWaiting { try? await Task.sleep(for: .milliseconds(5)) }
-            if isWaiting { missing = typing() }
-            // Back in line before anything pressed since. Each one can open yet another row.
-            let events = held
-            held = []
-            for event in events.reversed() { NSApp.postEvent(event, atStart: true) }
-          }
-        }
-        held.append(event)
-        return true
-      }
-      private var isWaiting: Bool {
-        guard let id = typing(), id != missing else { return false }
-        let editor = window?.firstResponder as? NSTextView
-        return (editor?.delegate as? InlineTitleInput)?.task != id
-      }
-    }
-    func makeNSView(context: Context) -> KeyView { KeyView() }
-    func updateNSView(_ view: KeyView, context: Context) {
-      view.typing = typing
-      view.handle = handle
-    }
-  }
-#endif

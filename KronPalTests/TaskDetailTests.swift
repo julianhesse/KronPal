@@ -151,6 +151,32 @@ import XCTest
     store.undo()
     XCTAssertNotNil(store.task(task.id))
   }
+  func testSortingWhatWasFound() {
+    let store = make()
+    let (home, work) = (Project(name: "Home", color: .blue), Project(name: "Work", color: .blue))
+    store.data.projects = [home, work]
+    let old = store.addTask("Plan a", projectID: work.id, deadline: store.day(1))
+    store.addTask("Plan b", projectID: home.id, start: store.day(0))
+    store.update(store.addTask("Trip").id) { $0.notes = "plan" }
+    store.addTask("Other")
+    store.setImportant(old, true)
+    func titles(_ order: TaskOrder) -> [String] {
+      store.sections(store.found(TaskSearch(text: "plan"), by: order), by: order).map {
+        $0.title + ": " + $0.tasks.map(\.title).joined(separator: ", ")
+      }
+    }
+    XCTAssertEqual(titles(.match), [": Plan a, Plan b, Trip"])
+    XCTAssertEqual(titles(.newest), [": Trip, Plan b, Plan a"])
+    XCTAssertEqual(titles(.project), ["Home: Plan b", "Work: Plan a", "Inbox: Trip"])
+    XCTAssertEqual(titles(.important), ["Important: Plan a", "Everything else: Trip, Plan b"])
+    XCTAssertEqual(titles(.deadline), ["Tomorrow: Plan a", "No deadline: Trip, Plan b"])
+    // Two projects of the same name stay apart, also as rows.
+    store.data.projects[1].name = "Home"
+    XCTAssertEqual(titles(.project).prefix(2), ["Home: Plan b", "Home: Plan a"])
+    let lines = ListLine.lines(
+      store.sections(store.found(TaskSearch(text: "plan"), by: .project), by: .project))
+    XCTAssertEqual(Set(lines.map(\.id)).count, 6)
+  }
   func testOnlySafeLinks() {
     let links = WorkItem.links(
       in: "See https://example.com/a and file:///etc/passwd, kronpal://x or me@example.com. "
@@ -402,6 +428,28 @@ import XCTest
       XCTAssertEqual(notes(a), "Tidy and more")
     }
   }
+  func testOverlappingNotesAreKeptOnce() throws {
+    let all = ["a", "b", "c"].map(device)
+    let id = all[0].store.addTask("A").id
+    func send(_ from: Int, _ to: Int) throws {
+      all[to].store.receive(try all[from].database.outgoing(all: true))
+    }
+    try send(0, 1)
+    try send(0, 2)
+    let texts = ["Bring cake", "call", "do not call"]
+    for (i, device) in all.enumerated() {
+      device.date += Double(i)
+      device.store.setNotes(id, from: "", to: texts[i])
+    }
+    // Both already contain the text of the first device when they meet.
+    try send(0, 1)
+    try send(0, 2)
+    try send(1, 2)
+    try send(2, 1)
+    let notes = all.map { $0.store.task(id)!.notes }
+    XCTAssertEqual(notes[1], notes[2])
+    XCTAssertEqual(notes[1].components(separatedBy: "\n\n").sorted(), texts.sorted())
+  }
   func testNotesFromThreeDevicesEndUpTheSame() throws {
     let all = ["a", "b", "c"].map(device)
     let id = all[0].store.addTask("A").id
@@ -494,6 +542,15 @@ import XCTest
     a.date += 2 * 86400
     a.store.tick()
     XCTAssertFalse(try text().contains("secret"))
+  }
+  func testOldFilesWithLongTagsAreRejected() throws {
+    let store = make()
+    store.addTask("A")
+    store.data.tasks[0].tags = [String(repeating: "x", count: 55)]
+    let format = DateFormat(store.calendar)
+    XCTAssertThrowsError(try Portable.decode(JSONEncoder().encode(store.data), format))
+    store.data.tasks[0].tags = [String(repeating: "x", count: 50)]
+    XCTAssertNoThrow(try Portable.decode(JSONEncoder().encode(store.data), format))
   }
   func testExportAndImport() throws {
     let format = DateFormat(.current)

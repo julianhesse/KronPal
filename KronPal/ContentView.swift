@@ -148,10 +148,10 @@ struct Sidebar: View {
   var body: some View {
     VStack(spacing: 2) {
       row("Overview", .overview, "calendar").modifier(OpensCalendar())
+      row("Focus", .focus, "timer")
+      row("Search", .search, "magnifyingglass").help("Search everything (⌘K)")
       let waiting = store.inbox.split().open.count(where: store.waits)
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
-      row("Search", .search, "magnifyingglass").help("Search everything (⌘K)")
-      row("Focus", .focus, "timer")
       HStack {
         Text("Projects")
         Spacer()

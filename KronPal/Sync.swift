@@ -125,6 +125,7 @@ extension Store {
     errorMessage = failure?.localizedDescription
   }
   func disconnect(_ kind: SyncKind) {
+    finishDetails()
     var copy = data
     copy.sync.enabled.remove(kind)
     copy.removeUnsynced()
@@ -132,6 +133,7 @@ extension Store {
   }
   /// Turning a source off takes effect right away. Turning it on needs a refresh to load its items.
   func setSynced(_ source: SyncSource, _ on: Bool) {
+    finishDetails()
     var copy = data
     if on { copy.sync.excluded.remove(source.id) } else { copy.sync.excluded.insert(source.id) }
     copy.removeUnsynced()
@@ -190,6 +192,9 @@ extension Store {
     _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String],
     _ repeating: Set<String>
   ) {
+    // What is being typed about a reminder can be all that keeps it. Other changes in Apple's apps
+    // do not interrupt the typing.
+    if removesReminder(besides: reminders) { finishDetails() }
     var renamed = data
     let replaced = renamed.renameReminders(ids)
     // Reminders missing here can still be on their way to this device. Only one that was here
@@ -262,6 +267,18 @@ extension Store {
     copy.startOver(renewed, now: now)
     copy.forgetFinishedCountdowns()
     data = copy
+  }
+  /// Whether a reminder shown here was deleted or moved to a list that is not synced.
+  private func removesReminder(besides reminders: [WorkItem]) -> Bool {
+    let lists = Dictionary(
+      reminders.map { ($0.reminderID, $0.listID) }, uniquingKeysWith: { first, _ in first })
+    let before = data.sync.reminderIDs.map { Set($0.values) }
+    return data.tasks.contains { task in
+      guard let id = task.reminderID, isSyncedReminder(task) else { return false }
+      // One that was never here can still be on its way.
+      guard let list = lists[id] else { return before?.contains(id) != false }
+      return !data.sync.includes(.reminders, list)
+    }
   }
   /// Tasks of repeating reminders that were completed and are open again for the next time, as Apple
   /// keeps using the same reminder.

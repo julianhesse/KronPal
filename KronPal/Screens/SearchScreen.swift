@@ -13,14 +13,23 @@ struct SearchScreen: View {
 
   var body: some View {
     @Bindable var store = store
-    let found = store.found(store.search)
-    let held = Set(linger.held.map(\.id))
-    let open = found.filter { !$0.done || held.contains($0.id) }
-    let done = found.filter { $0.done && !held.contains($0.id) }
+    let order = store.data.searchOrder
+    let found = store.found(store.search, by: order)
+    let held = Dictionary(
+      linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
+    let open = found.filter { !$0.done || held[$0.id] != nil }
+    let done = found.filter { $0.done && held[$0.id] == nil }
     let showsDone = doneShown ?? open.isEmpty
     let tags = store.tags
     VStack(alignment: .leading, spacing: 18) {
-      Text("Search").font(.system(size: 29, weight: .light))
+      HStack(alignment: .top) {
+        Text("Search").font(.system(size: 29, weight: .light))
+        Spacer()
+        if !store.search.isEmpty {
+          OrderMenu(
+            order: $store.data.searchOrder, choices: TaskOrder.allCases.filter { $0 != .list })
+        }
+      }
       HStack(spacing: 10) {
         Image(systemName: "magnifyingglass").foregroundStyle(KP.secondary)
         TextField(
@@ -54,7 +63,12 @@ struct SearchScreen: View {
           if !store.search.isEmpty {
             Text(open.count == 1 ? "1 open task" : "\(open.count) open tasks")
               .font(.system(size: 14)).foregroundStyle(KP.secondary).padding(.bottom, 4)
-            ForEach(open) { row($0, at: 0) }
+            ForEach(ListLine.lines(store.sections(open, by: order, held: held))) { line in
+              switch line {
+              case .title(let title, let count, _): SectionTitle(title: title, count: count)
+              case .task(let task): row(task, at: 0)
+              }
+            }
             if !done.isEmpty {
               doneToggle(done.count, isOn: showsDone)
               if showsDone { ForEach(done) { row($0, at: 0) } }
@@ -63,7 +77,7 @@ struct SearchScreen: View {
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 40)
       }
     }.padding(.horizontal, 32).padding(.top, 20)
-      .environment(editor).finishesEditing { editor.close(in: store) }
+      .environment(editor).finishes(editor, in: store)
       .onAppear { typing = true }
       .onChange(of: tags) {
         // Undone, renamed or removed: nothing says any longer what is being shown.
@@ -135,8 +149,12 @@ struct SearchScreen: View {
         Button("Delete", role: .destructive) { store.delete(task) }
       }.taskPopover(.row(task.id), edge: .bottom)
   }
-  private func detail(_ task: WorkItem) -> String {
-    store.place(task) + (store.status(task).map { " · " + $0 } ?? "")
+  private func detail(_ task: WorkItem) -> String? {
+    let order = store.data.searchOrder
+    // The title of the section already says which project it is.
+    let place = order == .project ? store.task(task.parentID)?.title : store.place(task)
+    let parts = [place, store.detail(task, by: order)].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
   private func edit(_ task: WorkItem) {
     // A task just ticked off is about to leave and would take the popover with it.

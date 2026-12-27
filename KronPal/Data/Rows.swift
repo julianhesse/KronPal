@@ -129,6 +129,7 @@ nonisolated extension Journal {
       ("sounds", "\(sounds)"), ("sound_style", soundStyle.rawValue),
       ("reminder_interval", reminderInterval.map { "\($0)" }),
       ("reminder_sound", reminderSound.rawValue), ("inbox_order", inboxOrder.rawValue),
+      ("search_order", searchOrder.rawValue),
       ("alarms", "\(alarms)"), ("alarm_sounds", "\(alarmSounds)"),
       ("alarm_sound", alarmSound.rawValue), ("alarm_repeat", "\(alarmRepeat ?? 0)"),
       ("auto_pip", "\(autoPip)"),
@@ -285,7 +286,8 @@ nonisolated extension Journal {
       $0 > 0 ? $0 : nil
     }
     reminderSound = setting("reminder_sound").flatMap(ReminderSound.init) ?? reminderSound
-    inboxOrder = setting("inbox_order").flatMap(InboxOrder.init) ?? inboxOrder
+    inboxOrder = setting("inbox_order").flatMap(TaskOrder.init) ?? inboxOrder
+    searchOrder = setting("search_order").flatMap(TaskOrder.init) ?? searchOrder
     alarms = setting("alarms").flatMap { Bool($0) } ?? alarms
     alarmSounds = setting("alarm_sounds").flatMap { Bool($0) } ?? alarmSounds
     alarmSound = setting("alarm_sound").flatMap(AlarmSound.init) ?? alarmSound
