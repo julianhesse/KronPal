@@ -367,18 +367,21 @@ import XCTest
     try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
     let old = backups.appending(path: "kronpal version 1.sqlite")
     try Data().write(to: old)
+    // Of a copy that is gone, which SQLite would mix into a new one with this name.
+    try Data("x".utf8).write(to: backups.appending(path: "kronpal version 1 (2).sqlite-wal"))
     let sql = try SQLite(file.path)
     try sql.run("PRAGMA user_version = 1")
     sql.close()
     XCTAssertNil(Store(file: file, service: FakeCalendarService()).storageError)
     XCTAssertEqual(try Data(contentsOf: old).count, 0)
-    let copy = try SQLite(backups.appending(path: "kronpal version 1 (2).sqlite").path)
+    let copy = try SQLite(backups.appending(path: "kronpal version 1 (3).sqlite").path)
     XCTAssertEqual(try copy.run("SELECT title FROM task").first?["title"], .text("Newer"))
     copy.close()
     // Only an upgrade makes one.
     _ = Store(file: file, service: FakeCalendarService())
     let names = try FileManager.default.contentsOfDirectory(atPath: backups.path)
     XCTAssertEqual(names.count { $0.contains("version") && $0.hasSuffix(".sqlite") }, 2)
+    XCTAssertFalse(names.contains { $0.contains(".new") })
   }
   func testDeletingAProjectSavesWhatIsBeingTyped() throws {
     let store = Store(file: folder.appending(path: "a.sqlite"), service: FakeCalendarService())
@@ -387,6 +390,30 @@ import XCTest
     let task = store.addTask("A", projectID: project.id)
     store.editors[UUID()] = { store.setNotes(task.id, from: "", to: "Typed") }
     store.deleteProject(project.id)
+    store.editors = [:]
+    try store.restore(try XCTUnwrap(store.database?.deletions().first))
+    XCTAssertEqual(store.task(task.id)?.notes, "Typed")
+  }
+  func testProjectStaysIfItsLastChangesCannotBeSaved() throws {
+    let file = folder.appending(path: "a.sqlite")
+    let store = Store(file: file, service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let task = store.addTask("A", projectID: project.id)
+    store.start(task)
+    store.editors[UUID()] = { store.setNotes(task.id, from: "", to: "Typed") }
+    let other = try SQLite(file.path)
+    try other.run("BEGIN IMMEDIATE")
+    store.deleteProject(project.id)
+    XCTAssertNotNil(store.storageError)
+    XCTAssertNotNil(store.project(project.id))
+    XCTAssertEqual(store.current?.id, task.id)
+    try other.run("COMMIT")
+    other.close()
+    store.deleteProject(project.id)
+    XCTAssertNil(store.storageError)
+    XCTAssertNil(store.project(project.id))
+    XCTAssertNil(store.current)
     store.editors = [:]
     try store.restore(try XCTUnwrap(store.database?.deletions().first))
     XCTAssertEqual(store.task(task.id)?.notes, "Typed")

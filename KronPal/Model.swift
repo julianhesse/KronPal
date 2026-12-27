@@ -821,10 +821,11 @@ private struct TaskIndex {
   func deleteProject(_ id: UUID) {
     // Restored later, its tasks have what was typed last.
     finishEditing()
-    if let current, current.projectID == id {
-      checkpoint()
-      data.session = nil
-    }
+    let isCurrent = current?.projectID == id
+    if isCurrent { checkpoint() }
+    // What could not be saved could not be restored either, so then the project stays.
+    guard save() else { return }
+    if isCurrent { data.session = nil }
     if let last = lastCompleted, last.projectID == id { lastCompleted = nil }
     // Its tasks cannot come back without it.
     history = UndoHistory()

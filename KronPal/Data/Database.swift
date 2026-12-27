@@ -80,14 +80,17 @@ final class Database {
     let name = "kronpal version \(version)"
     var copy = folder.appending(path: name + ".sqlite")
     var number = 2
-    while files.fileExists(atPath: copy.path) {
+    // SQLite would read files left next to an earlier copy as part of this one.
+    while ["", "-wal", "-shm", "-journal"].contains(where: { files.fileExists(atPath: copy.path + $0) }) {
       copy = folder.appending(path: "\(name) (\(number)).sqlite")
       number += 1
     }
     try files.createDirectory(at: folder, withIntermediateDirectories: true)
     // Only a complete copy gets the final name.
-    let draft = copy.appendingPathExtension("new")
-    try? files.removeItem(at: draft)
+    let draft = folder.appending(path: UUID().uuidString + ".new")
+    defer {
+      for end in ["", "-wal", "-shm", "-journal"] { try? files.removeItem(atPath: draft.path + end) }
+    }
     try sql.run("VACUUM INTO ?", [.text(draft.path)])
     let check = try SQLite(draft.path)
     defer { check.close() }
