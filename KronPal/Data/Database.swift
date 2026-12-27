@@ -156,6 +156,7 @@ final class Database {
     journal.sync = try decode("apple_sync", SyncSettings.self) ?? SyncSettings()
     journal.assistant = try decode("assistant", AssistantSettings.self) ?? AssistantSettings()
     journal.left = try decode("left_timers", [UUID: LeftTimer].self) ?? [:]
+    journal.countLeft()
     journal.session?.seen = try deviceSetting("timer_seen").flatMap(DateFormat.instant)
     journal.events += try sql.run("SELECT * FROM calendar_cache ORDER BY rowid").compactMap { raw in
       guard let id = raw["id"]?.text.flatMap(UUID.init),
@@ -583,6 +584,18 @@ final class Database {
     }
     self.clock = clock
     return timerChanged
+  }
+  /// Logged time that was last deleted by one of these changes from another device.
+  func deletedTime(_ records: [Record]) throws -> Set<UUID> {
+    var result: Set<UUID> = []
+    for remote in records where remote.table == Schema.time.name {
+      let stamp = remote.stamp("deleted_at")
+      guard remote.values["deleted_at"].map({ $0 != .null }) == true, !stamp.hasSuffix(device),
+        try record(Schema.time, remote.id)?.stamp("deleted_at") == stamp
+      else { continue }
+      if let id = UUID(uuidString: remote.id) { result.insert(id) }
+    }
+    return result
   }
   func isDeleted(_ entry: Entry) -> Bool {
     (try? record(Schema.time, entry.id.uuidString))

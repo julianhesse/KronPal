@@ -492,7 +492,7 @@ import XCTest
     var new = old
     new.seconds = seconds
     new.edited = true
-    XCTAssertNotNil(device.store.replaceTime([old], with: [new]))
+    XCTAssertTrue(device.store.replaceTime([old], with: [new]))
   }
   func testCorrectedTimeIsNotLoggedAgainElsewhere() throws {
     for isDeleted in [false, true] {
@@ -622,11 +622,72 @@ import XCTest
     new.store.pause()
     XCTAssertEqual(new.store.elapsed, 180)
     XCTAssertEqual(new.store.invested(write.id), 180)
-    // Only time from now on is known to belong to the countdown.
-    for entry in new.store.data.log { new.store.deleteTime(entry.id) }
-    XCTAssertEqual(new.store.elapsed, 120)
-    new.store.undo()
+    // Nobody knows which time belongs to it, so it goes on as it is.
+    new.store.deleteTime(new.store.data.log[0].id)
     XCTAssertEqual(new.store.elapsed, 180)
+    XCTAssertEqual(try new.database.load().session?.elapsed, 180)
+  }
+  func testCountdownFollowsCorrectionsMadeMeanwhile() throws {
+    for isDeleted in [false, true] {
+      let (a, b) = (device("a\(isDeleted)"), device("b\(isDeleted)"))
+      let write = a.store.addTask("Write")
+      a.store.start(write)
+      a.date += 180
+      a.store.pause()
+      a.date += 10
+      a.store.resume()
+      try sync(a, b)
+      b.date += 200
+      if isDeleted { b.store.deleteTime(b.store.data.log[0].id) } else { try cut(b, to: 60) }
+      a.date += 120
+      a.store.pause()
+      for _ in 0..<2 {
+        try sync(a, b)
+        XCTAssertEqual(a.rows, b.rows)
+        for device in [a, b] {
+          XCTAssertEqual(device.store.elapsed, isDeleted ? 120 : 180)
+          XCTAssertEqual(device.store.invested(write.id), isDeleted ? 120 : 180)
+        }
+      }
+      // Each device deletes another entry.
+      a.store.data.log.map(\.id).first.map(a.store.deleteTime)
+      b.store.data.log.map(\.id).last.map(b.store.deleteTime)
+      try sync(a, b)
+      XCTAssertEqual(a.rows, b.rows)
+      for device in [a, b] {
+        XCTAssertEqual(device.store.elapsed, device.store.invested(write.id))
+        if !isDeleted { XCTAssertEqual(device.store.elapsed, 0) }
+      }
+    }
+  }
+  func testRedoLeavesTimeDeletedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.date += 7200
+    b.date += 7200
+    a.store.tick()
+    var draft = TimeDraft(now: a.store.now, calendar: a.store.calendar)
+    draft.taskID = write.id
+    a.store.saveTime(draft)
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertTrue(a.store.canRedo)
+    b.date += 5
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    XCTAssertFalse(a.store.canRedo)
+    a.store.redo()
+    try sync(a, b)
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    XCTAssertTrue(b.store.data.log.isEmpty)
+    // Taking back an own deletion still works after syncing.
+    a.store.saveTime(draft)
+    try sync(a, b)
+    a.store.undo()
+    try sync(a, b)
+    a.store.redo()
+    try sync(a, b)
+    XCTAssertEqual(b.store.invested(write.id), 1800)
   }
   func testOverlapsEnteredByHandAreKept() throws {
     let a = device("a")

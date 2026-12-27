@@ -30,13 +30,20 @@ struct UndoHistory {
     static let complete = "Complete"
     var oldTime: [Entry] = []
     var newTime: [Entry] = []
-    /// What the time changed in each countdown.
-    var timer: [UUID: Double] = [:]
   }
   var undo: [Step] = []
   var redo: [Step] = []
   /// Nested changes belong to the outermost action.
   var recording = false
+
+  mutating func forgetTime(_ ids: Set<UUID>) {
+    guard !ids.isEmpty else { return }
+    func isGone(_ step: Step) -> Bool {
+      (step.oldTime + step.newTime).contains { ids.contains($0.id) }
+    }
+    undo.removeAll(where: isGone)
+    redo.removeAll(where: isGone)
+  }
 }
 
 extension Store {
@@ -91,12 +98,9 @@ extension Store {
     history.redo = []
   }
   func undo() {
-    guard var step = history.undo.popLast() else { return }
+    guard let step = history.undo.popLast() else { return }
     if step.isTime {
-      guard let timer = replaceTime(step.newTime, with: step.oldTime, takingBack: step.timer)
-      else { return }
-      step.timer = timer
-      history.redo.append(step)
+      if replaceTime(step.newTime, with: step.oldTime) { history.redo.append(step) }
       return
     }
     savingTogether {
@@ -113,12 +117,9 @@ extension Store {
     history.redo.append(step)
   }
   func redo() {
-    guard var step = history.redo.popLast() else { return }
+    guard let step = history.redo.popLast() else { return }
     if step.isTime {
-      guard let timer = replaceTime(step.oldTime, with: step.newTime, takingBack: step.timer)
-      else { return }
-      step.timer = timer
-      history.undo.append(step)
+      if replaceTime(step.oldTime, with: step.newTime) { history.undo.append(step) }
       return
     }
     savingTogether {

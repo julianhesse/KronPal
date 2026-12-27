@@ -126,13 +126,8 @@ extension Store {
       let old = data.session
       let timerChanged = try database.merge(records)
       var next = keepingDraft(try database.load())
-      // Countdowns left here follow corrections made elsewhere.
-      for (task, var timer) in next.left {
-        guard let id = timer.id else { continue }
-        timer.elapsed = max(
-          0, timer.elapsed + next.log.counted(in: id, of: task) - data.log.counted(in: id, of: task))
-        next.left[task] = timer
-      }
+      // Someone deleted this time elsewhere, so undo and redo must not bring it back.
+      history.forgetTime(try database.deletedTime(records))
       var isLogging = false
       // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
       if var old, old.since != nil, ownsTimer,

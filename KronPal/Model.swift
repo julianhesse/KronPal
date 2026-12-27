@@ -141,8 +141,15 @@ nonisolated struct Session: Codable, Equatable {
   var stepID: UUID?
   /// The device it was started or resumed on. Only that one can tell whether the user was away.
   var device: String?
-  /// Tells this countdown from earlier ones of the same task. Nil if it is from before this was saved.
+  /// Tells this countdown from earlier ones of the same task. `elapsed` is the sum of its entries in
+  /// the log. Nil if it is from before this was saved, then `elapsed` stands on its own.
   var id: UUID? = UUID()
+}
+nonisolated extension Session {
+  /// Follows its entries, which can be corrected on any device.
+  mutating func count(_ log: [Entry]) {
+    if let id { elapsed = log.counted(in: id, of: taskID) }
+  }
 }
 /// Where the countdown of a task was when the user switched to another one.
 nonisolated struct LeftTimer: Codable, Equatable {
@@ -392,7 +399,6 @@ private struct TaskIndex {
     now = start
     var next = data
     log(&s, in: &next)
-    s.elapsed += start.timeIntervalSince(since)
     s.since = nil
     s.awaySince = start
     next.session = s
@@ -493,7 +499,7 @@ private struct TaskIndex {
       if let timer = next.left.removeValue(forKey: item.id) {
         session.planned = max(0, timer.planned + Double(item.estimate - timer.estimate) * 60)
         session.elapsed = timer.elapsed
-        session.id = timer.id ?? session.id
+        session.id = timer.id
       }
       next.session = session
       data = next
@@ -504,16 +510,12 @@ private struct TaskIndex {
     // Going on with one whose time is over is an answer already.
     settleTimeUp()
   }
-  /// Adds the time since then to the log, unless it was already deleted on another device.
+  /// Moves the time since then into the log, unless it was already deleted on another device.
   func log(_ session: inout Session, in journal: inout Journal, until limit: Date? = nil) {
-    let id = session.id ?? UUID()
-    session.id = id
-    journal.add(
-      entries(until: limit).filter { database?.isDeleted($0) != true }.map {
-        var entry = $0
-        entry.countdownID = id
-        return entry
-      })
+    let new = entries(until: limit)
+    journal.add(new.filter { database?.isDeleted($0) != true })
+    session.elapsed += new.reduce(0) { $0 + $1.seconds }
+    session.count(journal.log)
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
@@ -537,7 +539,6 @@ private struct TaskIndex {
     guard var s = data.session, let since = s.since else { return }
     var next = data
     log(&s, in: &next)
-    s.elapsed += live
     s.since = pause ? nil : max(since, now)
     s.seen = now
     next.session = s

@@ -325,6 +325,7 @@ nonisolated extension Journal {
     }
     placeSubtasks()
     countTimeOnce()
+    session?.count(log)
     var repeating: Set<UUID> = []
     habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
     var entries: Set<UUID> = []

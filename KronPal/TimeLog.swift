@@ -241,37 +241,17 @@ extension Store {
     if let old = data.log.first(where: { $0.id == id }) { changeTime("Delete Time", [old], []) }
   }
   private func changeTime(_ name: String, _ old: [Entry], _ new: [Entry]) {
-    guard let timer = replaceTime(old, with: new) else { return }
-    record(.init(name: name, oldTime: old, newTime: new, timer: timer))
+    if replaceTime(old, with: new) { record(.init(name: name, oldTime: old, newTime: new)) }
   }
-  /// Also corrects the countdown the time belongs to, and returns by how much. `takingBack` is what an
-  /// earlier change did to it. Nil if the time was changed elsewhere since, which wins.
-  func replaceTime(
-    _ old: [Entry], with new: [Entry], takingBack earlier: [UUID: Double] = [:]
-  ) -> [UUID: Double]? {
+  /// Also corrects the countdown the time belongs to. False if the time was changed elsewhere since,
+  /// which wins.
+  @discardableResult func replaceTime(_ old: [Entry], with new: [Entry]) -> Bool {
     let ids = Set(old.map(\.id)).union(new.map(\.id))
     let now = data.log.filter { ids.contains($0.id) }
     guard now.count == old.count,
       old.allSatisfy({ entry in now.contains { $0.id == entry.id && $0.isSame(as: entry) } })
-    else { return nil }
-    var applied: [UUID: Double] = [:]
-    func correct(_ elapsed: inout Double, _ id: UUID?, of task: UUID) {
-      guard let id else { return }
-      let change =
-        earlier[id].map { -$0 } ?? new.counted(in: id, of: task) - old.counted(in: id, of: task)
-      let corrected = max(0, elapsed + change)
-      if corrected != elapsed || change != 0 { applied[id] = corrected - elapsed }
-      elapsed = corrected
-    }
+    else { return false }
     var copy = data
-    if var session = copy.session {
-      correct(&session.elapsed, session.id, of: session.taskID)
-      copy.session = session
-    }
-    for (task, var timer) in copy.left {
-      correct(&timer.elapsed, timer.id, of: task)
-      copy.left[task] = timer
-    }
     copy.log.removeAll { ids.contains($0.id) }
     copy.log += new.map { entry in
       // Taking back an edit is a correction too, so it has to win over the edit on other devices.
@@ -279,8 +259,10 @@ extension Store {
       if old.contains(where: { $0.id == entry.id }) { entry.edited = true }
       return entry
     }
+    copy.session?.count(copy.log)
+    copy.countLeft()
     data = copy
-    return applied
+    return true
   }
 }
 nonisolated extension Entry {
@@ -298,5 +280,13 @@ nonisolated extension [Entry] {
   /// Seconds that are part of a countdown. Time moved to another task no longer is.
   func counted(in countdown: UUID, of task: UUID) -> Double {
     reduce(0) { $1.countdownID == countdown && $1.taskID == task ? $0 + $1.seconds : $0 }
+  }
+}
+nonisolated extension Journal {
+  /// Countdowns left for another task follow their entries as well.
+  mutating func countLeft() {
+    for (task, timer) in left {
+      if let id = timer.id { left[task]?.elapsed = log.counted(in: id, of: task) }
+    }
   }
 }
