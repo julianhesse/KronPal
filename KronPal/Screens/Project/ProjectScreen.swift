@@ -5,7 +5,11 @@ struct ProjectScreen: View {
   @Environment(Store.self) private var store
   var body: some View {
     if let project = store.project(projectID) {
-      ProjectDetail(project: project).id(projectID)
+      if project.archived == nil {
+        ProjectDetail(project: project.withoutArchive).id(projectID)
+      } else {
+        ArchivedProject(project: project).id(projectID)
+      }
     }
   }
 }
@@ -20,6 +24,7 @@ struct ProjectDetail: View {
   @State var folded = Set<UUID>()
   /// Groups and parent tasks whose done tasks are shown.
   @State var doneShown = Set<UUID>()
+  @State var archiveShown = false
   @State var dragging: OutlineItem?
   @State var dragCount = 0
   /// Where the pointer was sideways when the drag began.
@@ -37,7 +42,7 @@ struct ProjectDetail: View {
   @FocusState var searchFocus: Bool
   @State var hovering: UUID?
   @State private var initialized = false
-  var tasks: [WorkItem] { store.data.tasks.filter { $0.projectID == project.id } }
+  var tasks: [WorkItem] { store.tasks(in: project) }
   var body: some View {
     GeometryReader { geo in
       HStack(spacing: 0) {
@@ -159,6 +164,7 @@ struct ProjectDetail: View {
             folded = Set(project.groups.map(\.id) + tasks.map(\.id))
             doneShown.removeAll()
           }
+          Button("Archive project") { store.archive(project.id) }
           Button(store.undoTitle) { restore() }.disabled(!store.canUndo)
         } label: {
           Image(systemName: "ellipsis")

@@ -49,7 +49,8 @@ extension Store {
     let snoozed = alarmMemory.silent.filter { $0.value != .distantFuture }.keys
     due += snoozed.filter { alarm in
       guard case .start(let start) = alarm.reason, !due.contains(alarm),
-        let task = task(alarm.taskID), task.start == start, !task.done, task.id != current?.id
+        let task = task(alarm.taskID), task.start == start, !task.done, task.id != current?.id,
+        !data.archive.contains(task)
       else { return false }
       return !workedOn(task, since: start)
     }

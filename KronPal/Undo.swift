@@ -20,6 +20,9 @@ struct UndoHistory {
     var newHabits: [Habit] = []
     var oldEntries: [HabitEntry] = []
     var newEntries: [HabitEntry] = []
+    /// When projects and groups were archived, only those that changed.
+    var oldArchive: [UUID: Date] = [:]
+    var newArchive: [UUID: Date] = [:]
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
@@ -43,10 +46,12 @@ extension Store {
     let before = withoutDraft(data)
     let (old, oldBlocks) = (before.tasks, before.blocks)
     let (oldHabits, oldEntries) = (before.habits, before.habitLog)
+    let oldArchive = before.archiveDates
     let result = savingTogether(change)
     history.recording = false
     let after = withoutDraft(data)
     let (new, blocks, habits, entries) = (after.tasks, after.blocks, after.habits, after.habitLog)
+    let archive = after.archiveDates
     func map(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
       Dictionary(
         tasks.enumerated().map {
@@ -57,6 +62,7 @@ extension Store {
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
     guard
       !changed.isEmpty || oldBlocks != blocks || oldHabits != habits || oldEntries != entries
+        || oldArchive != archive
     else { return result }
     let none = { UndoHistory.Slot(id: $0, index: 0, item: nil) }
     history.undo.append(
@@ -68,7 +74,9 @@ extension Store {
         oldHabits: Self.missing(oldHabits, in: habits),
         newHabits: Self.missing(habits, in: oldHabits),
         oldEntries: Self.missing(oldEntries, in: entries),
-        newEntries: Self.missing(entries, in: oldEntries)))
+        newEntries: Self.missing(entries, in: oldEntries),
+        oldArchive: oldArchive.filter { archive[$0.key] != $0.value },
+        newArchive: archive.filter { oldArchive[$0.key] != $0.value }))
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
     return result
@@ -76,11 +84,14 @@ extension Store {
   func undo() {
     guard let step = history.undo.popLast() else { return }
     savingTogether {
+      restore(step.oldArchive, from: step.newArchive)
       restore(step.before, from: step.after)
       restore(step.oldBlocks, from: step.newBlocks)
       let kept = kept(step.before)
       restore(\.habits, step.oldHabits, from: step.newHabits, except: kept)
       restore(\.habitLog, step.oldEntries, from: step.newEntries, except: kept)
+      // The step can archive the task in focus, or move it back to where it is archived by now.
+      endSession(in: data.archive)
     }
     forgetCompleted()
     history.redo.append(step)
@@ -92,11 +103,13 @@ extension Store {
         checkpoint()
         data.session = nil
       }
+      restore(step.newArchive, from: step.oldArchive)
       restore(step.after, from: step.before)
       restore(step.newBlocks, from: step.oldBlocks)
       let kept = kept(step.after)
       restore(\.habits, step.newHabits, from: step.oldHabits, except: kept)
       restore(\.habitLog, step.newEntries, from: step.oldEntries, except: kept)
+      endSession(in: data.archive)
     }
     forgetCompleted()
     history.undo.append(step)
@@ -130,6 +143,14 @@ extension Store {
       data[keyPath: list].filter { !ids.contains($0.id) }
       + target.filter { ids.contains($0.id) && task($0.taskID) != nil }
   }
+  private func restore(_ target: [UUID: Date], from replaced: [UUID: Date]) {
+    guard !target.isEmpty || !replaced.isEmpty else { return }
+    let now = data.archiveDates
+    // Changed elsewhere since, which wins over an older edit.
+    for id in Set(target.keys).union(replaced.keys) where now[id] == replaced[id] {
+      data.setArchived(id, target[id])
+    }
+  }
   private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ blocks: [TimeBlock]) -> [UUID: TimeBlock] {
@@ -149,7 +170,7 @@ extension Store {
       let samePlace =
         now.projectID == edited.projectID
         && (now.groupID == edited.groupID
-          || !hasGroup(edited) && now.groupID == project(now.projectID)?.groups.first?.id)
+          || !hasGroup(edited) && now.groupID == project(now.projectID)?.mainGroup?.id)
       guard let old = old[now.id] else { return sameTime && samePlace ? nil : now }
       var block = now
       if sameTime { (block.start, block.duration) = (old.start, old.duration) }
@@ -164,7 +185,7 @@ extension Store {
       edited[$0.id] == nil && !present.contains($0.id) && project($0.projectID) != nil
     }
     for i in blocks.indices where old[blocks[i].id] != nil && !hasGroup(blocks[i]) {
-      blocks[i].groupID = project(blocks[i].projectID)?.groups.first?.id
+      blocks[i].groupID = project(blocks[i].projectID)?.mainGroup?.id
     }
     data.blocks = blocks
   }
@@ -193,9 +214,10 @@ extension Store {
         item.title = now.title
         item.deadline = now.deadline
       }
-      let groups = project(after.projectID)?.groups ?? []
+      let owner = project(after.projectID)
       let isReplaced =
-        !groups.contains { $0.id == after.groupID } && now.groupID == groups.first?.id
+        owner?.groups.contains { $0.id == after.groupID } != true
+        && now.groupID == owner?.mainGroup?.id
       now.revert(from: after, to: item, groupFollows: after.parentID != nil || isReplaced)
       return .init(id: slot.id, index: slot.index, item: now)
     }
@@ -225,7 +247,7 @@ extension Store {
       if let owner = project(item.projectID),
         !owner.groups.contains(where: { $0.id == item.groupID })
       {
-        item.groupID = owner.groups.first?.id
+        item.groupID = owner.mainGroup?.id
       }
       if let reminder = item.reminderID { copy.hiddenReminders.remove(reminder) }
       copy.tasks.insert(item, at: min(slot.index, copy.tasks.count))
