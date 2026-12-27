@@ -15,7 +15,8 @@ protocol CalendarService {
   /// and which of them repeat.
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>)
   /// `local` is the ID the reminder has on this device, if it is known.
-  func setCompleted(_ id: String, local: String?, _ done: Bool) throws
+  /// `date` is when it was done, which can be long before this is sent.
+  func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws
   /// Creates an event, or writes what differs from the old one. The rest
   /// keeps what it has in Apple Calendar by now, see `edited`.
   /// `future` also changes all later ones of a repeating event.
@@ -57,10 +58,12 @@ final class FakeCalendarService: CalendarService {
   }
   var failure: Error?
   private(set) var completedLocalID: String?
-  func setCompleted(_ id: String, local: String?, _ done: Bool) throws {
+  private(set) var completionDates: [String: Date] = [:]
+  func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws {
     if let failure { throw failure }
     completedLocalID = local
     completions[id] = done
+    completionDates[id] = date
   }
   private(set) var futureChanges = 0
   private var created = 0
@@ -398,7 +401,7 @@ enum CalendarFailure: LocalizedError {
         $0 << 8 | Int((min(1, max(0, $1)) * 255).rounded())
       }
     }
-    func setCompleted(_ id: String, local: String?, _ done: Bool) throws {
+    func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws {
       let local = local.flatMap { store.calendarItem(withIdentifier: $0) as? EKReminder }
       guard
         let r = local
@@ -408,6 +411,7 @@ enum CalendarFailure: LocalizedError {
         throw CalendarFailure.missing
       }
       r.isCompleted = done
+      if done, let date { r.completionDate = date }
       try store.save(r, commit: true)
     }
   }
