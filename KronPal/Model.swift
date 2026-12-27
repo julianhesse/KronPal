@@ -819,6 +819,8 @@ private struct TaskIndex {
   }
   /// Removes the project with its tasks and notes. A running session on it is ended first.
   func deleteProject(_ id: UUID) {
+    // Restored later, its tasks have what was typed last.
+    finishEditing()
     if let current, current.projectID == id {
       checkpoint()
       data.session = nil

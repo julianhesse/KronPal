@@ -95,7 +95,7 @@ extension Store {
     let known = Dictionary(uniqueKeysWithValues: tags.map { ($0.id, $0.name) })
     return Tag.tidy(names.map { name in Tag.clean(name).flatMap { known[Tag.key($0)] } ?? name })
   }
-  /// Renames a tag on all tasks, or removes it. Renamed to another tag, the two become one.
+  /// Renames a tag on all tasks, also archived ones, or removes it. Renamed to another tag, the two become one.
   func renameTag(_ name: String, to new: String?) {
     let key = Tag.key(name)
     let target = new.map(Tag.split)
@@ -123,9 +123,9 @@ extension Store {
   /// Adds an open copy with its subtasks right below. Plans, logged time, the rhythm and the link to
   /// Apple Reminders stay with the original.
   @discardableResult func duplicate(_ item: WorkItem) -> WorkItem? {
-    guard task(item.id) != nil, let i = data.tasks.firstIndex(where: { $0.id == item.id }) else {
-      return nil
-    }
+    guard let now = task(item.id), !data.archive.contains(now),
+      let i = data.tasks.firstIndex(where: { $0.id == item.id })
+    else { return nil }
     var copies: [WorkItem] = []
     var seen: Set<UUID> = []
     func copy(_ task: WorkItem, below parent: UUID?) {

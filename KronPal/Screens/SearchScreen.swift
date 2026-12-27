@@ -79,8 +79,8 @@ struct SearchScreen: View {
     }.padding(.horizontal, 32).padding(.top, 20)
       .environment(editor).finishes(editor, in: store)
       .onAppear { typing = true }
-      .onChange(of: tags) {
-        // Undone, renamed or removed: nothing says any longer what is being shown.
+      .onChange(of: tags, initial: true) {
+        // Undone, renamed, removed or archived, maybe on another screen: nothing says any longer what is being shown.
         if let tag = store.search.tag, !tags.contains(where: { $0.id == Tag.key(tag) }) {
           store.search.tag = nil
         }
@@ -94,7 +94,7 @@ struct SearchScreen: View {
         Button("Rename") { rename(tag) }
         Button("Cancel", role: .cancel) {}
       } message: { _ in
-        Text("This changes it on all tasks. The name of another tag makes the two one.")
+        Text("This changes it on all tasks, also archived ones. The name of another tag makes the two one.")
       }
   }
 

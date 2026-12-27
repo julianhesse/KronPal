@@ -58,7 +58,7 @@ The same in projects and in the inbox. One click selects a task, a double click 
 | Adding | Type and press Return or comma, or pick one of the suggestions. Text still in the field when the popover closes counts as a tag. |
 | In lists | Shown next to the title as `#tag`, if there is room. The title always comes first. |
 | Subtasks | Do not inherit tags. Search shows the task they belong to. |
-| Rename and remove everywhere | From the list of tags in Search, as one step to undo. It does not count as working on the tasks, so "untouched for three weeks" stays right. |
+| Rename and remove everywhere | From the list of tags in Search, as one step to undo. Includes archived tasks, or the old tag would come back with them. It does not count as working on the tasks, so "untouched for three weeks" stays right. |
 | Unused tags | Disappear on their own, as a tag only exists on tasks |
 
 ### Search

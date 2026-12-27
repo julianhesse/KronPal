@@ -73,16 +73,28 @@ final class Database {
   }
   func close() { sql.close() }
   /// Older versions of the app cannot open the file once it is upgraded, so they get a copy.
+  /// Each attempt makes its own, as an upgrade can fail and the file be used for longer after that.
   private func keepCopy(of version: Int) throws {
     let files = FileManager.default
     let folder = url.deletingLastPathComponent().appending(path: "Backups")
-    let copy = folder.appending(path: "kronpal version \(version).sqlite")
-    guard !files.fileExists(atPath: copy.path) else { return }
+    let name = "kronpal version \(version)"
+    var copy = folder.appending(path: name + ".sqlite")
+    var number = 2
+    while files.fileExists(atPath: copy.path) {
+      copy = folder.appending(path: "\(name) (\(number)).sqlite")
+      number += 1
+    }
     try files.createDirectory(at: folder, withIntermediateDirectories: true)
     // Only a complete copy gets the final name.
     let draft = copy.appendingPathExtension("new")
     try? files.removeItem(at: draft)
     try sql.run("VACUUM INTO ?", [.text(draft.path)])
+    let check = try SQLite(draft.path)
+    defer { check.close() }
+    guard try check.run("PRAGMA integrity_check").first?["integrity_check"]?.text == "ok",
+      try check.run("PRAGMA user_version").first?["user_version"]?.int == version
+    else { throw DataError("The copy of your data from before the update is damaged.") }
+    check.close()
     try files.moveItem(at: draft, to: copy)
   }
 

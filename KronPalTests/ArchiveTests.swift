@@ -63,6 +63,7 @@ import XCTest
       XCTAssertEqual(store.found(TaskSearch(text: "call"), by: order).map(\.id), [b.id])
     }
     XCTAssertEqual(store.tags, [TagCount(name: "phone", open: 1)])
+    XCTAssertNil(store.duplicate(a))
     store.unarchive(one)
     XCTAssertEqual(store.found(TaskSearch(text: "call")).count, 2)
     XCTAssertEqual(store.tags.map(\.name), ["old", "phone"])

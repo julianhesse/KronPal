@@ -359,6 +359,38 @@ import XCTest
     XCTAssertEqual(try copy.run("SELECT title FROM task").first?["title"], .text("Kept"))
     copy.close()
   }
+  func testEachUpgradeKeepsItsOwnCopy() throws {
+    let file = folder.appending(path: "a/kronpal.sqlite")
+    let backups = file.deletingLastPathComponent().appending(path: "Backups")
+    Store(file: file, service: FakeCalendarService()).addTask("Newer")
+    // Left by an upgrade that did not finish.
+    try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+    let old = backups.appending(path: "kronpal version 1.sqlite")
+    try Data().write(to: old)
+    let sql = try SQLite(file.path)
+    try sql.run("PRAGMA user_version = 1")
+    sql.close()
+    XCTAssertNil(Store(file: file, service: FakeCalendarService()).storageError)
+    XCTAssertEqual(try Data(contentsOf: old).count, 0)
+    let copy = try SQLite(backups.appending(path: "kronpal version 1 (2).sqlite").path)
+    XCTAssertEqual(try copy.run("SELECT title FROM task").first?["title"], .text("Newer"))
+    copy.close()
+    // Only an upgrade makes one.
+    _ = Store(file: file, service: FakeCalendarService())
+    let names = try FileManager.default.contentsOfDirectory(atPath: backups.path)
+    XCTAssertEqual(names.count { $0.contains("version") && $0.hasSuffix(".sqlite") }, 2)
+  }
+  func testDeletingAProjectSavesWhatIsBeingTyped() throws {
+    let store = Store(file: folder.appending(path: "a.sqlite"), service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let task = store.addTask("A", projectID: project.id)
+    store.editors[UUID()] = { store.setNotes(task.id, from: "", to: "Typed") }
+    store.deleteProject(project.id)
+    store.editors = [:]
+    try store.restore(try XCTUnwrap(store.database?.deletions().first))
+    XCTAssertEqual(store.task(task.id)?.notes, "Typed")
+  }
   func testReadsFilesFromBeforeTheDatabase() throws {
     var journal = Journal()
     journal.tasks = [WorkItem(title: "A", done: true, touched: start)]
