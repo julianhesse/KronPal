@@ -466,7 +466,12 @@ private struct TaskIndex {
   var current: WorkItem? { task(data.session?.taskID) }
   var running: Bool { data.session?.since != nil }
   var live: Double { data.session?.since.map { max(0, now.timeIntervalSince($0)) } ?? 0 }
-  var elapsed: Double { (data.session?.elapsed ?? 0) + live }
+  var elapsed: Double {
+    guard let session = data.session else { return 0 }
+    // Another device may have logged a part of the running time already, which is counted then.
+    return session.elapsed
+      + (session.id == nil ? live : liveEntries.reduce(0) { $0 + $1.seconds })
+  }
   var planned: Double { data.session?.planned ?? 0 }
   var remaining: Double { planned - elapsed }
   var fraction: Double { planned > 0 ? max(0, remaining / planned) : 0 }

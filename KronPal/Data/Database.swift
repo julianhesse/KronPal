@@ -364,6 +364,13 @@ final class Database {
       if existing.values["deleted_at"] != .null { fields["deleted_at"] = .null }
     }
     if let position { fields["position"] = .real(position) }
+    // Corrected time changes the countdown everywhere. Saving that as a change of the timer would
+    // override it being paused or started elsewhere.
+    if table.name == Schema.timer.name, new["countdown_id"] != .null,
+      Set(fields.keys) == ["elapsed_seconds"]
+    {
+      return
+    }
     guard existing == nil || !fields.isEmpty else { return }
     let local = Set(table.columns.filter(\.local).map(\.name))
     let shared = Set(fields.keys).subtracting(local)
@@ -395,11 +402,8 @@ final class Database {
     if table.whole {
       let deleted = existing.stamp("deleted_at")
       stamps = ["*": stamp]
-      if table.growing != nil, fields["deleted_at"] == nil,
-        (fields["edited"] ?? existing.values["edited"])?.bool != true
-      {
-        stamps["deleted_at"] = deleted
-      }
+      // Changing time is no decision to bring it back if it was deleted elsewhere.
+      if table.growing != nil, fields["deleted_at"] == nil { stamps["deleted_at"] = deleted }
     } else {
       let local = Set(table.columns.filter(\.local).map(\.name))
       for name in fields.keys where !local.contains(name) { stamps[name] = stamp }

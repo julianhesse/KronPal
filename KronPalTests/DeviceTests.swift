@@ -660,6 +660,51 @@ import XCTest
       }
     }
   }
+  func testCorrectingTimeDoesNotRestartATimerPausedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    a.date += 10
+    a.store.resume()
+    try sync(a, b)
+    a.date += 120
+    a.store.pause()
+    b.date += 400
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    a.date += 80
+    b.date += 80
+    for device in [a, b] {
+      device.store.tick()
+      XCTAssertFalse(device.store.running)
+      XCTAssertEqual(device.store.elapsed, 120)
+    }
+    XCTAssertEqual(a.store.invested(write.id), 120)
+  }
+  func testEditingTimeDoesNotBringItBack() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    try sync(a, b)
+    a.store.deleteTime(a.store.data.log[0].id)
+    b.date += 300
+    try cut(b, to: 45)
+    b.date += 10
+    try cut(b, to: 40)
+    try sync(a, b)
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    XCTAssertTrue(b.store.data.log.isEmpty)
+    // Taking back the deletion does.
+    a.date += 400
+    a.store.undo()
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(b.store.data.log.count, 1)
+  }
   func testRedoLeavesTimeDeletedElsewhere() throws {
     let (a, b) = (device("a"), device("b"))
     let write = a.store.addTask("Write")
@@ -716,8 +761,12 @@ import XCTest
     let records = try b.database.outgoing()
     a.store.receive(records.filter { $0.table == "time_entry" })
     XCTAssertEqual(a.store.invested(write.id), 60)
+    XCTAssertEqual(a.store.elapsed, 60)
     a.date += 30
+    a.store.tick()
+    XCTAssertEqual(a.store.elapsed, 90)
     a.store.pause()
+    XCTAssertEqual(a.store.elapsed, 90)
     XCTAssertEqual(a.store.invested(write.id), 90)
     XCTAssertEqual(a.store.data.log.count, 1)
     let format = a.database.format
