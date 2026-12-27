@@ -75,6 +75,7 @@ nonisolated extension Journal {
         for n in tasks.indices where tasks[n].parentID == from { tasks[n].parentID = to }
         for n in log.indices where log[n].taskID == from { log[n].taskID = to }
         if session?.taskID == from { session?.taskID = to }
+        if let timer = left.removeValue(forKey: from) { left[to] = timer }
         if session?.stepID == from { session?.stepID = to }
       }
     }

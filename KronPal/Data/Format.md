@@ -92,10 +92,12 @@ A day on which a habit was done. The task itself stays open.
 
 ### time_entry
 
-Time spent on a task. Work past midnight is split into two entries.
+Time spent on a task. The timer splits work past midnight into two entries. Time added or changed by hand can go past midnight. It is listed on the day it started.
 
 - `task_id`, `day`, `seconds` (required)
 - `started_at`: exact time, empty for time logged by early versions
+- `countdown_id`: groups the entries of one countdown of the timer. Empty for time added by hand.
+- `edited`: true if it was added or changed by hand
 
 ### setting
 
@@ -117,7 +119,7 @@ KronPal itself works with `kronpal.sqlite`, a normal SQLite database with the sa
 - `deleted_at`: when a row was deleted. Its text is erased after 30 days. Backups keep it until they are deleted themselves.
 - `stamps`: when and on which device each field was last changed, to combine changes from several devices. `notes@` with a device is the last change of the notes there that they contain.
 - `reminder_list_id` in `task`: the reminder's list on this Mac
-- `timer`: the running timer, with `task_id`, `step_id`, `planned_seconds`, `elapsed_seconds`, `running_since`, `away_since` and `device_id`
+- `timer`: the running timer, with `task_id`, `step_id`, `planned_seconds`, `elapsed_seconds`, `running_since`, `away_since`, `device_id` and `countdown_id`. With a `countdown_id`, the time so far is the sum of its entries in `time_entry`, and `elapsed_seconds` can be out of date.
 - `calendar_cache`: a copy of your events from Apple Calendar
 - `device_setting`: settings only for this Mac
 - `pending_change`: rows not yet sent to other devices

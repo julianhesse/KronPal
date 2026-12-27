@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Undo for task changes. Each step stores only the tasks it touched, so undoing never rolls back
-/// the timer, logged time or anything synced from Apple in the meantime.
+/// Undo for changes to tasks and tracked time. Each step stores only what it touched, so undoing
+/// never rolls back the timer, time logged since or anything synced from Apple in the meantime.
 struct UndoHistory {
   struct Slot {
     let id: UUID
@@ -11,8 +11,8 @@ struct UndoHistory {
   }
   struct Step {
     let name: String
-    let before: [Slot]
-    let after: [Slot]
+    var before: [Slot] = []
+    var after: [Slot] = []
     /// Time blocks that changed. Their order means nothing.
     var oldBlocks: [TimeBlock] = []
     var newBlocks: [TimeBlock] = []
@@ -23,14 +23,27 @@ struct UndoHistory {
     /// When projects and groups were archived, only those that changed.
     var oldArchive: [UUID: Date] = [:]
     var newArchive: [UUID: Date] = [:]
+    /// Steps change either time or everything else.
+    var isTime: Bool { !oldTime.isEmpty || !newTime.isEmpty }
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
+    var oldTime: [Entry] = []
+    var newTime: [Entry] = []
   }
   var undo: [Step] = []
   var redo: [Step] = []
   /// Nested changes belong to the outermost action.
   var recording = false
+
+  mutating func forgetTime(_ ids: Set<UUID>) {
+    guard !ids.isEmpty else { return }
+    func isGone(_ step: Step) -> Bool {
+      (step.oldTime + step.newTime).contains { ids.contains($0.id) }
+    }
+    undo.removeAll(where: isGone)
+    redo.removeAll(where: isGone)
+  }
 }
 
 extension Store {
@@ -65,7 +78,7 @@ extension Store {
         || oldArchive != archive
     else { return result }
     let none = { UndoHistory.Slot(id: $0, index: 0, item: nil) }
-    history.undo.append(
+    record(
       .init(
         name: name, before: changed.map { from[$0] ?? none($0) },
         after: changed.map { to[$0] ?? none($0) },
@@ -77,13 +90,20 @@ extension Store {
         newEntries: Self.missing(entries, in: oldEntries),
         oldArchive: oldArchive.filter { archive[$0.key] != $0.value },
         newArchive: archive.filter { oldArchive[$0.key] != $0.value }))
+    return result
+  }
+  func record(_ step: UndoHistory.Step) {
+    history.undo.append(step)
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
-    return result
   }
   func undo() {
     finishDetails()
     guard let step = history.undo.popLast() else { return }
+    if step.isTime {
+      if replaceTime(step.newTime, with: step.oldTime) { history.redo.append(step) }
+      return
+    }
     savingTogether {
       restore(step.oldArchive, from: step.newArchive)
       restore(step.before, from: step.after)
@@ -100,6 +120,10 @@ extension Store {
   func redo() {
     finishDetails()
     guard let step = history.redo.popLast() else { return }
+    if step.isTime {
+      if replaceTime(step.oldTime, with: step.newTime) { history.undo.append(step) }
+      return
+    }
     savingTogether {
       if let current, step.checkedOff == current.id {
         checkpoint()

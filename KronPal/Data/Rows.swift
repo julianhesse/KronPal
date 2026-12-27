@@ -87,7 +87,8 @@ nonisolated extension DateFormat {
       id: e.id.uuidString,
       values: [
         "task_id": text(e.taskID), "day": .text(day(e.day)), "started_at": moment(e.start),
-        "seconds": .real(e.seconds),
+        "seconds": .real(e.seconds), "countdown_id": text(e.countdownID),
+        "edited": e.edited ? .bool(true) : .null,
       ])
   }
   func row(_ s: Session) -> Row {
@@ -97,6 +98,7 @@ nonisolated extension DateFormat {
         "task_id": text(s.taskID), "step_id": text(s.stepID), "planned_seconds": .real(s.planned),
         "elapsed_seconds": .real(s.elapsed), "running_since": moment(s.since),
         "away_since": moment(s.awaySince), "device_id": text(s.device),
+        "countdown_id": text(s.id),
       ])
   }
 }
@@ -262,7 +264,8 @@ nonisolated extension Journal {
       days[text] = day
       return Entry(
         id: key, taskID: task, day: day, seconds: row["seconds"].real ?? 0,
-        start: moment(row["started_at"]))
+        start: moment(row["started_at"]), countdownID: id(row["countdown_id"]),
+        edited: row["edited"].bool ?? false)
     }
     session = rows["timer"]?.first.flatMap { row in
       id(row["task_id"]).map {
@@ -270,7 +273,7 @@ nonisolated extension Journal {
           taskID: $0, planned: row["planned_seconds"].real ?? 0,
           elapsed: row["elapsed_seconds"].real ?? 0, since: moment(row["running_since"]),
           awaySince: moment(row["away_since"]), stepID: id(row["step_id"]),
-          device: row["device_id"].text)
+          device: row["device_id"].text, id: id(row["countdown_id"]))
       }
     }
     dismissed = Set((rows["dismissed_day"] ?? []).compactMap { format.local($0.id) })
@@ -334,6 +337,7 @@ nonisolated extension Journal {
     }
     placeSubtasks()
     countTimeOnce()
+    session?.count(log)
     var repeating: Set<UUID> = []
     habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
     var entries: Set<UUID> = []
@@ -384,8 +388,9 @@ nonisolated extension Journal {
   }
 
   /// Two devices can log the same stretch of work when they do not know of each other's pauses.
+  /// Time entered by hand may overlap.
   private mutating func countTimeOnce() {
-    let order = log.indices.filter { log[$0].start != nil }.sorted {
+    let order = log.indices.filter { log[$0].start != nil && !log[$0].edited }.sorted {
       (log[$0].start!, log[$0].id.uuidString) < (log[$1].start!, log[$1].id.uuidString)
     }
     var ends: [UUID: Date] = [:]

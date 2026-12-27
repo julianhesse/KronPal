@@ -186,6 +186,7 @@ final class Database {
     journal.sync = try decode("apple_sync", SyncSettings.self) ?? SyncSettings()
     journal.assistant = try decode("assistant", AssistantSettings.self) ?? AssistantSettings()
     journal.left = try decode("left_timers", [UUID: LeftTimer].self) ?? [:]
+    journal.countLeft()
     journal.session?.seen = try deviceSetting("timer_seen").flatMap(DateFormat.instant)
     journal.events += try sql.run("SELECT * FROM calendar_cache ORDER BY rowid").compactMap { raw in
       guard let id = raw["id"]?.text.flatMap(UUID.init),
@@ -396,7 +397,9 @@ final class Database {
     let existing = try record(table, id)
     var fields = new.values
     if let existing {
-      let before = old?.values ?? existing.values
+      // Overlaps are only taken out in memory, but an edited entry is saved as the user saw it.
+      let isEditedTime = table.growing != nil && new["edited"].bool == true
+      let before = isEditedTime ? existing.values : old?.values ?? existing.values
       fields = fields.filter { before[$0.key] != $0.value }
       if existing.values["deleted_at"] != .null { fields["deleted_at"] = .null }
       // They only make sense together, so the same device has to win for both.
@@ -405,6 +408,13 @@ final class Database {
       }
     }
     if let position { fields["position"] = .real(position) }
+    // Corrected time changes the countdown everywhere. Saving that as a change of the timer would
+    // override it being paused or started elsewhere.
+    if table.name == Schema.timer.name, new["countdown_id"] != .null,
+      Set(fields.keys) == ["elapsed_seconds"]
+    {
+      return
+    }
     guard existing == nil || !fields.isEmpty else { return }
     let local = Set(table.columns.filter(\.local).map(\.name))
     let shared = Set(fields.keys).subtracting(local)
@@ -421,6 +431,8 @@ final class Database {
         table.name == "task" && isCopy(new)
         && id == new["reminder_key"].text.map { WorkItem.id(reminder: $0).uuidString }
       var stamps = ["*": copied ? StampClock.base : stamp()]
+      // Another device may have deleted this time already, which wins over logging it.
+      if table.growing != nil, new["edited"].bool != true { stamps["deleted_at"] = StampClock.base }
       if table.name == "task", fields["notes"]?.text != nil {
         TextEdits.note(stamp(), by: device, in: &stamps)
       }
@@ -435,7 +447,10 @@ final class Database {
     guard let existing = try record(table, id) else { return }
     var stamps = existing.stamps
     if table.whole {
+      let deleted = existing.stamp("deleted_at")
       stamps = ["*": stamp]
+      // Changing time is no decision to bring it back if it was deleted elsewhere.
+      if table.growing != nil, fields["deleted_at"] == nil { stamps["deleted_at"] = deleted }
     } else {
       let local = Set(table.columns.filter(\.local).map(\.name))
       for name in fields.keys where !local.contains(name) { stamps[name] = stamp }
@@ -578,6 +593,8 @@ final class Database {
         var values: [String: Value] = [:]
         var stamps: [String: String] = [:]
         var isNewer = false
+        let isMineEdited = local?.values["edited"]?.bool == true
+        let isTheirsEdited = remote.values["edited"]?.bool == true
         let (seen, theirSeen) = (TextEdits(local?.stamps ?? [:]), TextEdits(remote.stamps))
         let edits = seen.joined(theirSeen)
         for column in table.shared {
@@ -587,8 +604,20 @@ final class Database {
           guard let value = remote.values[column.name].flatMap(column.cast) else { continue }
           let theirs = remote.stamp(column.name)
           let kept = local?.values[column.name] ?? .null
+          // What the user corrected wins over what a device logged by itself.
+          if table.growing != nil, local != nil, isMineEdited != isTheirsEdited,
+            column.name != "deleted_at"
+          {
+            if isTheirsEdited {
+              values[column.name] = value
+              stamps[column.name] = theirs
+            } else if value != kept {
+              isNewer = true
+            }
+            continue
+          }
           // Two devices can see different parts of the same stretch of work. The longer one counts.
-          if column.name == table.growing, local != nil, value != kept {
+          if column.name == table.growing, local != nil, value != kept, !isMineEdited {
             if (value.real ?? 0) > (kept.real ?? 0) {
               values[column.name] = value
             } else {
@@ -634,6 +663,22 @@ final class Database {
     }
     self.clock = clock
     return timerChanged
+  }
+  /// Logged time that was last deleted by one of these changes from another device.
+  func deletedTime(_ records: [Record]) throws -> Set<UUID> {
+    var result: Set<UUID> = []
+    for remote in records where remote.table == Schema.time.name {
+      let stamp = remote.stamp("deleted_at")
+      guard remote.values["deleted_at"].map({ $0 != .null }) == true, !stamp.hasSuffix(device),
+        try record(Schema.time, remote.id)?.stamp("deleted_at") == stamp
+      else { continue }
+      if let id = UUID(uuidString: remote.id) { result.insert(id) }
+    }
+    return result
+  }
+  func isDeleted(_ entry: Entry) -> Bool {
+    (try? record(Schema.time, entry.id.uuidString))
+      .map { $0.values["deleted_at"].map { $0 != .null } ?? false } ?? false
   }
   /// When the timer was last changed, on any device.
   func timerChange() throws -> Date? {

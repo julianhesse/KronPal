@@ -1147,7 +1147,7 @@
           .foregroundStyle(.white).background(.black))
       await settle(0.8)
       image("focus-empty")
-      await click(900, 132)
+      await click(900, 176)
       await type("Thought")
       image("focus-typed")
       XCTAssertEqual(store.task(task.id)?.notes, "")
@@ -1171,6 +1171,58 @@
       XCTAssertNil(store.draftID)
       XCTAssertEqual(outline(project), ["A1", "C", "B"])
       image("outline-away")
+    }
+    func testFocusHistoryPopover() async throws {
+      window.contentView = HostView(
+        rootView: FocusPanel(page: .history).frame(width: 320)
+          .frame(maxWidth: .infinity, alignment: .trailing).environment(store)
+          .preferredColorScheme(.dark).foregroundStyle(.white).background(.black))
+      await settle()
+      let count = store.data.log.count
+      func add() async {
+        await click(1176, 86)
+        await settle(0.6)
+      }
+      // Return picks the found task first. Escape then drops the finished form.
+      await add()
+      XCTAssertNotNil(popover)
+      await type("groceries\r")
+      await settle(0.6)
+      image("history-add")
+      XCTAssertNotNil(popover)
+      await type("\u{1b}")
+      await settle(0.6)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count)
+      // A second Return adds the time.
+      await add()
+      await type("groceries\r")
+      await settle(0.6)
+      await type("\r")
+      await settle(0.6)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 1)
+      XCTAssertEqual(store.task(store.data.log.last?.taskID)?.title, "Groceries")
+      // Clicking away keeps an unfinished form for later and saves a finished one.
+      await add()
+      await click(300, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 1)
+      await add()
+      await type("wrap\r")
+      await settle(0.6)
+      await click(300, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 2)
+      // Rows open the same form, and closing it unchanged is not an edit.
+      let steps = store.history.undo.count
+      await click(1000, 145)
+      XCTAssertNil(popover, "The running timer cannot be edited")
+      await click(1000, 340)
+      image("history-row")
+      XCTAssertNotNil(popover)
+      await click(300, 700)
+      XCTAssertEqual(store.history.undo.count, steps)
     }
     func testCalendarEventsCannotBeDragged() async {
       let before = store.data.events.map(\.start)
