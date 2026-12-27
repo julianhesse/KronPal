@@ -181,9 +181,9 @@ import XCTest
     let task = try XCTUnwrap(store.data.tasks.first)
     store.update(task.id) { $0.start = store.now }
     store.data.left[task.id] = LeftTimer(planned: 1800, elapsed: 540, estimate: 30)
-    fake.reminders[0].done = true
+    fake.reminders[0].setDone(true)
     await store.refreshConnection()
-    fake.reminders[0].done = false
+    fake.reminders[0].setDone(false)
     fake.reminders[0].deadline = store.day(1)
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, false)

@@ -5,7 +5,7 @@ KronPal keeps this folder up to date with a copy of everything you have in it. T
 | File | Content |
 |---|---|
 | `kronpal.json` | Everything, for moving to another app or back into KronPal (Settings > Data > Import) |
-| `projects/*.md` | Each project as an outline with its tasks and notes, also archived ones |
+| `projects/*.md` | Each project as an outline with its tasks, their notes and tags, and the project's notes, also archived ones |
 | `inbox.md` | Tasks and notes without a project |
 | `time.csv` | Logged time, for spreadsheets |
 | `plan.ics` | Planned tasks and time blocks, for calendar apps. Open tasks and time blocks of archived projects and groups are left out. |
@@ -14,7 +14,7 @@ Events from Apple Calendar are not included, as they belong to your calendar.
 
 ## kronpal.json
 
-The file has `"format": "kronpal"`, a `"version"` (currently 1) and a list for each of the tables below. The order of a list is the order in the app. Empty fields are left out.
+The file has `"format": "kronpal"`, a `"version"` (currently 2) and a list for each of the tables below. The order of a list is the order in the app. Empty fields are left out.
 
 - **IDs** are UUIDs. You can leave them out for things nothing else refers to.
 - **Exact times** are in UTC: `2026-12-25T09:30:00.000Z`
@@ -46,6 +46,15 @@ A section inside a project.
 - `done`: true or false
 - `last_touched`: exact time of the last change
 - `reminder_key`: the ID of the linked reminder in Apple Reminders
+- `notes`: plain text, with line breaks
+- `important`: true or false
+- `completed_at`: exact time it was done, empty for open tasks and those finished in early versions
+
+### task_tag
+
+A tag on a task. Upper and lower case do not matter, so each task has a name only once.
+
+- `task_id`, `name` (required, up to 50 characters)
 
 ### event
 
@@ -105,8 +114,8 @@ Time spent on a task. Work past midnight is split into two entries.
 KronPal itself works with `kronpal.sqlite`, a normal SQLite database with the same tables and fields. Settings > Data shows where it is. Please only read it, or work on a copy. It also contains:
 
 - `position`: the order, from low to high
-- `deleted_at`: when a row was deleted. Its text is erased after 30 days.
-- `stamps`: when and on which device each field was last changed, to combine changes from several devices
+- `deleted_at`: when a row was deleted. Its text is erased after 30 days. Backups keep it until they are deleted themselves.
+- `stamps`: when and on which device each field was last changed, to combine changes from several devices. `notes@` with a device is the last change of the notes there that they contain.
 - `reminder_list_id` in `task`: the reminder's list on this Mac
 - `timer`: the running timer, with `task_id`, `step_id`, `planned_seconds`, `elapsed_seconds`, `running_since`, `away_since` and `device_id`
 - `calendar_cache`: a copy of your events from Apple Calendar

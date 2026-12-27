@@ -291,7 +291,8 @@ import XCTest
     s.data.projects = [p]
     func begin() throws -> UUID {
       let id = s.beginDraft(in: p.id, at: DropMark(item: .group(p.groups[0].id), edge: nil))
-      let draft = TaskDraft(try XCTUnwrap(s.task(id)), detail: .habit, store: s)
+      var draft = TaskDraft(try XCTUnwrap(s.task(id)), store: s)
+      draft.rhythm = .standard
       XCTAssertEqual(draft.rhythm, .after(1, .week))
       s.change(id) { _ = draft.save(in: s) }
       XCTAssertNotNil(s.habit(try XCTUnwrap(s.task(id))))

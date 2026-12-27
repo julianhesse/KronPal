@@ -1,8 +1,12 @@
 import SwiftUI
 
 /// Every task without a project, ready to be moved to where it belongs.
-struct InboxScreen: View {
-  @Environment(Store.self) private var store
+struct InboxScreen: View, RowEditing {
+  @Environment(Store.self) var store
+  @State var inline: InlineEdit?
+  @State var selected: UUID?
+  /// The task the new one was started from with Return.
+  @State private var previous: UUID?
   @State private var editor = TaskEditor()
   @State private var linger = DoneLinger()
   @State private var doneShown = false
@@ -10,64 +14,112 @@ struct InboxScreen: View {
 
   var body: some View {
     let inbox = store.inbox
+    let (lines, done) = content(inbox)
+    VStack(spacing: 24) {
+      header(inbox)
+      if lines.isEmpty && done.isEmpty {
+        empty
+      } else {
+        ScrollViewReader { scroller in
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 5) {
+              if lines.isEmpty { Text("No open tasks.").foregroundStyle(KP.secondary) }
+              // One flat list, so a task keeps its row when it moves to another section.
+              ForEach(lines) { line in
+                switch line {
+                case .title(let title, let count, _): SectionTitle(title: title, count: count)
+                case .task(let task): tree(task, in: inbox)
+                }
+              }
+              if !done.isEmpty {
+                doneToggle(done.count)
+                if doneShown { ForEach(done) { tree($0, in: inbox) } }
+              }
+            }.padding(.top, 1).padding(.bottom, 40)
+          }.task(id: place(in: lines)) {
+            guard let id = inline?.id ?? selected else { return }
+            // The row has to be laid out first. Those far away only exist once they are near.
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            if store.task(id)?.parentID == nil { scroller.scrollTo(id.uuidString) }
+            scroller.scrollTo(OutlineItem.task(id))
+          }
+        }
+      }
+    }.padding(.horizontal, 32).padding(.top, 20)
+      .environment(editor).finishesEditing { endEditing() }.finishes(editor, in: store)
+      .finishesEditing(isDetail: true, endDetails)
+      .deletesTask {
+        guard editor.draft == nil, inline?.draft == nil,
+          let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
+        else { return }
+        remove(task)
+      }
+      #if os(macOS)
+        .background(
+          RowKeys(edit: { inline }) { event in editor.draft == nil && press(event) })
+      #endif
+  }
+
+  var visibleRows: [UUID] {
+    let inbox = store.inbox
+    let (lines, done) = content(inbox)
+    let open = lines.compactMap { if case .task(let task) = $0 { task } else { nil } }
+    return (open + (doneShown ? done : [])).flatMap { inbox.rows(of: $0).map(\.item.id) }
+  }
+  /// The lines to show, and the finished tasks for the end of the list.
+  private func content(_ inbox: Inbox) -> (lines: [ListLine], done: [WorkItem]) {
     // One just ticked off keeps its place for a moment, also when it was the last open subtask.
     let held = Dictionary(
       linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
     let (rows, done) = inbox.split(keeping: Set(held.keys))
-    VStack(spacing: 24) {
-      header(inbox)
-      if rows.isEmpty && done.isEmpty {
-        empty
-      } else {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 5) {
-            if rows.isEmpty { Text("No open tasks.").foregroundStyle(KP.secondary) }
-            // One flat list, so a task keeps its row when it moves to another section.
-            ForEach(
-              lines(store.inboxSections(rows, in: inbox, by: store.data.inboxOrder, held: held))
-            ) { line in
-              switch line {
-              case .title(let title, let count): sectionTitle(title, count)
-              case .task(let task): tree(task, in: inbox)
-              }
-            }
-            if !done.isEmpty {
-              doneToggle(done.count)
-              if doneShown { ForEach(done) { tree($0, in: inbox) } }
-            }
-          }.padding(.bottom, 40)
-        }
-      }
-    }.padding(.horizontal, 32).padding(.top, 20)
-      .environment(editor).finishesEditing { editor.close(in: store) }
+    // Where a new task belongs is only known once it is finished. Until then it is on top.
+    let new = rows.filter { $0.id == store.draftID }
+    let sections = store.inboxSections(
+      rows.filter { $0.id != store.draftID }, in: inbox, by: store.data.inboxOrder, held: held)
+    return (new.map(ListLine.task) + ListLine.lines(sections), done)
   }
-
-  private enum Line: Identifiable {
-    case title(String, Int)
-    case task(WorkItem)
-    var id: String {
-      switch self {
-      case .title(let title, _): "title:" + title
-      case .task(let task): task.id.uuidString
-      }
+  /// The row to keep in view. Editing can move it, for example when sorted by importance.
+  private struct Place: Equatable {
+    let task: UUID?
+    let index: Int?
+  }
+  private func place(in lines: [ListLine]) -> Place {
+    guard let id = inline?.id else { return Place(task: selected, index: nil) }
+    return Place(task: id, index: lines.firstIndex { $0.id == id.uuidString })
+  }
+  func add(below task: WorkItem) {
+    defer { previous = task.id }
+    if let first = store.children(task.id).first(where: { !$0.done }) {
+      add(at: DropMark(item: .task(first.id), edge: .top))
+    } else {
+      add(at: task.parentID == nil ? nil : DropMark(item: .task(task.id), edge: .bottom))
     }
   }
-  private func lines(_ sections: [InboxSection]) -> [Line] {
-    sections.flatMap { section in
-      (section.title.isEmpty ? [] : [Line.title(section.title, section.tasks.count)])
-        + section.tasks.map(Line.task)
-    }
+  private func add(at mark: DropMark?) {
+    endEditing()
+    previous = nil
+    begin(store.beginDraft(in: nil, at: mark))
   }
-  private func sectionTitle(_ title: String, _ count: Int) -> some View {
-    HStack(spacing: 6) {
-      Text(title).fontWeight(.medium).lineLimit(1)
-      Text("\(count)").foregroundStyle(KP.secondary)
-    }.font(.system(size: 14)).padding(.leading, 11).padding(.top, 12).padding(.bottom, 3)
-      .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+  func nest(_ task: WorkItem, out: Bool) {
+    if out || task.parentID != nil {
+      return out ? store.outdent(task) : store.indent(task)
+    }
+    // The list is sorted, so the task above is the one on screen. A new one is on top of it and
+    // goes below the one it was started from.
+    let rows = visibleRows.filter { $0 == task.id || store.task($0)?.parentID == nil }
+    let row = rows.firstIndex(of: task.id).flatMap { $0 > 0 ? rows[$0 - 1] : nil }
+    guard let above = store.task(task.id == store.draftID ? previous : row),
+      above.projectID == nil, store.settled(above) == store.settled(task)
+    else { return }
+    store.undoable("Indent") {
+      _ = store.place(task.id, at: DropMark(item: .task(above.id), edge: nil))
+    }
   }
 
   private func header(_ inbox: Inbox) -> some View {
-    let count = inbox.openCount
+    let isTyping = inbox.roots.contains { $0.id == store.draftID }
+    let count = inbox.openCount - (isTyping ? 1 : 0)
     return HStack(alignment: .top, spacing: 8) {
       VStack(alignment: .leading, spacing: 4) {
         Text("Inbox").font(.system(size: 29, weight: .light))
@@ -77,31 +129,22 @@ struct InboxScreen: View {
       Spacer()
       if !inbox.roots.isEmpty { orderMenu(inbox) }
       PillButton(title: "New task", icon: "plus", fill: KP.focus, ink: .black) {
-        editor.open(TaskDraft(start: store.freeSlot(WorkItem.defaultEstimate)), at: .button, in: store)
-      }.keyboardShortcut("n").taskPopover(.button, edge: .bottom)
+        add(at: nil)
+      }.keyboardShortcut("n")
     }
   }
   private func orderMenu(_ inbox: Inbox) -> some View {
-    let order = store.data.inboxOrder
+    @Bindable var store = store
     // Lists are of no use to those who do not sync reminders.
-    let choices = InboxOrder.allCases.filter {
-      $0 != .list || order == .list || inbox.roots.contains { $0.reminderID != nil }
+    let choices = TaskOrder.allCases.filter {
+      switch $0 {
+      case .match, .project: false
+      case .list:
+        store.data.inboxOrder == .list || inbox.roots.contains { $0.reminderID != nil }
+      default: true
+      }
     }
-    let selection = Binding(
-      get: { order },
-      set: { new in
-        withAnimation(KP.motion(.smooth(duration: 0.3))) { store.data.inboxOrder = new }
-      })
-    return Menu {
-      Picker("Sort by", selection: selection) {
-        ForEach(choices, id: \.self) { Label($0.name, systemImage: $0.icon).tag($0) }
-      }.pickerStyle(.inline)
-    } label: {
-      Label(order.name, systemImage: "arrow.up.arrow.down")
-        .font(.system(size: 14, weight: .medium)).labelStyle(.titleAndIcon)
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().padding(.horizontal, 14)
-      .frame(height: 32).background(KP.raised, in: Capsule())
-      .help("Sort the inbox").accessibilityLabel("Sort by " + order.name)
+    return OrderMenu(order: $store.data.inboxOrder, choices: choices)
   }
   private var empty: some View {
     VStack(spacing: 8) {
@@ -132,32 +175,28 @@ struct InboxScreen: View {
     }
   }
   private func row(_ task: WorkItem) -> some View {
-    TaskRow(
-      task: task, subtitle: detail(task),
-      willToggle: { linger.willToggle(task, at: 0, detail: detail(task)) }
-    )
-      .contentShape(Rectangle()).onTapGesture { edit(task) }.help(task.title)
-      // Drawn over the row so hovering never changes its width.
-      .overlay(alignment: .trailing) {
-        if hovering == task.id {
-          HStack(spacing: 12) {
-            if !task.done {
-              Button {
-                store.focus(on: task)
-              } label: {
-                Image(systemName: "play.fill")
-              }.buttonStyle(.plain).help("Start focus")
-            }
-            Menu {
-              destinations(task)
-            } label: {
-              Label("Move to", systemImage: "folder").font(.system(size: 13))
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-              .help("Move to a project").disabled(store.activeProjects.isEmpty)
-          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-            .background(
-              task.done ? KP.surface : store.color(task).tint,
-              in: RoundedRectangle(cornerRadius: 10))
+    Group {
+      if inline?.id == task.id {
+        inlineRow(task)
+      } else if selected == task.id, !isLeaving(task) || !task.done {
+        // Where a reminder comes from helps to decide where it belongs.
+        SelectedTaskRow(
+          task: task, trailing: task.done ? nil : store.source(task.listID)?.title,
+          willToggle: { willToggle(task) }, edit: { edit(task) },
+          deselect: { if selected == task.id, inline == nil { selected = nil } }
+        ) {
+          options(task)
+        }
+      } else {
+        compactRow(task)
+      }
+    }
+      .contentShape(Rectangle()).onTapGesture { click(task) }.help(task.title)
+      .buttonStyle(.plain)
+      .overlay {
+        if selected == task.id {
+          RoundedRectangle(cornerRadius: 10).stroke(store.color(task).ink)
+            .allowsHitTesting(false)
         }
       }
       .onHover { inside in
@@ -165,26 +204,80 @@ struct InboxScreen: View {
       }
       // Held over Overview in the sidebar, it can be dropped on the calendar.
       .planDrag(.task(task.id))
-      .contextMenu {
-        Button("Edit task…") { edit(task) }
-        if !task.done { Button("Start focus") { store.focus(on: task) } }
-        Menu("Move to") { destinations(task) }.disabled(store.activeProjects.isEmpty)
-        Button("Delete", role: .destructive) { store.delete(task) }
-      }.taskPopover(.row(task.id), edge: .bottom)
+      .contextMenu { actions(task) }
+      .taskPopover(.row(task.id), edge: .bottom).id(OutlineItem.task(task.id))
+  }
+  private func compactRow(_ task: WorkItem) -> some View {
+    TaskRow(task: task, subtitle: detail(task), willToggle: { willToggle(task) })
+      // Drawn over the row so hovering never changes its width.
+      .overlay(alignment: .trailing) {
+        if hovering == task.id || selected == task.id {
+          HStack(spacing: 12) {
+            if !task.done {
+              Button {
+                store.focus(on: task)
+              } label: {
+                Image(systemName: "play.fill")
+              }.help("Start focus")
+            }
+            Menu {
+              destinations(task)
+            } label: {
+              Label("Move to", systemImage: "folder").font(.system(size: 13))
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+              .help("Move to a project").disabled(store.activeProjects.isEmpty)
+            options(task)
+          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
+            .background(
+              task.done ? KP.surface : store.color(task).tint,
+              in: RoundedRectangle(cornerRadius: 10))
+        }
+      }
+  }
+  private func options(_ task: WorkItem) -> some View {
+    Menu {
+      actions(task)
+    } label: {
+      Image(systemName: "ellipsis")
+    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
+  }
+  @ViewBuilder private func actions(_ task: WorkItem) -> some View {
+    Button("Edit") { edit(task) }
+    Button("All details…") { details(task) }
+    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
+    if !task.done {
+      Button("Start focus") {
+        endEditing()
+        store.focus(on: task)
+      }
+    }
+    Menu("Move to") { destinations(task) }.disabled(store.activeProjects.isEmpty)
+    DetailButtons(task: task) {
+      endEditing()
+    } copied: {
+      selected = $0.id
+    }.environment(store)
+    Button("Delete", role: .destructive) { remove(task) }
+  }
+  private func willToggle(_ task: WorkItem) {
+    linger.willToggle(task, at: 0, detail: detail(task))
   }
   private func isLeaving(_ task: WorkItem) -> Bool { linger.held.contains { $0.id == task.id } }
   private func detail(_ task: WorkItem) -> String? {
     // Where a reminder comes from helps to decide where it belongs.
-    linger.detail(task.id) ?? store.inboxDetail(task, by: store.data.inboxOrder)
+    linger.detail(task.id) ?? store.detail(task, by: store.data.inboxOrder)
       ?? (task.done ? nil : store.source(task.listID)?.title)
   }
-  private func edit(_ task: WorkItem) {
+  private func details(_ task: WorkItem) {
+    endEditing()
     // A task just ticked off is about to leave and would take the popover with it.
-    guard !isLeaving(task) || !task.done else { return }
+    guard let task = store.task(task.id), !isLeaving(task) || !task.done else { return }
+    selected = task.id
     editor.open(TaskDraft(task, store: store), at: .row(task.id), in: store)
   }
   private func destinations(_ task: WorkItem) -> some View {
     ProjectChoices(projects: store.activeProjects) { project, group in
+      endEditing()
       withAnimation(KP.motion(.smooth(duration: 0.3))) {
         store.file(task, projectID: project, groupID: group)
       }

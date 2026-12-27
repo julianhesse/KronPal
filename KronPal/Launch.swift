@@ -86,6 +86,10 @@ extension Store {
     }
     if value("--screen") == "focus" { store.screen = .focus }
     if value("--screen") == "inbox" { store.screen = .inbox }
+    if value("--screen") == "search" {
+      store.screen = .search
+      if let tag = value("--tag") { store.show(tag: tag) }
+    }
     if value("--screen") == "project", let p = store.data.projects.first {
       store.screen = .project(p.id)
     }
@@ -156,6 +160,19 @@ extension Store {
       "Prepare screenshots", "Test sync", "Review estimates", "Add empty states", "Prepare release",
       "Write release notes", "Archive build",
     ].enumerated() { add(title, 30, app, nil, 0, false, at(8 + i)) }
+    func describe(_ title: String, _ notes: String, _ tags: [String], important: Bool = false) {
+      guard let i = s.data.tasks.firstIndex(where: { $0.title == title }) else { return }
+      (s.data.tasks[i].notes, s.data.tasks[i].tags) = (notes, Tag.tidy(tags))
+      s.data.tasks[i].important = important
+    }
+    describe(
+      "Chapter 4: Estimation",
+      "Emily’s summary covers this too: https://example.com/estimation\nSkip the proofs.",
+      ["reading"], important: true)
+    describe("Chapter 5: Testing", "", ["reading"])
+    describe("Renew passport", "Bring the old one and a new photo.", ["errands", "waiting for"])
+    describe("Reply to landlord", "", ["waiting for"], important: true)
+    describe("Groceries", "", ["errands"])
     // Without a project, for the inbox.
     s.addTask("Book train tickets", estimate: 15, deadline: at(4))
     s.addTask("Ask about the gym membership", estimate: 10, start: at(6, 600))

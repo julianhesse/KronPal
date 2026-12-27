@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum Screen: Hashable {
-  case overview, inbox, focus
+  case overview, inbox, search, focus
   case project(UUID)
 }
 nonisolated struct Project: Codable, Identifiable, Equatable {
@@ -30,13 +30,26 @@ nonisolated struct WorkItem: Codable, Identifiable, Equatable {
   var start: Date?
   var duration: Int?
   var deadline: Date?
-  var done = false
+  private(set) var done = false
   var touched: Date
   /// Identifies the reminder on all devices.
   var reminderID: String?
   /// The Apple Reminders list it came from.
   var listID: String?
+  var notes = ""
+  /// Kept tidy, see `Tag`.
+  var tags: [String] = []
+  var important = false
+  /// When it was done. Nil while it is open, and if nobody knows.
+  private(set) var completed: Date?
   var minutes: Int { duration ?? estimate }
+
+  mutating func setDone(_ done: Bool, at date: Date? = nil) {
+    self.done = done
+    // As exact as in the database, so it is still the same after loading it again.
+    completed =
+      done ? date.map { Date(timeIntervalSince1970: Double(DateFormat.milliseconds($0)) / 1000) } : nil
+  }
 
   /// Takes back an edit. Unlike a new edit, it leaves alone what has changed again since. Fields that
   /// only make sense together are taken back together. The group can also differ because it follows a
@@ -60,10 +73,15 @@ nonisolated struct WorkItem: Codable, Identifiable, Equatable {
     take(\.title)
     take(\.estimate)
     take(\.deadline)
-    take(\.done)
+    if (done, completed) == (edited.done, edited.completed) {
+      (done, completed) = (old.done, old.completed)
+    }
     take(\.touched)
     take(\.reminderID)
     take(\.listID)
+    take(\.notes)
+    take(\.important)
+    tags = Tag.change(tags, from: edited.tags, to: old.tags)
   }
   /// Repeats an edit on this task. Fields the edit left alone keep what they have now, so changes
   /// made elsewhere in the meantime survive.
@@ -79,10 +97,67 @@ nonisolated struct WorkItem: Codable, Identifiable, Equatable {
     take(\.start)
     take(\.duration)
     take(\.deadline)
-    take(\.done)
+    if (old.done, old.completed) != (new.done, new.completed) {
+      (done, completed) = (new.done, new.completed)
+    }
     take(\.touched)
     take(\.reminderID)
     take(\.listID)
+    take(\.important)
+    tags = Tag.change(tags, from: old.tags, to: new.tags)
+    if old.notes != new.notes {
+      // Text written elsewhere in the meantime is worth more than a tidy note.
+      let isLost = notes != old.notes && notes != new.notes && !notes.isEmpty
+      notes = isLost ? TextEdits.join(new.notes, notes) : new.notes
+    }
+  }
+
+  init(
+    id: UUID = UUID(), title: String, projectID: UUID? = nil, groupID: UUID? = nil,
+    parentID: UUID? = nil, estimate: Int = defaultEstimate, start: Date? = nil,
+    duration: Int? = nil, deadline: Date? = nil, done: Bool = false, completed: Date? = nil,
+    touched: Date, reminderID: String? = nil, listID: String? = nil, notes: String = "",
+    tags: [String] = [], important: Bool = false
+  ) {
+    self.id = id
+    self.title = title
+    self.projectID = projectID
+    self.groupID = groupID
+    self.parentID = parentID
+    self.estimate = estimate
+    self.start = start
+    self.duration = duration
+    self.deadline = deadline
+    self.touched = touched
+    self.reminderID = reminderID
+    self.listID = listID
+    self.notes = notes
+    self.tags = Tag.tidy(tags)
+    self.important = important
+    setDone(done, at: completed)
+  }
+}
+nonisolated extension WorkItem {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      id: try c.decode(UUID.self, forKey: .id), title: try c.decode(String.self, forKey: .title),
+      projectID: try c.decodeIfPresent(UUID.self, forKey: .projectID),
+      groupID: try c.decodeIfPresent(UUID.self, forKey: .groupID),
+      parentID: try c.decodeIfPresent(UUID.self, forKey: .parentID),
+      estimate: try c.decode(Int.self, forKey: .estimate),
+      start: try c.decodeIfPresent(Date.self, forKey: .start),
+      duration: try c.decodeIfPresent(Int.self, forKey: .duration),
+      deadline: try c.decodeIfPresent(Date.self, forKey: .deadline),
+      done: try c.decode(Bool.self, forKey: .done),
+      completed: try c.decodeIfPresent(Date.self, forKey: .completed),
+      touched: try c.decode(Date.self, forKey: .touched),
+      reminderID: try c.decodeIfPresent(String.self, forKey: .reminderID),
+      listID: try c.decodeIfPresent(String.self, forKey: .listID),
+      // Files from before there was a database have none of these.
+      notes: try c.decodeIfPresent(String.self, forKey: .notes) ?? "",
+      tags: try c.decodeIfPresent([String].self, forKey: .tags) ?? [],
+      important: try c.decodeIfPresent(Bool.self, forKey: .important) ?? false)
   }
 }
 nonisolated struct Appointment: Codable, Identifiable, Equatable {
@@ -178,7 +253,8 @@ nonisolated struct Journal: Codable, Equatable {
   var alarmRepeat: Int? = 60
   /// Opens picture in picture when the user switches to another app.
   var autoPip = true
-  var inboxOrder = InboxOrder.newest
+  var inboxOrder = TaskOrder.newest
+  var searchOrder = TaskOrder.match
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   var assistant = AssistantSettings()
@@ -260,6 +336,7 @@ private struct TaskIndex {
       if data.log != oldValue.log { logTotals = nil }
       let sameTasks = data.tasks == oldValue.tasks
       if !sameTasks { taskIndex = nil }
+      if !sameTasks || data.projects != oldValue.projects { tagCache = nil }
       if !sameTasks || data.events != oldValue.events || data.blocks != oldValue.blocks
         || data.projects != oldValue.projects
       {
@@ -273,6 +350,8 @@ private struct TaskIndex {
   @ObservationIgnored var agendaCache: AgendaCache?
   @ObservationIgnored var habitCache: (day: Day, states: [UUID: HabitState])?
   @ObservationIgnored private var taskIndex: TaskIndex?
+  @ObservationIgnored var tagCache: (draft: UUID?, tags: [TagCount])?
+  @ObservationIgnored let searchIndex = SearchIndex()
   @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
   /// Seconds per entry, from the same moment as `logTotals`.
   @ObservationIgnored private var logged: [UUID: Double] = [:]
@@ -309,6 +388,10 @@ private struct TaskIndex {
   /// A time block the calendar should scroll to and open.
   var revealed: UUID?
   var history = UndoHistory()
+  /// What the Search screen looks for.
+  var search = TaskSearch()
+  /// A task its project should select and scroll to.
+  var located: UUID?
   /// Shown for a moment when a whole group or project is finished.
   var celebration: Celebration?
   /// A new task whose title is still being typed. It is not saved before that is finished.
@@ -347,6 +430,7 @@ private struct TaskIndex {
       }
     }
     self.database = database
+    self.lastErasure = calendar.startOfDay(for: date)
     self.data = initial
     self.seen = initial.session?.seen ?? initial.session?.since ?? now
     backUp()
@@ -357,6 +441,8 @@ private struct TaskIndex {
   /// The day of the last backup.
   @ObservationIgnored var lastBackup: Date?
   @ObservationIgnored var nextBackup = Date.distantPast
+  /// The day text of old deletions was last erased. Opening the database does it as well.
+  @ObservationIgnored private var lastErasure: Date?
   /// Gaps longer than this are not counted until the user confirms them.
   static let awayLimit: Double = 600
   @ObservationIgnored private var seen = Date.distantPast
@@ -375,6 +461,10 @@ private struct TaskIndex {
       data.session?.seen = date
     }
     if lastBackup != today, now >= nextBackup { backUp() }
+    if lastErasure != today {
+      lastErasure = today
+      try? database?.eraseOldDeletions()
+    }
   }
   /// Saves the time up to the gap and holds the timer until the user answers.
   private func stepAway(at date: Date) {
@@ -543,6 +633,10 @@ private struct TaskIndex {
   /// What saves the edits in the editors on screen.
   @ObservationIgnored var editors: [UUID: () -> Void] = [:]
   func finishEditing() { for finish in Array(editors.values) { finish() } }
+  /// The editors for details of a task that is there already. Undo and delete could take the task
+  /// away from under them, so they save first. A title that is being typed goes on.
+  @ObservationIgnored var detailEditors: [UUID: () -> Void] = [:]
+  func finishDetails() { for finish in Array(detailEditors.values) { finish() } }
   /// Follows the user to another time zone. Days are midnights there, so everything is read again.
   func use(_ new: Calendar) {
     guard new.timeZone != calendar.timeZone else { return }
@@ -617,7 +711,7 @@ private struct TaskIndex {
     }
     undoable(item.done ? "Reopen" : "Complete") {
       update(item.id) {
-        $0.done.toggle()
+        $0.setDone(!$0.done, at: now)
         $0.touched = now
       }
     }
@@ -680,6 +774,7 @@ private struct TaskIndex {
     data = copy
   }
   func delete(_ item: WorkItem) {
+    finishDetails()
     var ids: Set<UUID> = [item.id]
     while true {
       let count = ids.count
@@ -724,10 +819,13 @@ private struct TaskIndex {
   }
   /// Removes the project with its tasks and notes. A running session on it is ended first.
   func deleteProject(_ id: UUID) {
-    if let current, current.projectID == id {
-      checkpoint()
-      data.session = nil
-    }
+    // Restored later, its tasks have what was typed last.
+    finishEditing()
+    let isCurrent = current?.projectID == id
+    if isCurrent { checkpoint() }
+    // What could not be saved could not be restored either, so then the project stays.
+    guard save() else { return }
+    if isCurrent { data.session = nil }
     if let last = lastCompleted, last.projectID == id { lastCompleted = nil }
     // Its tasks cannot come back without it.
     history = UndoHistory()

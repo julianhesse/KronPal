@@ -33,7 +33,7 @@ import XCTest
     store.addTask("Late", projectID: project.id, deadline: store.day(-1))
     store.addTask("Loose", projectID: project.id)
     let done = store.addTask("Done", projectID: project.id, start: tomorrow)
-    store.update(done.id) { $0.done = true }
+    store.update(done.id) { $0.setDone(true) }
     store.reserve(project.id, start: tomorrow)
     let tasks = store.data.tasks
     let shown = titles(store)
@@ -48,6 +48,37 @@ import XCTest
     XCTAssertEqual(store.data.tasks, tasks)
     store.unarchive(project.id)
     XCTAssertEqual(titles(store), shown)
+  }
+  func testSearchAndTagsLeaveOutTheArchive() {
+    let store = Store(service: FakeCalendarService())
+    let project = fill(store)
+    let (one, two) = (project.groups[0].id, project.groups[1].id)
+    let a = store.addTask("Call A", projectID: project.id, groupID: one)
+    let b = store.addTask("Call B", projectID: project.id, groupID: two)
+    store.update(a.id) { $0.tags = ["old", "phone"] }
+    store.update(b.id) { $0.tags = ["phone"] }
+    XCTAssertEqual(store.tags.map(\.name), ["old", "phone"])
+    store.archive(one)
+    for order in [TaskOrder.match, .newest, .project] {
+      XCTAssertEqual(store.found(TaskSearch(text: "call"), by: order).map(\.id), [b.id])
+    }
+    XCTAssertEqual(store.tags, [TagCount(name: "phone", open: 1)])
+    XCTAssertNil(store.duplicate(a))
+    store.unarchive(one)
+    XCTAssertEqual(store.found(TaskSearch(text: "call")).count, 2)
+    XCTAssertEqual(store.tags.map(\.name), ["old", "phone"])
+  }
+  func testDraftWhoseGroupWasArchivedMeanwhileGoesToAnother() {
+    let store = Store(service: FakeCalendarService())
+    let project = fill(store)
+    let id = store.beginDraft(in: project.id)
+    XCTAssertEqual(store.task(id)?.groupID, project.groups[0].id)
+    store.data.setArchived(project.groups[0].id, .now)
+    XCTAssertTrue(store.finishDraft("New"))
+    XCTAssertEqual(store.task(id)?.groupID, project.groups[1].id)
+    store.finishDraft("")
+    let next = store.beginDraft(in: project.id)
+    XCTAssertEqual(store.task(next)?.groupID, project.groups[1].id)
   }
   func testArchivedGroupLeavesTheRestOfTheProject() throws {
     let store = Store(service: FakeCalendarService())

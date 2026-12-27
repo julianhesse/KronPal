@@ -73,7 +73,7 @@ import XCTest
     XCTAssertEqual(
       store.inbox.split().open.map(\.title), ["D", "B"], "Visible without their parent")
   }
-  private func titles(_ store: Store, _ order: InboxOrder, held: [UUID: Date] = [:]) -> [String] {
+  private func titles(_ store: Store, _ order: TaskOrder, held: [UUID: Date] = [:]) -> [String] {
     let inbox = store.inbox
     return store.inboxSections(
       inbox.split(keeping: Set(held.keys)).open, in: inbox, by: order, held: held
@@ -152,9 +152,9 @@ import XCTest
     let task = store.addTask("Task", start: store.day(1), deadline: store.day(-2))
     let due = store.deadlineLabel(task)!
     XCTAssertTrue(due.hasPrefix("Overdue since "))
-    XCTAssertEqual(store.inboxDetail(task, by: .deadline), due)
-    let planned = store.inboxDetail(task, by: .scheduled)!
+    XCTAssertEqual(store.detail(task, by: .deadline), due)
+    let planned = store.detail(task, by: .scheduled)!
     XCTAssertTrue(planned.hasPrefix("Tomorrow, 00:00") && planned.hasSuffix(due))
-    XCTAssertTrue(store.inboxDetail(task, by: .untouched)!.hasSuffix(due))
+    XCTAssertTrue(store.detail(task, by: .untouched)!.hasSuffix(due))
   }
 }

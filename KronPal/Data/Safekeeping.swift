@@ -58,6 +58,8 @@ extension Store {
     let accessing = url.startAccessingSecurityScopedResource()
     defer { if accessing { url.stopAccessingSecurityScopedResource() } }
     var next = try Portable.decode(Data(contentsOf: url), database.format)
+    // The backup has to include what is still being typed.
+    finishEditing()
     finishDraft("")
     if ownsTimer { checkpoint() }
     let time = DateFormat.instant(clock.read()).prefix(19).replacingOccurrences(of: ":", with: "-")

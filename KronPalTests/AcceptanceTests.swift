@@ -43,7 +43,7 @@ import XCTest
     await s.connect(.reminders)
     s.start(s.data.tasks[0])
     time += 600
-    fake.reminders[0].done = true
+    fake.reminders[0].setDone(true)
     await s.refreshConnection()
     XCTAssertNil(s.current)
     XCTAssertEqual(s.invested(s.data.tasks[0].id), 600, accuracy: 0.01)

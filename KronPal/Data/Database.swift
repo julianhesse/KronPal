@@ -38,27 +38,29 @@ final class Database {
       try sql.transaction {
         try sql.run(
           """
-          CREATE TABLE calendar_cache (id TEXT PRIMARY KEY NOT NULL, title TEXT, start TEXT,
+          CREATE TABLE IF NOT EXISTS calendar_cache (id TEXT PRIMARY KEY NOT NULL, title TEXT, start TEXT,
           minutes INTEGER, all_day INTEGER, event_key TEXT, calendar_id TEXT) STRICT
           """)
-        try sql.run("CREATE TABLE device_setting (id TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT")
+        try sql.run("CREATE TABLE IF NOT EXISTS device_setting (id TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT")
         try sql.run(
           """
-          CREATE TABLE pending_change (table_name TEXT NOT NULL, row_id TEXT NOT NULL,
+          CREATE TABLE IF NOT EXISTS pending_change (table_name TEXT NOT NULL, row_id TEXT NOT NULL,
           PRIMARY KEY (table_name, row_id)) STRICT
           """)
-        try sql.run("PRAGMA user_version = \(Schema.version)")
       }
     }
-    // Also adds tables and fields that are newer than the file. Older versions of the app ignore them.
+    if version > 0, version < Schema.version { try keepCopy(of: version) }
+    // Also adds tables and fields that are newer than the file.
     try sql.transaction {
       for table in Schema.tables {
         try sql.run(table.sql)
-        let known = Set(try sql.run("PRAGMA table_info(\(table.name))").compactMap { $0["name"]?.text })
+        let known = Set(
+          try sql.run("PRAGMA table_info(\(table.name))").compactMap { $0["name"]?.text })
         for column in table.all where !known.contains(column.name) {
           try sql.run("ALTER TABLE \(table.name) ADD COLUMN \(column.sql)")
         }
       }
+      try sql.run("PRAGMA user_version = \(Schema.version)")
     }
     if let known = try deviceSetting("device_id") {
       device = known
@@ -70,6 +72,34 @@ final class Database {
     try forgetOldDeletions()
   }
   func close() { sql.close() }
+  /// Older versions of the app cannot open the file once it is upgraded, so they get a copy.
+  /// Each attempt makes its own, as an upgrade can fail and the file be used for longer after that.
+  private func keepCopy(of version: Int) throws {
+    let files = FileManager.default
+    let folder = url.deletingLastPathComponent().appending(path: "Backups")
+    let name = "kronpal version \(version)"
+    var copy = folder.appending(path: name + ".sqlite")
+    var number = 2
+    // SQLite would read files left next to an earlier copy as part of this one.
+    while ["", "-wal", "-shm", "-journal"].contains(where: { files.fileExists(atPath: copy.path + $0) }) {
+      copy = folder.appending(path: "\(name) (\(number)).sqlite")
+      number += 1
+    }
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    // Only a complete copy gets the final name.
+    let draft = folder.appending(path: UUID().uuidString + ".new")
+    defer {
+      for end in ["", "-wal", "-shm", "-journal"] { try? files.removeItem(atPath: draft.path + end) }
+    }
+    try sql.run("VACUUM INTO ?", [.text(draft.path)])
+    let check = try SQLite(draft.path)
+    defer { check.close() }
+    guard try check.run("PRAGMA integrity_check").first?["integrity_check"]?.text == "ok",
+      try check.run("PRAGMA user_version").first?["user_version"]?.int == version
+    else { throw DataError("The copy of your data from before the update is damaged.") }
+    check.close()
+    try files.moveItem(at: draft, to: copy)
+  }
 
   /// Builds the database next to its final place and only moves it there once it is proven to
   /// contain everything.
@@ -238,6 +268,11 @@ final class Database {
         id: { _ in "timer" }, row: format.row),
       compare(Schema.setting, old.settings, new.settings, id: \.id, row: { $0 }),
     ]
+    if old.tasks != new.tasks {
+      result.append(
+        compare(
+          Schema.tag, old.ownedTags, new.ownedTags, id: { $0.id.uuidString }, row: format.row))
+    }
     if old.events != new.events {
       result.append(
         compare(
@@ -328,7 +363,9 @@ final class Database {
       // Anything that refers to an imported reminder makes it more than a copy.
       for id in used.sorted() {
         guard let task = try record(Schema.task, id), task.isBase else { continue }
-        try update(Schema.task, id, [:], ["*": mark()])
+        // Only a field that is the same everywhere is marked. The others may have been edited on
+        // another device, which must not lose to values nobody chose here.
+        try update(Schema.task, id, [:], ["*": StampClock.base, "reminder_key": mark()])
         try markPending(Schema.task, id)
       }
       if old.events != new.events { try cache(new.events.filter { $0.externalID != nil }) }
@@ -345,9 +382,12 @@ final class Database {
   private func isCopy(_ row: Row) -> Bool {
     row["reminder_key"] != .null && row["project_id"] == .null && row["parent_id"] == .null
       && row["planned_start"] == .null
-      && row["estimate_minutes"] == .int(WorkItem.defaultEstimate)
+      && row["estimate_minutes"] == .int(WorkItem.defaultEstimate) && row["notes"] == .null
+      && row["important"] != .bool(true)
   }
-  private static let copiedFields: Set = ["title", "done", "deadline", "last_touched"]
+  private static let copiedFields: Set = [
+    "title", "done", "completed_at", "deadline", "last_touched",
+  ]
 
   private func write(
     _ table: Table, _ id: String, _ old: Row?, _ new: Row, position: Double?,
@@ -359,6 +399,10 @@ final class Database {
       let before = old?.values ?? existing.values
       fields = fields.filter { before[$0.key] != $0.value }
       if existing.values["deleted_at"] != .null { fields["deleted_at"] = .null }
+      // They only make sense together, so the same device has to win for both.
+      if table.name == "task", fields["done"] != nil || fields["completed_at"] != nil {
+        for name in ["done", "completed_at"] { fields[name] = new[name] }
+      }
     }
     if let position { fields["position"] = .real(position) }
     guard existing == nil || !fields.isEmpty else { return }
@@ -376,7 +420,11 @@ final class Database {
       let copied =
         table.name == "task" && isCopy(new)
         && id == new["reminder_key"].text.map { WorkItem.id(reminder: $0).uuidString }
-      try insert(table, id, fields, ["*": copied ? StampClock.base : stamp()])
+      var stamps = ["*": copied ? StampClock.base : stamp()]
+      if table.name == "task", fields["notes"]?.text != nil {
+        TextEdits.note(stamp(), by: device, in: &stamps)
+      }
+      try insert(table, id, fields, stamps)
       if !copied { try markPending(table, id) }
     }
   }
@@ -391,6 +439,9 @@ final class Database {
     } else {
       let local = Set(table.columns.filter(\.local).map(\.name))
       for name in fields.keys where !local.contains(name) { stamps[name] = stamp }
+      if table.name == "task", fields["notes"] != nil {
+        TextEdits.note(stamp, by: device, in: &stamps)
+      }
     }
     try update(table, id, fields, stamps)
     try markPending(table, id)
@@ -431,6 +482,10 @@ final class Database {
     return true
   }
   private func forget(_ task: String) throws {
+    try sql.run(
+      "DELETE FROM pending_change WHERE table_name = 'task_tag' AND row_id IN "
+        + "(SELECT id FROM task_tag WHERE task_id = ?)", [.text(task)])
+    try sql.run("DELETE FROM task_tag WHERE task_id = ?", [.text(task)])
     try sql.run("DELETE FROM task WHERE id = ?", [.text(task)])
     try sql.run(
       "DELETE FROM pending_change WHERE table_name = 'task' AND row_id = ?", [.text(task)])
@@ -509,7 +564,8 @@ final class Database {
     }
   }
   /// Takes over changes from other devices. For each field the latest change wins, so the order in
-  /// which records arrive does not matter, and neither does receiving one twice.
+  /// which records arrive does not matter, and neither does receiving one twice. Only notes written
+  /// on two devices at the same time are both kept.
   /// Returns true if the timer changed.
   @discardableResult func merge(_ records: [Record]) throws -> Bool {
     var clock = clock
@@ -522,6 +578,8 @@ final class Database {
         var values: [String: Value] = [:]
         var stamps: [String: String] = [:]
         var isNewer = false
+        let (seen, theirSeen) = (TextEdits(local?.stamps ?? [:]), TextEdits(remote.stamps))
+        let edits = seen.joined(theirSeen)
         for column in table.shared {
           let mine = local?.stamp(column.name) ?? ""
           if let local { stamps[column.name] = local.stamp(column.name) }
@@ -539,6 +597,21 @@ final class Database {
             stamps[column.name] = max(mine, theirs)
             continue
           }
+          if table.name == "task", column.name == "notes", local != nil {
+            let (ahead, behind) = (seen.isAhead(of: theirSeen), theirSeen.isAhead(of: seen))
+            let result =
+              if ahead && behind {
+                Value.text(TextEdits.join((kept.text ?? "", mine), (value.text ?? "", theirs)))
+              } else if ahead != behind {
+                ahead ? kept : value
+              } else {
+                value.rank > kept.rank ? value : kept
+              }
+            if result != kept { values[column.name] = result }
+            if result != value { isNewer = true }
+            stamps[column.name] = max(mine, theirs)
+            continue
+          }
           if local == nil || theirs > mine || (theirs == mine && value.rank > kept.rank) {
             values[column.name] = value
             stamps[column.name] = theirs
@@ -546,14 +619,17 @@ final class Database {
             isNewer = true
           }
         }
+        stamps.merge(edits) { $1 }
         if local == nil {
           try insert(table, remote.id, values, stamps)
-        } else if !values.isEmpty {
+        } else if !values.isEmpty || edits != seen.last {
           try update(table, remote.id, values, stamps)
         }
         if table.name == "timer", !values.isEmpty { timerChanged = true }
         if isNewer { try markPending(table, remote.id) }
       }
+      // A device that was offline for months still has the text that was erased here.
+      try forgetOldDeletions()
       try setDeviceSetting("last_stamp", clock.last)
     }
     self.clock = clock
@@ -583,7 +659,7 @@ final class Database {
   }
   static let keepsDeletedFor: Double = 30 * 86400
   private static let restorable = [
-    Schema.project, Schema.group, Schema.task, Schema.block, Schema.habit, Schema.habitEntry,
+    Schema.project, Schema.group, Schema.task, Schema.tag, Schema.block, Schema.habit, Schema.habitEntry,
     Schema.note, Schema.time,
   ]
 
@@ -629,16 +705,22 @@ final class Database {
     }
     self.clock = clock
   }
+  func eraseOldDeletions() throws { try sql.transaction { try forgetOldDeletions() } }
   /// Erases the text of what was deleted long ago. The empty rows stay, so that a device that was
   /// offline for months cannot bring them back.
   private func forgetOldDeletions() throws {
     let limit = DateFormat.instant(now().addingTimeInterval(-Self.keepsDeletedFor))
     for (table, name) in [
-      ("project", "name"), ("task_group", "name"), ("task", "title"), ("note", "text"),
+      ("project", "name"), ("task_group", "name"), ("task", "title"), ("task", "notes"),
+      ("task_tag", "name"), ("note", "text"),
     ] {
       try sql.run(
         "UPDATE \(table) SET \(name) = '' WHERE deleted_at < ? AND \(name) != ''", [.text(limit)])
     }
+    // Added on another device that did not know yet that the task was deleted.
+    try sql.run(
+      "UPDATE task_tag SET name = '' WHERE name != '' AND task_id IN "
+        + "(SELECT id FROM task WHERE deleted_at < ?)", [.text(limit)])
   }
 }
 
