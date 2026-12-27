@@ -51,7 +51,7 @@ struct AssistantTools {
   // MARK: Reading
 
   private func projects() -> JSON {
-    let list = store.data.projects.map { p -> JSON in
+    let list = store.activeProjects.map { p -> JSON in
       let progress = store.progress(p, without: store.draftID)
       var json: JSON = [
         "id": p.id.uuidString, "name": p.name,
@@ -68,7 +68,7 @@ struct AssistantTools {
 
   private func tasks(_ input: AssistantInput) throws -> JSON {
     let project = try input.id("project_id")
-    if let project, store.project(project) == nil { throw unknown("project", project) }
+    if let project { try check(project) }
     let status = try input.string("status") ?? "open"
     guard ["open", "done", "all"].contains(status) else {
       throw AssistantError("status must be open, done or all.")
@@ -78,8 +78,9 @@ struct AssistantTools {
     let flagged = attention ? Set(store.attention.map(\.id)) : []
     let search = try input.string("search") ?? ""
     let limit = try input.int("limit", in: 1...500) ?? 200
+    let archive = store.data.archive
     let found = store.data.tasks.filter { t in
-      t.id != store.draftID && (project == nil || t.projectID == project)
+      t.id != store.draftID && !archive.contains(t) && (project == nil || t.projectID == project)
         && (status == "all" || t.done == (status == "done"))
         && (!unscheduled || t.start == nil) && (!attention || flagged.contains(t.id))
         && (search.isEmpty || t.title.localizedStandardContains(search))
@@ -171,18 +172,20 @@ struct AssistantTools {
     draft.group = try input.id("group_id")
     draft.parent = try input.id("parent_id")
     if let id = draft.parent {
-      guard task(id) != nil else { throw unknown("task", id) }
+      guard let parent = task(id) else { throw unknown("task", id) }
+      try check(parent)
       guard draft.project == nil, draft.group == nil else {
         throw AssistantError("Leave out project_id and group_id when parent_id is set.")
       }
     }
-    if let id = draft.project, store.project(id) == nil { throw unknown("project", id) }
+    if let id = draft.project { try check(id) }
     if let id = draft.group {
       guard let owner = store.data.projects.first(where: { $0.groups.contains { $0.id == id } })
       else { throw unknown("group", id) }
       guard draft.project == nil || draft.project == owner.id else {
         throw AssistantError("The group \(id.uuidString) belongs to a different project.")
       }
+      guard !store.data.archive.contains(owner.id, id) else { throw archived("group", id) }
       draft.project = owner.id
     }
     draft.subtasks = try input.objects("subtasks", in: 0...50).map {
@@ -196,6 +199,7 @@ struct AssistantTools {
       change -> (id: UUID, start: Date?, minutes: Int?) in
       guard let id = try change.id("task_id") else { throw AssistantError("task_id is missing.") }
       guard let task = task(id) else { throw unknown("task", id) }
+      try check(task)
       guard !task.done else { throw AssistantError("\"\(task.title)\" is already done.") }
       guard change.has("start") else {
         throw AssistantError("start is missing. Use null to take a task off the calendar.")
@@ -274,6 +278,19 @@ struct AssistantTools {
 
   /// One that is still being typed in the outline does not exist for the AI yet.
   private func task(_ id: UUID) -> WorkItem? { id == store.draftID ? nil : store.task(id) }
+  private func check(_ project: UUID) throws {
+    guard let found = store.project(project) else { throw unknown("project", project) }
+    guard found.archived == nil else { throw archived("project", project) }
+  }
+  private func check(_ task: WorkItem) throws {
+    if store.data.archive.contains(task) {
+      throw AssistantError("\"\(task.title)\" is archived. The user can restore it in KronPal.")
+    }
+  }
+  private func archived(_ kind: String, _ id: UUID) -> AssistantError {
+    AssistantError(
+      "The \(kind) \(id.uuidString) is archived. The user can restore it in KronPal.")
+  }
   private func unknown(_ kind: String, _ id: UUID) -> AssistantError {
     AssistantError("There is no \(kind) with the id \(id.uuidString).")
   }

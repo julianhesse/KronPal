@@ -82,8 +82,10 @@ struct TaskDraft: Equatable {
   private func write(to store: Store) -> WorkItem? {
     guard let original else {
       guard !name.isEmpty else { return nil }
+      let place = store.openPlace(projectID, groupID)
+      let parent = store.task(parentID).flatMap { store.data.archive.contains($0) ? nil : $0.id }
       let item = store.addTask(
-        name, projectID: projectID, groupID: groupID, parentID: parentID,
+        name, projectID: place.project, groupID: place.group, parentID: parent,
         estimate: validEstimate ?? length)
       store.update(item.id) { $0 = applied(to: $0, in: store) }
       saveHabit(item.id, in: store)
@@ -92,7 +94,10 @@ struct TaskDraft: Equatable {
     // A task deleted while its popover was open must not come back.
     guard let current = store.task(original.id) else { return nil }
     if original.projectID != projectID || original.groupID != groupID {
-      store.assign(current, projectID: projectID, groupID: groupID)
+      // If its new place is archived by now, the task stays where it is.
+      if !store.data.archive.contains(projectID, groupID) {
+        store.assign(current, projectID: projectID, groupID: groupID)
+      }
     }
     // Only what was edited here. The task may have been synced or scheduled in the meantime.
     let old = TaskDraft(original, store: store).applied(to: original, in: store)
@@ -380,7 +385,7 @@ struct TaskPopover: View {
   private var projectMenu: some View {
     Menu {
       Button("Inbox") { assign(nil, nil) }
-      ProjectChoices(projects: store.data.projects) { assign($0, $1) }
+      ProjectChoices(projects: store.activeProjects) { assign($0, $1) }
     } label: {
       let project = store.project(draft.projectID)
       let group = project?.groups.first { $0.id == draft.groupID }

@@ -156,7 +156,9 @@ enum AssistantCatalog {
   static let tools: [[String: Any]] = [
     tool(
       "list_projects", "List projects",
-      "Lists all projects with their groups, deadline and progress.", reads: true, object([:])),
+      "Lists all projects with their groups, deadline and progress. Archived projects and groups "
+        + "are left out, here and in the other tools. Only get_agenda still shows what was finished "
+        + "in them.", reads: true, object([:])),
     tool(
       "list_tasks", "List tasks",
       "Lists tasks. Shows open tasks unless status says otherwise. Tasks with repeats are habits: "

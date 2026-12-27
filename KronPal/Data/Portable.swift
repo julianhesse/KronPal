@@ -79,7 +79,9 @@ nonisolated enum Portable {
       guard let id = row["task_id"].text.flatMap(UUID.init), repeating.insert(id).inserted
       else { throw DataError("habit \(i + 1): its task has two habits.") }
     }
-    return Journal(rows, format)
+    var journal = Journal(rows, format)
+    journal.keepGroups()
+    return journal
   }
 
   private static let required = [
@@ -120,7 +122,7 @@ nonisolated enum Portable {
       if let text = value.text {
         let isValid =
           switch column.name {
-          case "planned_start", "start", "started_at", "last_touched":
+          case "planned_start", "start", "started_at", "last_touched", "archived_at":
             DateFormat.instant(text) != nil
           case "since": Day(text) != nil
           case "day" where table.name == "habit_entry": Day(text) != nil
@@ -207,6 +209,7 @@ nonisolated struct OpenFiles {
     if let project {
       text += "---\n\(Self.marker)\(project.id.uuidString)\n"
       if let deadline = project.deadline { text += "deadline: \(format.deadline(deadline))\n" }
+      if let archived = project.archived { text += "archived: \(format.day(archived))\n" }
       text += "---\n\n"
     }
     text += "# \(line(project?.name ?? "Inbox"))\n"
@@ -221,7 +224,7 @@ nonisolated struct OpenFiles {
     let top = (children[nil] ?? []).filter { $0.projectID == project?.id }
     if let project {
       for group in project.groups {
-        text += "\n## \(line(group.name))\n\n"
+        text += "\n## \(line(group.name))\(group.archived == nil ? "" : " (archived)")\n\n"
         add(top.filter { $0.groupID == group.id }, 0)
       }
     } else if !top.isEmpty {
@@ -305,8 +308,9 @@ nonisolated struct OpenFiles {
       "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//KronPal//KronPal//EN", "CALSCALE:GREGORIAN",
       "X-WR-CALNAME:KronPal",
     ]
+    let archive = journal.archive
     for task in journal.tasks {
-      guard let start = task.start else { continue }
+      guard let start = task.start, !archive.hides(task) else { continue }
       lines += [
         "BEGIN:VEVENT", "UID:\(task.id.uuidString)@kronpal", "DTSTAMP:" + stamp(task.touched),
         "DTSTART:" + stamp(start),
@@ -314,7 +318,7 @@ nonisolated struct OpenFiles {
         folded("SUMMARY:" + (task.done ? "✓ " : "") + escaped(task.title)), "END:VEVENT",
       ]
     }
-    for block in journal.blocks {
+    for block in journal.blocks where !archive.contains(block) {
       lines += [
         "BEGIN:VEVENT", "UID:\(block.id.uuidString)@kronpal", "DTSTAMP:" + stamp(block.start),
         "DTSTART:" + stamp(block.start), "DTEND:" + stamp(block.end),

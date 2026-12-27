@@ -87,9 +87,11 @@ extension ProjectDetail {
             }
           }
         }
+        archivedGroups
         if project.groups.isEmpty { Button("Add a group") { edit(.group(nil)) } }
         if !query.isEmpty && !tasks.contains(where: matches)
           && !project.groups.contains(where: { $0.name.localizedCaseInsensitiveContains(query) })
+          && archived.isEmpty
         {
           Text("No matching tasks or groups").foregroundStyle(KP.secondary).padding()
         }
@@ -111,6 +113,41 @@ extension ProjectDetail {
         guard !Task.isCancelled else { return }
         openGap = gap
       }
+  }
+  /// The archived groups, or those a search finds.
+  private var archived: [TaskGroup] {
+    (store.project(project.id)?.groups ?? []).filter {
+      $0.archived != nil && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+    }
+  }
+  @ViewBuilder private var archivedGroups: some View {
+    let groups = archived
+    if !groups.isEmpty {
+      let open = archiveShown || !query.isEmpty
+      Button {
+        archiveShown.toggle()
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: open ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold)).frame(width: 16)
+          Text(groups.count == 1 ? "1 archived group" : "\(groups.count) archived groups")
+            .font(.system(size: 13))
+          Spacer(minLength: 0)
+        }.foregroundStyle(KP.secondary).padding(.leading, 10).frame(height: 32)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).padding(.top, 12)
+        // A search always shows what it finds.
+        .disabled(!query.isEmpty)
+        .help(open ? "Hide archived groups" : "Show archived groups")
+      if open {
+        ForEach(groups) { group in
+          ArchivedGroup(group: group) {
+            endEditing()
+            store.unarchive(group.id)
+          }
+        }
+      }
+    }
   }
   func groupHeader(_ group: TaskGroup, roots: [WorkItem]) -> some View {
     let minutes = Int(
@@ -175,6 +212,8 @@ extension ProjectDetail {
     }
     Button("Reserve time") { store.reserveAndShow(project.id, group: group.id) }
     Button("Rename group…") { edit(.group(group)) }
+    // New tasks need a group to go to.
+    Button("Archive group") { store.archive(group.id) }.disabled(project.groups.count < 2)
     Button("Remove group…") {
       endEditing()
       edit(.remove(group))

@@ -8,6 +8,15 @@ nonisolated struct Column {
   /// Only means something on this device, so it is neither synced nor exported.
   var local = false
 
+  var sql: String {
+    let type =
+      switch kind {
+      case .text: "TEXT"
+      case .int, .bool: "INTEGER"
+      case .real: "REAL"
+      }
+    return "\(name) \(type)"
+  }
   /// Nil when the value has the wrong type.
   func cast(_ value: Value) -> Value? {
     if value == .null { return .null }
@@ -38,15 +47,7 @@ nonisolated struct Table {
   }
   var all: [Column] { shared + columns.filter(\.local) }
   var sql: String {
-    let fields = all.map {
-      let type =
-        switch $0.kind {
-        case .text: "TEXT"
-        case .int, .bool: "INTEGER"
-        case .real: "REAL"
-        }
-      return "\($0.name) \(type)"
-    }
+    let fields = all.map(\.sql)
     return "CREATE TABLE IF NOT EXISTS \(name) (id TEXT PRIMARY KEY NOT NULL, "
       + fields.joined(separator: ", ") + ", stamps TEXT NOT NULL) STRICT"
   }
@@ -57,11 +58,14 @@ nonisolated enum Schema {
     name: "project",
     columns: [
       Column(name: "name", kind: .text), Column(name: "color", kind: .text),
-      Column(name: "deadline", kind: .text),
+      Column(name: "deadline", kind: .text), Column(name: "archived_at", kind: .text),
     ], ordered: true)
   static let group = Table(
     name: "task_group",
-    columns: [Column(name: "project_id", kind: .text), Column(name: "name", kind: .text)],
+    columns: [
+      Column(name: "project_id", kind: .text), Column(name: "name", kind: .text),
+      Column(name: "archived_at", kind: .text),
+    ],
     ordered: true)
   static let task = Table(
     name: "task",

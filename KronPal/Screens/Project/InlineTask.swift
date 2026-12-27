@@ -35,7 +35,7 @@ extension Store {
     finishDraft("")
     return quietly {
       let item = WorkItem(
-        title: "", projectID: project, groupID: self.project(project)?.groups.first?.id,
+        title: "", projectID: project, groupID: self.project(project)?.mainGroup?.id,
         touched: clock.read())
       draftID = item.id
       data.tasks.append(item)
@@ -79,6 +79,10 @@ extension Store {
     undoable("New Task") {
       draftID = nil
       data.tasks[i] = item
+      if data.archive.contains(item) {
+        let place = openPlace(item.projectID, item.groupID)
+        assign(item, projectID: place.project, groupID: place.group)
+      }
     }
     return true
   }
@@ -402,7 +406,7 @@ private struct TaskChips: View {
         chip("timer", labels ? KP.duration(task.estimate) : nil)
       }.help("Estimate").accessibilityLabel("Estimate")
       Menu {
-        ProjectChoices(projects: store.data.projects) { project, group in
+        ProjectChoices(projects: store.activeProjects) { project, group in
           end()
           store.file(task, projectID: project, groupID: group)
         }

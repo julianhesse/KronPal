@@ -153,7 +153,7 @@ struct InboxScreen: View {
             } label: {
               Label("Move to", systemImage: "folder").font(.system(size: 13))
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-              .help("Move to a project").disabled(store.data.projects.isEmpty)
+              .help("Move to a project").disabled(store.activeProjects.isEmpty)
           }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
             .background(
               task.done ? KP.surface : store.color(task).tint,
@@ -168,7 +168,7 @@ struct InboxScreen: View {
       .contextMenu {
         Button("Edit task…") { edit(task) }
         if !task.done { Button("Start focus") { store.focus(on: task) } }
-        Menu("Move to") { destinations(task) }.disabled(store.data.projects.isEmpty)
+        Menu("Move to") { destinations(task) }.disabled(store.activeProjects.isEmpty)
         Button("Delete", role: .destructive) { store.delete(task) }
       }.taskPopover(.row(task.id), edge: .bottom)
   }
@@ -184,7 +184,7 @@ struct InboxScreen: View {
     editor.open(TaskDraft(task, store: store), at: .row(task.id), in: store)
   }
   private func destinations(_ task: WorkItem) -> some View {
-    ProjectChoices(projects: store.data.projects) { project, group in
+    ProjectChoices(projects: store.activeProjects) { project, group in
       withAnimation(KP.motion(.smooth(duration: 0.3))) {
         store.file(task, projectID: project, groupID: group)
       }

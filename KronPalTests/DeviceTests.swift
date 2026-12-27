@@ -76,6 +76,76 @@ import XCTest
     try sync(a, b)
     XCTAssertEqual(b.store.task(task.id)?.title, "Three")
   }
+  func testArchivingElsewhereEndsTheTimerAndKeepsItsTime() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    let task = a.store.addTask("Clean", projectID: project.id)
+    try sync(a, b)
+    a.store.start(task)
+    b.store.archive(project.id)
+    (a.date, b.date) = (a.date + 300, b.date + 300)
+    try sync(a, b)
+    for store in [a.store, b.store] {
+      XCTAssertNotNil(store.project(project.id)?.archived)
+      XCTAssertNil(store.data.session)
+      XCTAssertEqual(store.invested(task.id), 300, accuracy: 0.01)
+    }
+    XCTAssertEqual(a.rows, b.rows)
+  }
+  func testUndoIntoAnArchivedGroupEndsTheTimer() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(
+      name: "Home", color: .blue, groups: [TaskGroup(name: "One"), TaskGroup(name: "Two")])
+    a.store.data.projects = [project]
+    let (one, two) = (project.groups[0].id, project.groups[1].id)
+    let task = a.store.addTask("Clean", projectID: project.id, groupID: one)
+    try sync(a, b)
+    a.store.place(task.id, at: DropMark(item: .group(two), edge: nil))
+    a.store.start(task)
+    b.store.archive(one)
+    (a.date, b.date) = (a.date + 300, b.date + 300)
+    try sync(a, b)
+    XCTAssertTrue(a.store.running)
+    a.store.undo()
+    XCTAssertEqual(a.store.task(task.id)?.groupID, one)
+    XCTAssertNil(a.store.data.session)
+    XCTAssertEqual(a.store.invested(task.id), 300, accuracy: 0.01)
+    // Nothing that was open before can start or plan it now.
+    a.store.start(task)
+    XCTAssertNil(a.store.data.session)
+    for item in [PlanDrag.task(task.id), .group(one)] {
+      XCTAssertNil(a.store.plan(item, at: start))
+    }
+    XCTAssertNotNil(a.store.planLength(.group(two)))
+  }
+  func testNewTasksStayVisibleWhenTheirPlaceIsArchivedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(
+      name: "Home", color: .blue, groups: [TaskGroup(name: "One"), TaskGroup(name: "Two")])
+    a.store.data.projects = [project]
+    let moved = a.store.addTask("Moved")
+    try sync(a, b)
+    var new = TaskDraft(start: start)
+    new.title = "New"
+    (new.projectID, new.groupID) = (project.id, project.groups[0].id)
+    var edit = TaskDraft(moved, store: a.store)
+    edit.title = "Edited"
+    (edit.projectID, edit.groupID) = (project.id, project.groups[0].id)
+    let typed = a.store.beginDraft(
+      in: project.id, at: DropMark(item: .group(project.groups[0].id), edge: nil))
+    b.store.archive(project.groups[0].id)
+    try sync(a, b)
+    XCTAssertEqual(new.save(in: a.store)?.groupID, project.groups[1].id)
+    edit.save(in: a.store)
+    XCTAssertEqual(a.store.task(moved.id)?.title, "Edited")
+    XCTAssertNil(a.store.task(moved.id)?.projectID)
+    a.store.finishDraft("Typed")
+    XCTAssertEqual(a.store.task(typed)?.groupID, project.groups[1].id)
+    b.store.archive(project.id)
+    try sync(a, b)
+    XCTAssertNil(new.save(in: a.store)?.projectID)
+  }
   func testDeletionWinsAndCanBeRestored() throws {
     let (a, b) = (device("a"), device("b"))
     let project = Project(name: "Home", color: .blue)
