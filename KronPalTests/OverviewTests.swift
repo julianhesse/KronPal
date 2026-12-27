@@ -203,6 +203,27 @@ import XCTest
     store.delete(task)
     editor.close(in: store)
     XCTAssertNil(store.task(task.id), "Closing must not bring back a deleted task")
+    // Escape keeps a new task once it has a name, but drops changes to an old one.
+    editor.open(TaskDraft(start: store.now), at: .slot(store.today), in: store)
+    editor.draft?.title = " "
+    editor.escape(in: store)
+    XCTAssertEqual(store.data.tasks.count, count - 1)
+    editor.open(TaskDraft(start: store.now), at: .slot(store.today), in: store)
+    editor.draft?.title = "N"
+    editor.escape(in: store)
+    let new = try XCTUnwrap(store.data.tasks.last)
+    XCTAssertEqual(new.title, "N")
+    XCTAssertEqual(editor.selected, new.id)
+    editor.open(TaskDraft(new, store: store), at: .panel(new.id), in: store)
+    editor.draft?.title = "Changed"
+    editor.escape(in: store)
+    XCTAssertEqual(store.task(new.id)?.title, "N")
+    editor.select(new.id)
+    editor.delete(new, in: store)
+    XCTAssertNil(store.task(new.id))
+    XCTAssertNil(editor.selected)
+    store.undo()
+    XCTAssertEqual(store.task(new.id)?.title, "N")
     // Quitting saves what is still open.
     var draft = TaskDraft(start: store.now)
     draft.title = "Unsaved"

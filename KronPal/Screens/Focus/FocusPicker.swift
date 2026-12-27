@@ -92,7 +92,7 @@ struct FocusPicker: View {
     let selected = selection(lists)
     VStack(alignment: .leading, spacing: 16) {
       if let task = store.current {
-        back(to: task)
+        back(to: task) { add(place, group(in: lists)) }
       } else if let finished = store.lastCompleted {
         completed(finished)
       }
@@ -138,14 +138,17 @@ struct FocusPicker: View {
     return .handled
   }
 
-  private func back(to task: WorkItem) -> some View {
+  private func back(to task: WorkItem, add: @escaping () -> Void) -> some View {
     HStack(spacing: 12) {
       Text(store.timerText).font(.system(size: 20, weight: .bold)).monospacedDigit()
         .foregroundStyle(store.running ? KP.focus : KP.warning)
       Text(task.title).font(.system(size: 14)).lineLimit(1).help(task.title)
       Spacer(minLength: 8)
-      PillButton(title: "Back", fill: KP.control) { store.choosing = false }
-        .fixedSize().help("Back to the timer").keyboardShortcut(.cancelAction)
+      PillButton(title: "Back", fill: KP.control) {
+        // Escape gets here too, and must not lose a title that was typed.
+        add()
+        store.choosing = false
+      }.fixedSize().help("Back to the timer").keyboardShortcut(.cancelAction)
     }.padding(.leading, 16).padding(.trailing, 10).frame(height: 52)
       .background(KP.raised, in: RoundedRectangle(cornerRadius: 14))
   }
@@ -248,7 +251,7 @@ struct FocusPicker: View {
     _ place: FocusPlace, lists: [FocusList], selected: WorkItem?
   ) -> some View {
     let groups = lists.compactMap(\.group)
-    let group = groups.first { $0.id == target } ?? groups.first
+    let group = group(in: lists)
     return HStack(spacing: 12) {
       HStack(spacing: 10) {
         Image(systemName: "plus").foregroundStyle(KP.secondary)
@@ -256,6 +259,10 @@ struct FocusPicker: View {
           "New task", text: $draft, prompt: Text("Add a task").foregroundStyle(KP.secondary)
         ).textFieldStyle(.plain).focused($focus, equals: .title)
           .onSubmit { add(place, group) }
+          #if os(macOS)
+            // During a session, Escape goes to the Back button instead.
+            .onExitCommand { add(place, group) }
+          #endif
         if groups.count > 1, let group {
           Menu(group.name) {
             ForEach(groups) { group in Button(group.name) { target = group.id } }
@@ -272,6 +279,11 @@ struct FocusPicker: View {
       }.fixedSize().disabled(selected == nil).opacity(selected == nil ? 0.4 : 1)
         .help(selected.map { "Start with " + $0.title } ?? "Add a task first")
     }
+  }
+  /// The group a new task goes to.
+  private func group(in lists: [FocusList]) -> TaskGroup? {
+    let groups = lists.compactMap(\.group)
+    return groups.first { $0.id == target } ?? groups.first
   }
   private func add(_ place: FocusPlace, _ group: TaskGroup?) {
     let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)

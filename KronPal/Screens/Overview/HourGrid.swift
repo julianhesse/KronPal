@@ -72,6 +72,12 @@ struct HourGrid: View {
           } action: { _, value in
             firstLabel = value
           }
+          .onScrollGeometryChange(for: ClosedRange<Double>.self) { geometry in
+            let top = geometry.contentOffset.y / Self.hour
+            return top...(top + max(0, geometry.containerSize.height / Self.hour))
+          } action: { _, value in
+            editor.visibleHours = value
+          }
           .overlay(alignment: .top) { KP.line.frame(height: 1) }
       }
       #if os(macOS)

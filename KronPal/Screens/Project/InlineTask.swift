@@ -175,7 +175,8 @@ extension ProjectDetail {
     case .indent, .outdent:
       inline?.caret = caret
       store.change(task.id) { move(task, out: command == .outdent) }
-    case .cancel: endEditing(keep: false)
+    // Drops what was changed about a task, but keeps a new one that has a name.
+    case .cancel: endEditing(keep: isNew)
     case .erase:
       guard isNew else { return }
       endEditing(keep: false)
