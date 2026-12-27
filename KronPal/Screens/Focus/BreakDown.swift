@@ -18,13 +18,12 @@ struct BreakDown: View {
           prompt: Text("Add a subtask").foregroundStyle(KP.secondary)
         ).textFieldStyle(.plain).focused($typing)
           .onSubmit {
-            withAnimation(KP.motion(.smooth(duration: 0.25))) { store.addStep(draft, to: task) }
-            draft = ""
+            add()
             typing = true
           }
           #if os(macOS)
             .onExitCommand {
-              draft = ""
+              add()
               typing = false
             }
           #endif
@@ -84,5 +83,10 @@ struct BreakDown: View {
         Text(message).font(.system(size: 12)).foregroundStyle(KP.secondary).padding(.leading, 11)
       }
     }.font(.system(size: 13)).onDisappear { ideas.clear() }
+  }
+  /// Adds what was typed, if anything.
+  private func add() {
+    withAnimation(KP.motion(.smooth(duration: 0.25))) { store.addStep(draft, to: task) }
+    draft = ""
   }
 }

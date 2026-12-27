@@ -30,6 +30,21 @@ struct OverviewScreen: View {
   /// The day that decides which month is named: the middle of a visible week.
   private var date: Date { span == .week ? store.day(3, from: first) : first }
 
+  /// The selected task, as long as it is on screen.
+  private var selected: WorkItem? {
+    guard span != .month, editor.draft == nil, let task = store.task(editor.selected),
+      let start = task.start
+    else { return nil }
+    let end = start.addingTimeInterval(Double(task.minutes) * 60)
+    let hours = editor.visibleHours
+    let shown = (0..<(span == .day ? 1 : 7)).contains {
+      let day = store.day($0, from: first)
+      return start < min(day.addingTimeInterval(hours.upperBound * 3600), store.day(1, from: day))
+        && end > max(day.addingTimeInterval(hours.lowerBound * 3600), day)
+    }
+    return shown ? task : nil
+  }
+
   private func start(of span: CalendarSpan, for date: Date) -> Date {
     span == .month ? date : span.dates(date, calendar: store.calendar)[0]
   }
@@ -54,6 +69,7 @@ struct OverviewScreen: View {
         TodayPanel().frame(width: compact ? 270 : 320)
       }
     }.environment(editor).finishesEditing { editor.close(in: store) }
+      .deletesTask { if let task = selected { editor.delete(task, in: store) } }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }
         if span == .month { span = .week }

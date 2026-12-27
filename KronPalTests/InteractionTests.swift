@@ -215,7 +215,17 @@
       XCTAssertEqual(store.data.tasks.last?.title, "Long walk")
       XCTAssertEqual(store.data.tasks.last?.minutes, 90)
     }
-    func testClickAwayAndEscapeCreateNothing() async {
+    private func pressCommandD() async {
+      let window = popover ?? window!
+      let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: false,
+        keyCode: 2)!
+      XCTAssertTrue(window.performKeyEquivalent(with: event))
+      await settle()
+    }
+    func testClickAwayAndEscapeWithoutATitleCreateNothing() async {
       let count = store.data.tasks.count
       await click(600, 380)
       await click(600, 600)
@@ -223,9 +233,87 @@
       XCTAssertNil(popover, "Clicking away closes and must not start another task")
       await click(600, 380)
       XCTAssertNotNil(popover)
-      await type("Never mind\u{1b}")
+      await type("\u{1b}")
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testEscapeKeepsANewTaskAndCommandDDeletes() async throws {
+      let count = store.data.tasks.count
+      await click(600, 380)
+      await type("Keep me\u{1b}")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Keep me")
+      // It stays selected.
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count)
+      store.undo()
+      await settle()
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      await click(600, 380)
+      XCTAssertNotNil(popover)
+      await pressCommandD()
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+      // A new one is dropped.
+      await settle(0.4)
+      await click(600, 380)
+      await type("Never mind")
+      await pressCommandD()
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testCommandDLeavesATaskThatIsScrolledAway() async throws {
+      let count = store.data.tasks.count
+      await click(600, 250)
+      await type("Early\u{1b}")
+      XCTAssertEqual(store.data.tasks.last?.title, "Early")
+      await swipe(0, -40, steps: 30, flick: false)
+      await settle(0.5)
+      image("scrolled-away")
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      await swipe(0, 40, steps: 10, flick: false)
+      await settle(0.5)
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testEscapeKeepsATaskTypedInFocus() async throws {
+      store.screen = .focus
+      await show(FocusScreen())
+      store.chooseFocus(in: FocusPlace(projectID: store.data.projects[0].id))
+      await settle(0.6)
+      XCTAssertNotNil(store.current)
+      await click(250, 857)
+      await type("During")
+      // Escape reaches the Back button as a shortcut.
+      let escape = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53)!
+      XCTAssertTrue(window.performKeyEquivalent(with: escape))
+      await settle(0.6)
+      XCTAssertFalse(store.choosing)
+      XCTAssertEqual(store.data.tasks.filter { $0.title == "During" }.count, 1)
+      store.complete()
+      await settle(0.6)
+      XCTAssertNil(store.current)
+      await click(250, 857)
+      await type("Without\u{1b}")
+      XCTAssertEqual(store.data.tasks.filter { $0.title == "Without" }.count, 1)
+    }
+    func testCommandDInTheOutline() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("\rC\u{1b}")
+      XCTAssertEqual(outline(project), ["A", "C", "B"])
+      await pressCommandD()
+      XCTAssertEqual(outline(project), ["A", "B"])
+      await doubleClick(200, 233)
+      await pressCommandD()
+      XCTAssertEqual(outline(project), ["B"], "Also while typing")
+      store.undo()
+      XCTAssertEqual(outline(project), ["A", "B"])
     }
     func testBlockOpensPopoverAndSavesOnClickAway() async throws {
       let id = try XCTUnwrap(
@@ -766,8 +854,8 @@
       await type("E\u{19}3\r\r")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
       XCTAssertNil(store.draftID)
-      // Escape drops the row, Backspace in an empty one goes back up.
-      await type("\rNever\u{1b}")
+      // Escape drops an empty row, Backspace in one goes back up.
+      await type("\r\u{1b}")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
       await type("\r\r\u{7f}4\r\r")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])

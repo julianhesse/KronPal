@@ -66,6 +66,7 @@ struct ProjectDetail: View {
       endEditing()
       taskEditor.close(in: store)
     }
+    .deletesTask { if let task = deletable { remove(task) } }
     .sheet(item: $editor) { draft in
       ProjectEditor(project: project, draft: draft) { id in
         folded.remove(id)
@@ -99,6 +100,13 @@ struct ProjectDetail: View {
     #endif
   }
 
+  /// The task being typed or selected, unless a popover or the search field is in use.
+  private var deletable: WorkItem? {
+    guard editor == nil, taskEditor.draft == nil, !searchFocus, inline?.detail == nil,
+      let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
+    else { return nil }
+    return task
+  }
   func edit(_ kind: ProjectDraft.Kind) { editor = ProjectDraft(kind, store: store) }
   /// Everything about a task in one card.
   func details(_ task: WorkItem) {

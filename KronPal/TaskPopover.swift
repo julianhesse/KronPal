@@ -144,6 +144,8 @@ extension Store {
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
   /// resized, until something else is clicked.
   private(set) var selected: UUID?
+  /// The hours of the day the calendar is scrolled to.
+  @ObservationIgnored var visibleHours: ClosedRange<Double> = 0...24
   @ObservationIgnored private var closedAt: TimeInterval = 0
   /// The click that dismisses a popover must not also create a task.
   var justClosed: Bool { ProcessInfo.processInfo.systemUptime - closedAt < 0.3 }
@@ -179,6 +181,14 @@ extension Store {
     guard save else { return }
     if new { create(old, in: store) } else { old.save(in: store) }
   }
+  /// Escape drops what was changed about a task, but keeps a new one that has a name.
+  func escape(in store: Store) { close(in: store, save: draft?.taskID == nil) }
+  /// Deletes a task and closes its popover without saving.
+  func delete(_ task: WorkItem, in store: Store) {
+    close(in: store, save: false)
+    if selected == task.id { deselect() }
+    store.delete(task)
+  }
   /// Saves a task made on the calendar and selects it, so that it can be resized right away.
   func create(_ new: TaskDraft, in store: Store) {
     selected = new.save(in: store)?.id
@@ -198,6 +208,13 @@ private struct FinishesEditing: ViewModifier {
   }
 }
 extension View {
+  /// Command-D deletes the task that is selected. An open popover has its own button for that.
+  func deletesTask(_ delete: @escaping () -> Void) -> some View {
+    background {
+      Button("Delete task", action: delete).keyboardShortcut("d").opacity(0)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
   func finishesEditing(_ finish: @escaping () -> Void) -> some View {
     modifier(FinishesEditing(finish: finish))
   }
@@ -327,10 +344,8 @@ struct TaskPopover: View {
       }
       HStack {
         if let task {
-          Button("Delete", role: .destructive) {
-            editor.close(in: store, save: false)
-            store.delete(task)
-          }
+          Button("Delete", role: .destructive) { editor.delete(task, in: store) }
+            .keyboardShortcut("d").help("Delete task (⌘D)")
           Spacer()
           Button(ticked ? "Reopen" : "Complete") {
             editor.close(in: store)
@@ -345,13 +360,16 @@ struct TaskPopover: View {
           }
         } else {
           Button("Cancel") { editor.close(in: store, save: false) }
+            .keyboardShortcut("d").help("Drop this task (⌘D)")
           Spacer()
           Button("Add task") { editor.close(in: store) }.disabled(draft.name.isEmpty)
             .buttonStyle(FocusButtonStyle())
         }
       }
     }.font(.system(size: 13)).padding(14).frame(width: 320)
-      .onExitCommand { editor.close(in: store, save: false) }
+      #if os(macOS)
+        .onExitCommand { editor.escape(in: store) }
+      #endif
       .onChange(of: editor.openings) {
         if editor.anchor == place, let current = editor.draft { draft = current }
       }
