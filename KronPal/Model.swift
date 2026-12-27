@@ -313,6 +313,9 @@ private struct TaskIndex {
   /// Runs after each successful save.
   @ObservationIgnored var onSave: () -> Void = {}
   var service: any CalendarService
+  /// Counts loads from Apple's apps and changes made there from here, to notice outdated answers.
+  @ObservationIgnored var loads: [SyncKind: Int] = [:]
+  @ObservationIgnored var writes: [SyncKind: Int] = [:]
   var lastCompleted: WorkItem?
   /// Where Focus looks for tasks. Nil until something was started or picked there.
   var focusPlace: FocusPlace?

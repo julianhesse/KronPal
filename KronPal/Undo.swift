@@ -28,6 +28,29 @@ struct UndoHistory {
   var redo: [Step] = []
   /// Nested changes belong to the outermost action.
   var recording = false
+
+  /// These reminders are open again for the next time. Completing the last time must not be
+  /// repeated on the next one.
+  mutating func forgetCompletion(of ids: Set<UUID>) {
+    guard !ids.isEmpty else { return }
+    func open(_ slot: Slot) -> Slot {
+      guard ids.contains(slot.id), var item = slot.item else { return slot }
+      item.done = false
+      return Slot(id: slot.id, index: slot.index, item: item)
+    }
+    func open(_ step: Step) -> Step? {
+      guard step.before.contains(where: { ids.contains($0.id) }) else { return step }
+      var copy = Step(
+        name: step.name, before: step.before.map(open), after: step.after.map(open))
+      (copy.oldBlocks, copy.newBlocks) = (step.oldBlocks, step.newBlocks)
+      (copy.oldHabits, copy.newHabits) = (step.oldHabits, step.newHabits)
+      (copy.oldEntries, copy.newEntries) = (step.oldEntries, step.newEntries)
+      // Nothing is left of a step that only completed it.
+      return step.name == Step.complete && ids.isSuperset(of: step.before.map(\.id)) ? nil : copy
+    }
+    undo = undo.compactMap(open)
+    redo = redo.compactMap(open)
+  }
 }
 
 extension Store {

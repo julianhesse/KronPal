@@ -129,6 +129,30 @@ import XCTest
     XCTAssertFalse(store.hasUnsent)
     XCTAssertEqual(store.task(task.id)?.done, false)
     XCTAssertEqual(store.task(task.id)?.deadline, store.day(7))
+    store.undo()
+    store.redo()
+    XCTAssertTrue(fake.completions.isEmpty, "Redo belongs to the last time")
+    XCTAssertEqual(store.task(task.id)?.done, false)
+  }
+
+  func testOutdatedAnswersAreIgnored() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    // Completed here while the reminders are being read.
+    fake.onAnswer = {
+      store.toggleDone(task)
+      fake.reminders[0].done = true
+    }
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    // A later refresh overtakes this one.
+    fake.onAnswer = {
+      fake.reminders[0].title = "Oat milk"
+      await store.refreshConnection()
+    }
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.title, "Oat milk")
   }
 
   func testFreeEventsLeaveTheirTimeOpen() async throws {

@@ -8,7 +8,9 @@ import XCTest
     var added = 0
     func removeAll() { waiting = [:] }
     func remove(_ ids: [String]) { for id in ids { waiting[id] = nil } }
-    func add(_ notice: Notice) {
+    var isBroken = false
+    func add(_ notice: Notice, failed: @escaping @MainActor @Sendable () -> Void) {
+      if isBroken { return failed() }
       added += 1
       waiting[notice.id] = notice
     }
@@ -92,6 +94,44 @@ import XCTest
     notifier.update()
     XCTAssertTrue(system.waiting.isEmpty)
     XCTAssertEqual(system.added, 1)
+  }
+
+  func testTheNotificationStaysWhenTheAlarmCannotRing() {
+    let store = make()
+    store.start(store.addTask("Long", estimate: 600))
+    instant += 7200
+    store.tick()
+    XCTAssertNotNil(store.awaySince)
+    store.addTask("Call", start: instant + 60)
+    let system = FakeNotices()
+    let notifier = Notifier(store, system)
+    notifier.update()
+    instant += 60
+    store.tick()
+    store.checkAlarm()
+    notifier.update()
+    XCTAssertNil(store.alarm)
+    XCTAssertEqual(system.titles, ["Call"])
+  }
+
+  func testRefusedNotificationsAreSentAgain() {
+    let store = make()
+    let system = FakeNotices()
+    let notifier = Notifier(store, system)
+    store.addTask("Write", start: instant + 3600)
+    system.isBroken = true
+    notifier.update()
+    system.isBroken = false
+    notifier.finish()
+    XCTAssertEqual(system.titles, ["Write"])
+  }
+
+  func testThoseThatAreDueLeaveRoomForAllOthers() {
+    let store = make()
+    store.data.alarms = false
+    store.addTask("Due", start: instant - 10)
+    for i in 1...70 { store.addTask("Task \(i)", start: instant + Double(i) * 3600) }
+    XCTAssertEqual(store.notices.count { $0.date > store.now }, Store.noticeLimit)
   }
 
   func testLongPlansMoveUp() {

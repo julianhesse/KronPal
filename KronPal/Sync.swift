@@ -129,6 +129,7 @@ extension Store {
   /// Writes a completion back to Apple Reminders, unless its list is not synced.
   func syncCompletion(_ item: WorkItem) {
     guard let id = item.reminderID, isSyncedReminder(item) else { return }
+    writes[.reminders, default: 0] += 1
     do {
       try service.setCompleted(id, item.done)
       if data.sync.unsent?.contains(id) == true { setUnsent(id, false) }
@@ -167,17 +168,40 @@ extension Store {
     return failed
   }
 
+  /// Loads again when something was written in the meantime. The answer is from before then.
+  /// Nil when a later load has started, as that one knows more.
+  private func fresh<T>(_ kind: SyncKind, _ load: () async throws -> T) async throws -> T? {
+    loads[kind, default: 0] += 1
+    let turn = loads[kind]
+    while true {
+      let before = writes[kind]
+      let result: T
+      do { result = try await load() } catch {
+        guard loads[kind] == turn else { return nil }
+        throw error
+      }
+      guard loads[kind] == turn else { return nil }
+      if writes[kind] == before { return result }
+    }
+  }
   private func sync(_ kind: SyncKind, connecting: Bool) async -> Error? {
     do {
       switch kind {
       case .calendar:
         let end = day(366)
-        let (sources, events) = try await service.events(from: day(-365), to: end)
+        let from = day(-365)
+        guard
+          let (sources, events) = try await fresh(
+            kind, { try await service.events(from: from, to: end) })
+        else { return nil }
         // It may have been turned off while loading.
         guard connecting || connected(kind) else { return nil }
         apply(sources, events, until: end)
       case .reminders:
-        let (sources, reminders, ids, repeating) = try await service.reminders()
+        guard
+          let (sources, reminders, ids, repeating) = try await fresh(
+            kind, { try await service.reminders() })
+        else { return nil }
         guard connecting || connected(kind) else { return nil }
         if let title = apply(sources, reminders, ids, repeating) {
           return CalendarFailure.unsent(title)
@@ -247,6 +271,7 @@ extension Store {
       data.session = nil
       lastCompleted = current
     }
+    history.forgetCompletion(of: renewed)
     var copy = data
     copy.sync.enabled.insert(.reminders)
     copy.sync.sources.removeAll { $0.kind == .reminders }

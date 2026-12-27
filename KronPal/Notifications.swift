@@ -15,7 +15,8 @@ protocol NoticeService: AnyObject {
   func removeAll()
   func remove(_ ids: [String])
   /// Replaces one that is waiting under the same ID.
-  func add(_ notice: Notice)
+  /// `failed` runs on the main thread when the system did not take it.
+  func add(_ notice: Notice, failed: @escaping @MainActor @Sendable () -> Void)
   /// `done` runs once the system has everything from before.
   func flush(_ done: @escaping @Sendable () -> Void)
 }
@@ -35,12 +36,15 @@ extension Store {
     guard data.notifications else { return [] }
     let all = (data.notifyTasks ? taskNotices : []) + eventNotices
       + (data.notifyDeadlines ? deadlineNotices : [])
-    return Array(all.sorted { ($0.date, $0.id) < ($1.date, $1.id) }.prefix(Self.noticeLimit))
+    let sorted = all.sorted { ($0.date, $0.id) < ($1.date, $1.id) }
+    // Those that are due already have left the system, or are about to.
+    let due = sorted.prefix { $0.date <= now }
+    return Array(due + sorted.dropFirst(due.count).prefix(Self.noticeLimit))
   }
   /// The same tasks and time blocks the alarm rings for.
   private var taskNotices: [Notice] {
-    // The alarm takes over at the start. Without it, the notification has to get through.
-    let cutoff = data.alarms ? now : now - Self.noticeGrace
+    // The alarm takes over at the start. When it cannot, the notification has to get through.
+    let cutoff = data.alarms && awaySince == nil ? now : now - Self.noticeGrace
     let items = agenda.filter { item in
       guard item.start > cutoff else { return false }
       switch item {
@@ -123,6 +127,13 @@ final class Notifier {
     if waiting == nil { service.removeAll() }
     let old = waiting ?? [:]
     let new = Dictionary(uniqueKeysWithValues: notices.map { ($0.id, $0) })
+    waiting = new
+    // Tasks leave the list when they start, just before their notification would arrive.
+    next =
+      (notices.map { $0.date - Store.noticeDelay }.filter { $0 > store.now }
+      + notices.map(\.date).filter { $0 > store.now }).min() ?? .distantFuture
+    // The rest of a long list moves up over time, and days change.
+    next = min(next, store.now + 3600)
     let gone = old.keys.filter { new[$0] == nil }.sorted()
     if !gone.isEmpty { service.remove(gone) }
     for notice in notices where old[notice.id] != notice {
@@ -131,15 +142,14 @@ final class Notifier {
         if old[notice.id].map({ $0.date != notice.date }) == true { service.remove([notice.id]) }
         continue
       }
-      service.add(notice)
+      service.add(notice) { [weak self] in self?.failed(notice) }
     }
-    waiting = new
-    // Tasks leave the list when they start, just before their notification would arrive.
-    next =
-      (notices.map { $0.date - Store.noticeDelay }.filter { $0 > store.now }
-      + notices.map(\.date).filter { $0 > store.now }).min() ?? .distantFuture
-    // The rest of a long list moves up over time, and days change.
-    next = min(next, store.now + 3600)
+  }
+  /// Tries it again later, and before quitting.
+  private func failed(_ notice: Notice) {
+    guard waiting?[notice.id] == notice else { return }
+    waiting?[notice.id] = nil
+    next = min(next, store.now + 300)
   }
 }
 
@@ -171,7 +181,7 @@ final class Notifier {
     func flush(_ done: @escaping @Sendable () -> Void) {
       center.getPendingNotificationRequests { _ in done() }
     }
-    func add(_ notice: Notice) {
+    func add(_ notice: Notice, failed: @escaping @MainActor @Sendable () -> Void) {
       let content = UNMutableNotificationContent()
       content.title = notice.title
       content.body = notice.body
@@ -186,7 +196,10 @@ final class Notifier {
       center.add(
         UNNotificationRequest(
           identifier: notice.id, content: content,
-          trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false)))
+          trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false))
+      ) { error in
+        if error != nil { Task { @MainActor in failed() } }
+      }
     }
     /// Also shows them while KronPal is in front, where nothing else tells about events.
     nonisolated func userNotificationCenter(

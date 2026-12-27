@@ -24,7 +24,14 @@ final class FakeCalendarService: CalendarService {
   /// IDs on this device, if they differ.
   var localIDs: [String: String] = [:]
   var repeating: Set<String> = []
+  /// Runs after the reminders were read, but before the answer arrives.
+  var onAnswer: (() async -> Void)?
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>) {
+    let (sources, reminders) = (sources, reminders)
+    if let onAnswer {
+      self.onAnswer = nil
+      await onAnswer()
+    }
     if denied.contains(.reminders) { throw CalendarFailure.denied(.reminders) }
     let keys = reminders.compactMap(\.reminderID)
     let ids = localIDs.merging(
