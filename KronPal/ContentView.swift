@@ -68,6 +68,7 @@ struct ContentView: View {
       } message: { _ in
         Text(store.awayMessage)
       }
+      .modifier(EventQuestion())
       .overlay { CelebrationOverlay() }
       .overlay(alignment: .top) {
         VStack(spacing: 10) {

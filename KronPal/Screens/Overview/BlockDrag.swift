@@ -13,6 +13,8 @@ import SwiftUI
   /// The unsaved new task while it is pressed. Its popover is closed then and opens again after a
   /// drag, so a task without a name is not lost.
   var draft: TaskDraft?
+  /// The same for a new event.
+  var event: EventDraft?
   /// Stands for the new task in a preview.
   static let newTask = UUID()
   /// Stands for a project or group dragged in from outside.

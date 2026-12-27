@@ -91,7 +91,8 @@ import SwiftUI
         } footer: {
           Text(
             kind == .calendar
-              ? "Shows your events next to your tasks. KronPal never changes them."
+              ? "Shows your events next to your tasks. What you change here also changes in Apple "
+                + "Calendar. Events with guests can only be changed there."
               : "Imports open reminders as tasks and syncs completion both ways. Change titles "
                 + "and deadlines in Apple Reminders. Tasks you planned or worked on stay when "
                 + "you turn off their list."

@@ -20,6 +20,8 @@ struct UndoHistory {
     var newHabits: [Habit] = []
     var oldEntries: [HabitEntry] = []
     var newEntries: [HabitEntry] = []
+    /// A change in Apple Calendar. Such a step has nothing else.
+    var event: EventChange?
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
@@ -97,7 +99,12 @@ extension Store {
     return result
   }
   func undo() {
-    guard let step = history.undo.popLast() else { return }
+    guard var step = history.undo.popLast() else { return }
+    if let event = step.event {
+      step.event = swap(event, undoing: true)
+      if step.event != nil { history.redo.append(step) }
+      return
+    }
     savingTogether {
       restore(step.before, from: step.after)
       restore(step.oldBlocks, from: step.newBlocks)
@@ -109,7 +116,12 @@ extension Store {
     history.redo.append(step)
   }
   func redo() {
-    guard let step = history.redo.popLast() else { return }
+    guard var step = history.redo.popLast() else { return }
+    if let event = step.event {
+      step.event = swap(event, undoing: false)
+      if step.event != nil { history.undo.append(step) }
+      return
+    }
     savingTogether {
       if let current, step.checkedOff == current.id {
         checkpoint()

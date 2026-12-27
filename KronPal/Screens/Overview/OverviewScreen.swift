@@ -32,17 +32,25 @@ struct OverviewScreen: View {
 
   /// The selected task, as long as it is on screen.
   private var selected: WorkItem? {
-    guard span != .month, editor.draft == nil, let task = store.task(editor.selected),
-      let start = task.start
+    guard span != .month, !editor.isOpen, let task = store.task(editor.selected),
+      let start = task.start,
+      isShown(start, start.addingTimeInterval(Double(task.minutes) * 60))
     else { return nil }
-    let end = start.addingTimeInterval(Double(task.minutes) * 60)
+    return task
+  }
+  private var selectedEvent: Appointment? {
+    guard span != .month, !editor.isOpen, let event = store.event(editor.selected),
+      store.canEdit(event), event.allDay || isShown(event.start, event.end)
+    else { return nil }
+    return event
+  }
+  private func isShown(_ start: Date, _ end: Date) -> Bool {
     let hours = editor.visibleHours
-    let shown = (0..<(span == .day ? 1 : 7)).contains {
+    return (0..<(span == .day ? 1 : 7)).contains {
       let day = store.day($0, from: first)
       return start < min(day.addingTimeInterval(hours.upperBound * 3600), store.day(1, from: day))
         && end > max(day.addingTimeInterval(hours.lowerBound * 3600), day)
     }
-    return shown ? task : nil
   }
 
   private func start(of span: CalendarSpan, for date: Date) -> Date {
@@ -69,7 +77,15 @@ struct OverviewScreen: View {
         TodayPanel().frame(width: compact ? 270 : 320)
       }
     }.environment(editor).finishesEditing { editor.close(in: store) }
-      .deletesTask { if let task = selected { editor.delete(task, in: store) } }
+      .deletesTask {
+        if let task = selected {
+          editor.delete(task, in: store)
+        } else if let event = selectedEvent {
+          editor.deselect()
+          store.delete(event)
+        }
+      }
+      .onAppear { editor.offersEvents = true }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }
         if span == .month { span = .week }

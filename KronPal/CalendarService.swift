@@ -11,6 +11,10 @@ protocol CalendarService {
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>)
   /// `local` is the ID the reminder has on this device, if it is known.
   func setCompleted(_ id: String, local: String?, _ done: Bool) throws
+  /// Creates an event, or writes what differs from the old one. Returns it as it is now.
+  /// `future` also changes all later ones of a repeating event.
+  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment
+  func delete(_ event: Appointment, future: Bool) throws
 }
 final class FakeCalendarService: CalendarService {
   var sources: [SyncSource] = []
@@ -49,10 +53,41 @@ final class FakeCalendarService: CalendarService {
     completedLocalID = local
     completions[id] = done
   }
+  private(set) var futureChanges = 0
+  private var created = 0
+  private func index(_ event: Appointment) throws -> Int {
+    guard
+      let i = events.firstIndex(where: {
+        $0.externalID == event.externalID && $0.start == event.start
+      })
+    else { throw CalendarFailure.changed }
+    return i
+  }
+  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment {
+    if let failure { throw failure }
+    if future { futureChanges += 1 }
+    var event = event
+    if let old {
+      events[try index(old)] = event
+    } else {
+      created += 1
+      event.externalID = "created-\(created)"
+      events.append(event)
+    }
+    return event
+  }
+  func delete(_ event: Appointment, future: Bool) throws {
+    if let failure { throw failure }
+    if future { futureChanges += 1 }
+    events.remove(at: try index(event))
+  }
 }
 enum CalendarFailure: LocalizedError {
   case denied(SyncKind)
   case missing, unavailable
+  /// The event is not there any more, or at another time.
+  case changed
+  case notSynced
   /// Completed or reopened here, but not in Apple Reminders yet.
   case unsent(String)
   var errorDescription: String? {
@@ -62,6 +97,8 @@ enum CalendarFailure: LocalizedError {
     case .missing: "The linked reminder could not be found."
     case .unsent(let title):
       "“\(title)” could not be updated in Apple Reminders. KronPal keeps your change and tries again."
+    case .changed: "The event was changed in Apple Calendar in the meantime. Please try again."
+    case .notSynced: "This calendar is not synced any more. Turn it on in Settings first."
     case .unavailable: "Reminders could not be read. Nothing was changed. Please try again."
     }
   }
@@ -100,22 +137,125 @@ enum CalendarFailure: LocalizedError {
       let events = await Task.detached {
         box.store.events(
           matching: box.store.predicateForEvents(withStart: from, end: to, calendars: nil)
-        ).filter { !Self.isOff($0) }.map {
-          RawEvent(
-            title: $0.title ?? "Event", id: $0.calendarItemIdentifier, start: $0.startDate,
-            end: $0.endDate, allDay: $0.isAllDay, calendar: $0.calendar?.calendarIdentifier,
-            details: EventDetails(isFree: $0.availability == .free ? true : nil))
-        }
+        ).filter { !Self.isOff($0) }.map(Self.raw)
       }.value
       return (
         sources(.calendar),
-        events.map {
-          Appointment(
-            title: $0.title, start: $0.start,
-            duration: Int($0.end.timeIntervalSince($0.start) / 60),
-            allDay: $0.allDay, externalID: $0.id, calendarID: $0.calendar, details: $0.details)
-        }
+        events.map(Self.appointment)
       )
+    }
+    private static func appointment(_ event: RawEvent) -> Appointment {
+      Appointment(
+        title: event.title, start: event.start,
+        duration: Int(event.end.timeIntervalSince(event.start) / 60), allDay: event.allDay,
+        externalID: event.id, calendarID: event.calendar,
+        details: event.details == EventDetails() ? nil : event.details)
+    }
+    nonisolated private static func raw(_ event: EKEvent) -> RawEvent {
+      func text(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
+      let alerts = (event.alarms ?? []).filter { $0.absoluteDate == nil && $0.relativeOffset <= 0 }
+        .map { Int(-$0.relativeOffset / 60) }.sorted()
+      return RawEvent(
+        title: event.title ?? "Event", id: event.calendarItemIdentifier, start: event.startDate,
+        end: event.endDate, allDay: event.isAllDay, calendar: event.calendar?.calendarIdentifier,
+        details: EventDetails(
+          isFree: event.availability == .free ? true : nil, location: text(event.location),
+          notes: text(event.notes), link: event.url?.absoluteString, repeats: repeats(event),
+          alerts: alerts.isEmpty ? nil : alerts, hasGuests: event.hasAttendees ? true : nil))
+    }
+    nonisolated private static func repeats(_ event: EKEvent) -> EventRepeat? {
+      guard event.hasRecurrenceRules, let rule = event.recurrenceRules?.first else { return nil }
+      let isPlain =
+        event.recurrenceRules?.count == 1 && rule.recurrenceEnd == nil
+        && (rule.daysOfTheWeek?.count ?? 0) <= (rule.frequency == .weekly ? 1 : 0)
+        && [
+          rule.daysOfTheMonth, rule.daysOfTheYear, rule.weeksOfTheYear, rule.monthsOfTheYear,
+          rule.setPositions,
+        ].allSatisfy { $0?.isEmpty != false }
+      guard isPlain else { return .custom }
+      return switch (rule.frequency, rule.interval) {
+      case (.daily, 1): .day
+      case (.weekly, 1): .week
+      case (.weekly, 2): .twoWeeks
+      case (.monthly, 1): .month
+      case (.yearly, 1): .year
+      default: .custom
+      }
+    }
+    private static func rule(_ repeats: EventRepeat?) -> EKRecurrenceRule? {
+      let (frequency, interval): (EKRecurrenceFrequency, Int)
+      switch repeats {
+      case .day: (frequency, interval) = (.daily, 1)
+      case .week: (frequency, interval) = (.weekly, 1)
+      case .twoWeeks: (frequency, interval) = (.weekly, 2)
+      case .month: (frequency, interval) = (.monthly, 1)
+      case .year: (frequency, interval) = (.yearly, 1)
+      case .custom, nil: return nil
+      }
+      return EKRecurrenceRule(recurrenceWith: frequency, interval: interval, end: nil)
+    }
+
+    /// All times of a repeating event share one ID, so the start is needed as well.
+    private func find(_ event: Appointment) throws -> EKEvent {
+      let calendars = event.calendarID.flatMap(store.calendar(withIdentifier:)).map { [$0] }
+      let predicate = store.predicateForEvents(
+        withStart: event.start - 1, end: max(event.end, event.start + 60), calendars: calendars)
+      guard
+        let found = store.events(matching: predicate).first(where: {
+          $0.calendarItemIdentifier == event.externalID
+            && abs($0.startDate.timeIntervalSince(event.start)) < 1
+        })
+      else { throw CalendarFailure.changed }
+      return found
+    }
+    func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment {
+      let target: EKEvent
+      if let old {
+        target = try find(old)
+        // Someone may have been invited since.
+        guard !target.hasAttendees else { throw CalendarFailure.changed }
+      } else {
+        target = EKEvent(eventStore: store)
+      }
+      func differs<T: Equatable>(_ field: KeyPath<Appointment, T>) -> Bool {
+        old.map { $0[keyPath: field] != event[keyPath: field] } ?? true
+      }
+      if differs(\.calendarID) {
+        guard let calendar = event.calendarID.flatMap(store.calendar(withIdentifier:)) else {
+          throw CalendarFailure.notSynced
+        }
+        target.calendar = calendar
+      }
+      if differs(\.title) { target.title = event.title }
+      if differs(\.start) || differs(\.duration) || differs(\.allDay) {
+        target.isAllDay = event.allDay
+        target.startDate = event.start
+        target.endDate = event.end
+      }
+      if differs(\.details?.location) { target.location = event.details?.location }
+      if differs(\.details?.notes) { target.notes = event.details?.notes }
+      if differs(\.details?.link) { target.url = event.details?.link.flatMap(URL.init(string:)) }
+      if differs(\.details?.alerts) {
+        target.alarms = event.details?.alerts?.map { EKAlarm(relativeOffset: -Double($0) * 60) }
+      }
+      if differs(\.isFree), target.availability != .notSupported {
+        target.availability = event.isFree ? .free : .busy
+      }
+      let changesRule = differs(\.details?.repeats)
+      if changesRule { target.recurrenceRules = Self.rule(event.details?.repeats).map { [$0] } }
+      do {
+        try store.save(target, span: future || changesRule ? .futureEvents : .thisEvent, commit: true)
+      } catch {
+        // Otherwise the next save would try these changes again.
+        target.reset()
+        throw error
+      }
+      return Self.appointment(Self.raw(target))
+    }
+    func delete(_ event: Appointment, future: Bool) throws {
+      let target = try find(event)
+      guard !target.hasAttendees else { throw CalendarFailure.changed }
+      try store.remove(target, span: future ? .futureEvents : .thisEvent, commit: true)
     }
     /// Canceled, or an invitation the user declined. Apple Calendar hides those as well.
     nonisolated private static func isOff(_ event: EKEvent) -> Bool {
@@ -163,10 +303,13 @@ enum CalendarFailure: LocalizedError {
       )
     }
     private func sources(_ kind: SyncKind) -> [SyncSource] {
-      store.calendars(for: kind == .calendar ? .event : .reminder).map {
+      let standard = kind == .calendar ? store.defaultCalendarForNewEvents : nil
+      return store.calendars(for: kind == .calendar ? .event : .reminder).map {
         SyncSource(
           id: $0.calendarIdentifier, kind: kind, title: $0.title,
-          account: $0.source?.title ?? "Other", color: Self.rgb($0.cgColor))
+          account: $0.source?.title ?? "Other", color: Self.rgb($0.cgColor),
+          isWritable: kind == .calendar ? $0.allowsContentModifications : nil,
+          isDefault: $0.calendarIdentifier == standard?.calendarIdentifier ? true : nil)
       }.sorted {
         ($0.account, $0.title.localizedLowercase) < ($1.account, $1.title.localizedLowercase)
       }

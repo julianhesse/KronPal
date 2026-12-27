@@ -1,0 +1,209 @@
+import XCTest
+
+@testable import KronPal
+
+@MainActor final class EventTests: XCTestCase {
+  private let fake = FakeCalendarService()
+  private func make() async -> Store {
+    fake.sources = [
+      SyncSource(
+        id: "holidays", kind: .calendar, title: "Holidays", account: "Other", color: 0,
+        isWritable: false),
+      SyncSource(
+        id: "work", kind: .calendar, title: "Work", account: "iCloud", color: 0, isWritable: true),
+      SyncSource(
+        id: "home", kind: .calendar, title: "Home", account: "iCloud", color: 0, isWritable: true,
+        isDefault: true),
+    ]
+    let store = Store(service: fake)
+    await store.connect(.calendar)
+    return store
+  }
+  private func add(
+    _ title: String, _ store: Store, calendar: String = "home", details: EventDetails? = nil
+  ) async -> Appointment {
+    fake.events.append(
+      Appointment(
+        title: title, start: store.day(1) + 36000, duration: 60, externalID: title,
+        calendarID: calendar, details: details))
+    await store.refreshConnection()
+    return store.data.events.first { $0.title == title }!
+  }
+
+  func testOnlyOwnEventsInWritableCalendarsCanChange() async {
+    let store = await make()
+    XCTAssertEqual(store.writableCalendars.map(\.id), ["work", "home"])
+    XCTAssertEqual(store.defaultCalendar?.id, "home")
+    let plain = await add("Gym", store)
+    let guests = await add("Meeting", store, details: EventDetails(hasGuests: true))
+    let holiday = await add("Easter", store, calendar: "holidays")
+    XCTAssertEqual([plain, guests, holiday].map(store.canEdit), [true, false, false])
+    store.setSynced(fake.sources[2], false)
+    XCTAssertFalse(store.canEdit(plain))
+    XCTAssertEqual(store.defaultCalendar?.id, "work")
+  }
+
+  func testCreateEditAndUndo() async throws {
+    let store = await make()
+    let start = store.day(1) + 36000
+    var draft = EventDraft(start: start, in: store)
+    XCTAssertNil(store.save(draft), "Nothing without a title")
+    XCTAssertTrue(fake.events.isEmpty)
+    draft.title = " Dentist "
+    draft.location = "Main Street 1"
+    draft.alert = 30
+    let event = try XCTUnwrap(store.save(draft))
+    XCTAssertEqual(event.title, "Dentist")
+    XCTAssertEqual(event.calendarID, "home")
+    XCTAssertEqual(event.details, EventDetails(location: "Main Street 1", alerts: [30]))
+    XCTAssertEqual(store.data.events, [event])
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.events, [event], "The same after loading it")
+
+    let moved = try XCTUnwrap(store.move(event, to: start + 3600, length: 60))
+    XCTAssertEqual(store.undoTitle, "Undo Move Event")
+    var edit = EventDraft(moved)
+    edit.title = "Doctor"
+    edit.location = ""
+    store.save(edit)
+    XCTAssertEqual(fake.events.map(\.title), ["Doctor"])
+    XCTAssertNil(fake.events[0].details?.location)
+    XCTAssertEqual(store.undoTitle, "Undo Edit Event")
+    store.save(EventDraft(store.data.events[0]))
+    XCTAssertEqual(store.history.undo.count, 3, "Closing it without a change does nothing")
+
+    store.undo()
+    XCTAssertEqual(fake.events[0].title, "Dentist")
+    XCTAssertEqual(fake.events[0].details?.location, "Main Street 1")
+    store.undo()
+    XCTAssertEqual(fake.events[0].start, start)
+    store.undo()
+    XCTAssertTrue(fake.events.isEmpty)
+    XCTAssertTrue(store.data.events.isEmpty)
+    // It comes back under a new ID, which the later steps have to follow.
+    store.redo()
+    store.redo()
+    store.redo()
+    XCTAssertEqual(fake.events.map(\.title), ["Doctor"])
+    XCTAssertEqual(fake.events[0].start, start + 3600)
+    XCTAssertNil(store.errorMessage)
+    store.delete(store.data.events[0])
+    XCTAssertTrue(fake.events.isEmpty)
+    for _ in 0..<3 { store.undo() }
+    XCTAssertEqual(fake.events.map(\.title), ["Dentist"])
+    XCTAssertEqual(fake.events[0].start, start)
+    XCTAssertNil(store.errorMessage)
+    XCTAssertEqual(store.data.events.map(\.externalID), fake.events.map(\.externalID))
+  }
+
+  func testAllDayEvents() async throws {
+    let store = await make()
+    let start = store.day(1) + 36000
+    var draft = EventDraft(start: start, in: store)
+    draft.title = "Trip"
+    draft.setAllDay(true, in: store)
+    XCTAssertEqual(draft.lastDay(store.calendar), store.day(1))
+    draft.setEnd(store.day(3), calendar: store.calendar)
+    XCTAssertEqual(draft.lastDay(store.calendar), store.day(3))
+    let event = try XCTUnwrap(store.save(draft))
+    XCTAssertEqual(event.start, store.day(1))
+    XCTAssertTrue(event.allDay)
+    XCTAssertTrue((1...3).allSatisfy { store.agenda(on: store.day($0)).count == 1 })
+    XCTAssertTrue(store.agenda(on: store.day(4)).isEmpty)
+    var edit = EventDraft(event)
+    XCTAssertEqual(edit.applied(store.calendar), event)
+    edit.setAllDay(false, in: store)
+    let timed = edit.applied(store.calendar)
+    XCTAssertEqual(timed.duration, 60)
+    XCTAssertEqual(timed.start, store.day(1) + Double(store.data.openMinute) * 60)
+    // Midnight still belongs to the day before.
+    draft = EventDraft(start: store.day(1) + 82800, in: store)
+    draft.setAllDay(true, in: store)
+    XCTAssertEqual(draft.lastDay(store.calendar), store.day(1))
+  }
+
+  func testRepeatingEventsAskFirst() async throws {
+    let store = await make()
+    let event = await add("Standup", store, details: EventDetails(repeats: .day))
+    XCTAssertNil(store.move(event, to: event.start + 900, length: 60))
+    XCTAssertEqual(fake.events[0].start, event.start, "Nothing happens before the answer")
+    XCTAssertNotNil(store.eventQuestion)
+    store.answerEventQuestion(future: false)
+    XCTAssertEqual(fake.events[0].start, event.start + 900)
+    XCTAssertEqual(fake.futureChanges, 0)
+    XCTAssertTrue(store.canUndo)
+    store.undo()
+    XCTAssertEqual(fake.events[0].start, event.start)
+    store.delete(try XCTUnwrap(store.data.events.first))
+    store.answerEventQuestion(future: true)
+    XCTAssertTrue(fake.events.isEmpty)
+    XCTAssertEqual(fake.futureChanges, 1)
+    XCTAssertFalse(store.canUndo, "A whole series does not come back")
+  }
+
+  func testUndoingANewSeriesRemovesAllOfIt() async throws {
+    let store = await make()
+    var draft = EventDraft(start: store.day(1) + 36000, in: store)
+    draft.title = "Standup"
+    draft.repeats = .week
+    store.save(draft)
+    XCTAssertNil(store.eventQuestion)
+    store.undo()
+    XCTAssertTrue(fake.events.isEmpty)
+    XCTAssertEqual(fake.futureChanges, 1)
+  }
+
+  func testFailedChangesAreReported() async {
+    let store = await make()
+    let event = await add("Gym", store)
+    fake.events[0].start += 3600
+    store.move(event, to: event.start + 900, length: 60)
+    XCTAssertEqual(store.errorMessage, CalendarFailure.changed.localizedDescription)
+    XCTAssertFalse(store.canUndo)
+    fake.failure = CalendarFailure.missing
+    store.delete(event)
+    XCTAssertEqual(fake.events.count, 1)
+    XCTAssertEqual(store.data.events.count, 1)
+  }
+
+  func testTasksTurnIntoEventsAndBack() async throws {
+    let store = await make()
+    let editor = TaskEditor()
+    var draft = TaskDraft(start: store.day(1) + 36000)
+    draft.title = "Call"
+    draft.length = 45
+    draft.scheduled = true
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.makeEvent(in: store)
+    XCTAssertNil(editor.draft)
+    XCTAssertEqual(editor.event?.title, "Call")
+    editor.makeTask()
+    XCTAssertEqual(editor.draft?.length, 45)
+    editor.makeEvent(in: store)
+    editor.escape(in: store)
+    XCTAssertEqual(fake.events.map(\.title), ["Call"])
+    XCTAssertEqual(fake.events[0].duration, 45)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    let event = store.data.events[0]
+    XCTAssertEqual(editor.selected, event.id)
+    var edit = EventDraft(event)
+    editor.open(edit, at: .block(event.id, store.day(1)), in: store)
+    edit.title = "Talk"
+    editor.event = edit
+    editor.escape(in: store)
+    XCTAssertEqual(fake.events[0].title, "Call", "Escape drops an edit")
+  }
+
+  func testVideoLinksAreFound() {
+    func call(_ details: EventDetails) -> String? {
+      Appointment(title: "", start: .now, duration: 30, details: details).call?.absoluteString
+    }
+    XCTAssertEqual(
+      call(EventDetails(notes: "See https://example.com or https://us02web.zoom.us/j/1?pwd=a")),
+      "https://us02web.zoom.us/j/1?pwd=a")
+    XCTAssertEqual(
+      call(EventDetails(location: "meet.google.com/abc-defg-hij"))?.hasSuffix(
+        "meet.google.com/abc-defg-hij"), true)
+    XCTAssertNil(call(EventDetails(location: "Main Street 1", notes: "https://notzoom.us")))
+  }
+}

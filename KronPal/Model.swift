@@ -101,6 +101,14 @@ nonisolated struct Appointment: Codable, Identifiable, Equatable {
 nonisolated struct EventDetails: Codable, Equatable {
   /// Marked as free in Apple Calendar, such as a birthday or a holiday.
   var isFree: Bool?
+  var location: String?
+  var notes: String?
+  /// The link in its own field of Apple Calendar.
+  var link: String?
+  var repeats: EventRepeat?
+  /// When Apple Calendar notifies on all devices, in minutes before the start.
+  var alerts: [Int]?
+  var hasGuests: Bool?
 }
 nonisolated struct Note: Codable, Identifiable, Equatable {
   var id = UUID()
@@ -316,6 +324,8 @@ private struct TaskIndex {
   /// Counts loads from Apple's apps and changes made there from here, to notice outdated answers.
   @ObservationIgnored var loads: [SyncKind: Int] = [:]
   @ObservationIgnored var writes: [SyncKind: Int] = [:]
+  /// A change to a repeating event, waiting for which ones are meant.
+  var eventQuestion: EventChange?
   var lastCompleted: WorkItem?
   /// Where Focus looks for tasks. Nil until something was started or picked there.
   var focusPlace: FocusPlace?
