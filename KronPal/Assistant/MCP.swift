@@ -149,6 +149,11 @@ enum AssistantCatalog {
     "estimate_minutes": number("Expected effort. 30 if left out", 1, 1440),
     "start": text("Local start time like 2026-12-24T14:00. Leave out to keep it unscheduled"),
     "deadline": text("Date like 2026-12-24"),
+    "notes": text("Details as plain text, such as an address, a link or the reason"),
+    "tags": list(
+      ["type": "string"], "Names without #. Prefer those from list_projects over new ones", 0,
+      AssistantTools.tagLimit),
+    "important": flag("Only for what clearly matters more than the rest"),
   ]
   static func schema(of tool: String) -> [String: Any]? {
     tools.first { $0["name"] as? String == tool }?["inputSchema"] as? [String: Any]
@@ -156,7 +161,7 @@ enum AssistantCatalog {
   static let tools: [[String: Any]] = [
     tool(
       "list_projects", "List projects",
-      "Lists all projects with their groups, deadline and progress.", reads: true, object([:])),
+      "Lists all projects with their groups, deadline and progress, and the tags in use.", reads: true, object([:])),
     tool(
       "list_tasks", "List tasks",
       "Lists tasks. Shows open tasks unless status says otherwise. Tasks with repeats are habits: "
@@ -168,7 +173,11 @@ enum AssistantCatalog {
         "unscheduled_only": flag("Only tasks without a time on the calendar"),
         "needs_attention_only": flag(
           "Only tasks that are overdue or untouched for three weeks, and habits that are nearly due"),
-        "search": text("Only tasks whose title contains this"),
+        "search": text(
+          "Only tasks whose title or tags contain this, or their notes if the user shares them"),
+        "tag": text("Only tasks with this tag"),
+        "include_notes": flag(
+          "Adds the notes of tasks marked with has_notes, if the user shares them"),
         "limit": number("Most tasks to return. 200 if left out", 1, 500),
       ])),
     tool(

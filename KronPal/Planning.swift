@@ -207,11 +207,20 @@ extension Store {
         && t.start.map { calendar.isDate($0, inSameDayAs: base) } == true
     }.map { (task: $0, relief: load.minutes - capacity(on: base, without: $0.id).minutes) }
       .filter { $0.relief > 0 }
-    // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
-    let clearing = candidates.filter { $0.relief >= load.excess }
-      .sorted { $0.task.start! > $1.task.start! }
-    let partial = candidates.filter { $0.relief < load.excess }.sorted { $0.relief > $1.relief }
-    return move(clearing, from: base, clears: true) ?? move(partial, from: base, clears: false)
+    // Important tasks only move when nothing else can.
+    for isImportant in [false, true] {
+      let some = candidates.filter { $0.task.important == isImportant }
+      // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
+      let clearing = some.filter { $0.relief >= load.excess }
+        .sorted { $0.task.start! > $1.task.start! }
+      let partial = some.filter { $0.relief < load.excess }.sorted { $0.relief > $1.relief }
+      if let move = move(clearing, from: base, clears: true)
+        ?? move(partial, from: base, clears: false)
+      {
+        return move
+      }
+    }
+    return nil
   }
   private func move(
     _ candidates: [(task: WorkItem, relief: Int)], from base: Date, clears: Bool
@@ -271,7 +280,7 @@ extension Store {
       return ($0.deadline ?? .distantFuture) < day || $0.touched <= stale && !isInHabit($0)
     }
   }
-  /// Due today first, then everything without a time, what was touched last at the top.
+  /// Due today first, then what is important, then what was touched last.
   var anytime: [WorkItem] {
     let flagged = Set(attention.map(\.id))
     let focused = data.session?.taskID
@@ -280,7 +289,8 @@ extension Store {
         && !flagged.contains(t.id) && habit(t) == nil
         && (t.deadline == nil || calendar.isDate(t.deadline!, inSameDayAs: today))
     }.sorted {
-      ($0.deadline == nil ? 1 : 0, $1.touched) < ($1.deadline == nil ? 1 : 0, $0.touched)
+      ($0.deadline == nil ? 1 : 0, $0.important ? 0 : 1, $1.touched)
+        < ($1.deadline == nil ? 1 : 0, $1.important ? 0 : 1, $0.touched)
     }
   }
   func projectSeconds(_ id: UUID, on date: Date? = nil) -> Double {

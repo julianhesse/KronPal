@@ -51,3 +51,28 @@ struct Record: Codable, Equatable {
   func stamp(_ field: String) -> String { stamps[field] ?? stamps["*"] ?? StampClock.base }
   var isBase: Bool { stamps.values.allSatisfy { $0 == StampClock.base } }
 }
+
+/// Which edits a text already contains: for each device the stamp of its last one. This tells text
+/// that was written after reading the other one from text written at the same time.
+/// Kept among the stamps as `notes@a1b2c3d4e5f6`, so it travels with the row.
+struct TextEdits: Equatable {
+  private static let start = "notes@"
+  private(set) var last: [String: String]
+  init(_ stamps: [String: String]) { last = stamps.filter { $0.key.hasPrefix(Self.start) } }
+
+  static func note(_ stamp: String, by device: String, in stamps: inout [String: String]) {
+    stamps[start + device] = stamp
+  }
+  func isAhead(of other: TextEdits) -> Bool {
+    last.contains { $1 > other.last[$0] ?? "" }
+  }
+  func joined(_ other: TextEdits) -> [String: String] { last.merging(other.last, uniquingKeysWith: max) }
+
+  /// Both texts, the one with the newer stamp first. Every device gets the same result.
+  static func join(_ a: (text: String, stamp: String), _ b: (text: String, stamp: String)) -> String {
+    if b.text.isEmpty || a.text.contains(b.text) { return a.text }
+    if a.text.isEmpty || b.text.contains(a.text) { return b.text }
+    let (first, second) = (a.stamp, a.text) > (b.stamp, b.text) ? (a, b) : (b, a)
+    return first.text + "\n\n" + second.text
+  }
+}

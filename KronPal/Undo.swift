@@ -74,6 +74,7 @@ extension Store {
     return result
   }
   func undo() {
+    finishDetails()
     guard let step = history.undo.popLast() else { return }
     savingTogether {
       restore(step.before, from: step.after)
@@ -86,6 +87,7 @@ extension Store {
     history.redo.append(step)
   }
   func redo() {
+    finishDetails()
     guard let step = history.redo.popLast() else { return }
     savingTogether {
       if let current, step.checkedOff == current.id {
@@ -173,6 +175,7 @@ extension Store {
     let isSynced = isSyncedReminder(now)
     return (now.projectID, now.parentID, now.done) != (made.projectID, made.parentID, made.done)
       || (now.estimate, now.start, now.duration) != (made.estimate, made.start, made.duration)
+      || (now.notes, now.tags, now.important) != (made.notes, made.tags, made.important)
       || !isSynced && (now.title, now.deadline) != (made.title, made.deadline)
   }
   private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {

@@ -289,7 +289,7 @@ extension Store {
           guard child.done else { continue }
           reopened.append(child.id)
           update(child.id) {
-            $0.done = false
+            $0.setDone(false)
             $0.start = nil
             $0.duration = nil
           }

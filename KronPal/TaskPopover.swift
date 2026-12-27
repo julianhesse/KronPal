@@ -21,6 +21,11 @@ struct TaskDraft: Equatable {
   /// Nil for a task that is done once.
   var rhythm: Rhythm?
   var lastDone: Day?
+  var notes = ""
+  var tags: [String] = []
+  /// A tag that is still being typed.
+  var newTag = ""
+  var important = false
   private var oldRhythm: Rhythm?
   private var oldLastDone: Day?
 
@@ -44,6 +49,7 @@ struct TaskDraft: Equatable {
     rhythm = store.data.habits.first { $0.taskID == task.id }?.rhythm
     lastDone = store.habitDays(task.id).last
     (oldRhythm, oldLastDone) = (rhythm, lastDone)
+    (notes, tags, important) = (task.notes, task.tags, task.important)
   }
 
   /// Subtasks and tasks from Apple Reminders cannot repeat.
@@ -63,7 +69,11 @@ struct TaskDraft: Equatable {
     return HabitState(rhythm, since: since ?? today, days: days, today: today)
   }
 
-  var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+  /// A new task with notes but no title gets a neutral one, so the notes are never thrown away.
+  var name: String {
+    let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty && original == nil ? WorkItem.fallbackTitle(notes: notes) : name
+  }
   var end: Date { start.addingTimeInterval(Double(length) * 60) }
   var validEstimate: Int? { Int(estimate).flatMap { (1...525_600).contains($0) ? $0 : nil } }
 
@@ -114,7 +124,18 @@ struct TaskDraft: Equatable {
     // The rhythm says when a habit is due.
     let repeats = rhythm != nil && canRepeat(in: store)
     item.deadline = due && !repeats ? store.day(0, from: deadline) : nil
+    if notes != item.notes { item.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines) }
+    item.tags = store.known(tags + Tag.split(newTag))
+    item.important = important
     return item
+  }
+}
+
+extension WorkItem {
+  /// Says nothing about the notes, as AI apps can see titles but not always notes. Empty if there
+  /// are none, as then nothing would be lost.
+  static func fallbackTitle(notes: String) -> String {
+    notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "Untitled task"
   }
 }
 
@@ -199,10 +220,15 @@ extension Store {
 private struct FinishesEditing: ViewModifier {
   @Environment(Store.self) private var store
   @State private var id = UUID()
+  let isDetail: Bool
   let finish: () -> Void
   func body(content: Content) -> some View {
-    content.onAppear { store.editors[id] = finish }.onDisappear {
+    content.onAppear {
+      store.editors[id] = finish
+      if isDetail { store.detailEditors[id] = finish }
+    }.onDisappear {
       store.editors[id] = nil
+      store.detailEditors[id] = nil
       finish()
     }
   }
@@ -215,8 +241,9 @@ extension View {
         .allowsHitTesting(false).accessibilityHidden(true)
     }
   }
-  func finishesEditing(_ finish: @escaping () -> Void) -> some View {
-    modifier(FinishesEditing(finish: finish))
+  /// `isDetail` is for text about a task that undo or delete could take away.
+  func finishesEditing(isDetail: Bool = false, _ finish: @escaping () -> Void) -> some View {
+    modifier(FinishesEditing(isDetail: isDetail, finish: finish))
   }
 }
 
@@ -292,6 +319,8 @@ struct TaskPopover: View {
             }
             .padding(.vertical, 10)
         }
+        if reminder != nil { Spacer(minLength: 0) }
+        ImportantButton(important: $draft.important)
       }.font(.system(size: 17, weight: .semibold))
         .fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
       VStack(alignment: .leading, spacing: 8) {
@@ -337,6 +366,13 @@ struct TaskPopover: View {
         VStack(alignment: .leading, spacing: 8) {
           RepeatFields(draft: $draft)
         }.padding(.vertical, 10).modifier(PopoverCard())
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        DetailFields(draft: $draft)
+      }.padding(.vertical, 10).modifier(PopoverCard())
+      if let date = task?.completed {
+        Text("Done " + date.formatted(date: .abbreviated, time: .shortened))
+          .foregroundStyle(.secondary)
       }
       if reminder != nil {
         Text("Title and deadline come from Apple Reminders. Change them there.")

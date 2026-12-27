@@ -169,6 +169,7 @@ struct InboxScreen: View {
         Button("Edit task…") { edit(task) }
         if !task.done { Button("Start focus") { store.focus(on: task) } }
         Menu("Move to") { destinations(task) }.disabled(store.data.projects.isEmpty)
+        DetailButtons(task: task).environment(store)
         Button("Delete", role: .destructive) { store.delete(task) }
       }.taskPopover(.row(task.id), edge: .bottom)
   }

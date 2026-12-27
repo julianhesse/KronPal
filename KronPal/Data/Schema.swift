@@ -8,6 +8,15 @@ nonisolated struct Column {
   /// Only means something on this device, so it is neither synced nor exported.
   var local = false
 
+  var sql: String {
+    let type =
+      switch kind {
+      case .text: "TEXT"
+      case .int, .bool: "INTEGER"
+      case .real: "REAL"
+      }
+    return "\(name) \(type)"
+  }
   /// Nil when the value has the wrong type.
   func cast(_ value: Value) -> Value? {
     if value == .null { return .null }
@@ -38,21 +47,13 @@ nonisolated struct Table {
   }
   var all: [Column] { shared + columns.filter(\.local) }
   var sql: String {
-    let fields = all.map {
-      let type =
-        switch $0.kind {
-        case .text: "TEXT"
-        case .int, .bool: "INTEGER"
-        case .real: "REAL"
-        }
-      return "\($0.name) \(type)"
-    }
-    return "CREATE TABLE IF NOT EXISTS \(name) (id TEXT PRIMARY KEY NOT NULL, "
-      + fields.joined(separator: ", ") + ", stamps TEXT NOT NULL) STRICT"
+    "CREATE TABLE IF NOT EXISTS \(name) (id TEXT PRIMARY KEY NOT NULL, "
+      + all.map(\.sql).joined(separator: ", ") + ", stamps TEXT NOT NULL) STRICT"
   }
 }
 nonisolated enum Schema {
-  static let version = 1
+  /// Goes up when an older version of the app would lose something in the file.
+  static let version = 2
   static let project = Table(
     name: "project",
     columns: [
@@ -71,9 +72,13 @@ nonisolated enum Schema {
       Column(name: "estimate_minutes", kind: .int), Column(name: "planned_start", kind: .text),
       Column(name: "planned_minutes", kind: .int), Column(name: "deadline", kind: .text),
       Column(name: "done", kind: .bool), Column(name: "last_touched", kind: .text),
-      Column(name: "reminder_key", kind: .text),
+      Column(name: "reminder_key", kind: .text), Column(name: "notes", kind: .text),
+      Column(name: "important", kind: .bool), Column(name: "completed_at", kind: .text),
       Column(name: "reminder_list_id", kind: .text, local: true),
     ], ordered: true)
+  static let tag = Table(
+    name: "task_tag",
+    columns: [Column(name: "task_id", kind: .text), Column(name: "name", kind: .text)])
   static let event = Table(
     name: "event",
     columns: [
@@ -121,7 +126,7 @@ nonisolated enum Schema {
   static let hidden = Table(name: "hidden_reminder", columns: [])
 
   static let tables = [
-    project, group, task, event, block, habit, habitEntry, note, time, timer, setting, dismissed,
+    project, group, task, tag, event, block, habit, habitEntry, note, time, timer, setting, dismissed,
     hidden,
   ]
   static let named = Dictionary(uniqueKeysWithValues: tables.map { ($0.name, $0) })

@@ -32,6 +32,7 @@ struct ProjectDetail: View {
   @State var autoscroll = OutlineScroll()
   /// A task just ticked off. It keeps its place until the pointer leaves, so it is easy to undo.
   @State var lingering: (id: UUID, subtitle: String?)?
+  @State var scrollTarget: UUID?
   @State var searching = false
   @State var query = ""
   @FocusState var searchFocus: Bool
@@ -61,6 +62,8 @@ struct ProjectDetail: View {
         let children = store.children(task.id)
         if !children.isEmpty && children.allSatisfy(\.done) { folded.insert(task.id) }
       }
+      if let task = store.task(store.located), task.projectID == project.id { reveal(task) }
+      store.located = nil
     }
     .environment(taskEditor).finishesEditing {
       endEditing()
@@ -106,6 +109,21 @@ struct ProjectDetail: View {
       let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
     else { return nil }
     return task
+  }
+  /// Opens everything a task is hidden in and selects it.
+  private func reveal(_ task: WorkItem) {
+    var seen: Set<UUID> = []
+    var next: WorkItem? = task
+    while let item = next, seen.insert(item.id).inserted {
+      let parent = store.task(item.parentID)
+      if let owner = parent?.id ?? item.groupID {
+        folded.remove(owner)
+        if store.settled(item) { doneShown.insert(owner) }
+      }
+      next = parent
+    }
+    selected = task.id
+    scrollTarget = task.id
   }
   func edit(_ kind: ProjectDraft.Kind) { editor = ProjectDraft(kind, store: store) }
   /// Everything about a task in one card.
@@ -170,7 +188,7 @@ struct ProjectDetail: View {
         }.fixedSize().keyboardShortcut("n")
       }
       if searching {
-        TextField("Search tasks and groups", text: $query).focused($searchFocus)
+        TextField("Search titles, notes, #tags and groups", text: $query).focused($searchFocus)
           .onAppear { searchFocus = true }
           .onSubmit { searchFocus = false }
       }

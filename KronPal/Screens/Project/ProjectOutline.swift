@@ -6,7 +6,7 @@ extension ProjectDetail {
     func walk(_ items: [WorkItem], in owner: UUID, _ all: Bool) -> [UUID] {
       let (done, rest) = split(items)
       return ((doneShown.contains(owner) ? done : []) + rest).flatMap { task -> [UUID] in
-        let show = all || task.title.localizedCaseInsensitiveContains(query)
+        let show = all || store.finds(SearchWords(query), in: task)
         guard show || matches(task) else { return [] }
         let open = !folded.contains(task.id) || !query.isEmpty
         return [task.id] + (open ? walk(store.children(task.id), in: task.id, show) : [])
@@ -52,7 +52,7 @@ extension ProjectDetail {
     return (done, items.filter { !ids.contains($0.id) })
   }
   func matches(_ task: WorkItem) -> Bool {
-    query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
+    query.isEmpty || store.finds(SearchWords(query), in: task)
       || store.children(task.id).contains(where: matches)
   }
   /// Where the rows open up, nil unless something would land between them.
@@ -104,6 +104,13 @@ extension ProjectDetail {
         try? await Task.sleep(for: .milliseconds(30))
         guard !Task.isCancelled else { return }
         scroller.scrollTo(OutlineItem.task(id))
+      }
+      .task(id: scrollTarget) {
+        guard let id = scrollTarget else { return }
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        scroller.scrollTo(OutlineItem.task(id), anchor: .center)
+        scrollTarget = nil
       }
       .task(id: gap) {
         // Passing over rows quickly should not move them. After a drop they close right away.
@@ -216,7 +223,7 @@ extension ProjectDetail {
         }
         ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
           let children = store.children(task.id)
-          let showAll = all || task.title.localizedCaseInsensitiveContains(query)
+          let showAll = all || store.finds(SearchWords(query), in: task)
           if showAll || matches(task) {
             VStack(spacing: 0) {
               Group {
@@ -351,6 +358,11 @@ extension ProjectDetail {
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
+    DetailButtons(task: task) {
+      endEditing()
+    } copied: {
+      selected = $0.id
+    }.environment(store)
     MoveButtons(task: task) { endEditing() }.environment(store)
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)

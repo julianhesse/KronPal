@@ -36,8 +36,12 @@ nonisolated extension DateFormat {
         "planned_start": moment(t.start), "planned_minutes": t.duration.map(Value.int) ?? .null,
         "deadline": text(t.deadline.map(deadline)), "done": .bool(t.done),
         "last_touched": moment(t.touched), "reminder_key": text(t.reminderID),
-        "reminder_list_id": text(t.listID),
+        "reminder_list_id": text(t.listID), "notes": t.notes.isEmpty ? .null : .text(t.notes),
+        "important": .bool(t.important), "completed_at": moment(t.completed),
       ])
+  }
+  func row(_ t: OwnedTag) -> Row {
+    Row(id: t.id.uuidString, values: ["task_id": text(t.taskID), "name": .text(t.name)])
   }
   func row(_ e: Appointment) -> Row {
     Row(
@@ -134,7 +138,7 @@ nonisolated extension Journal {
   func rows(_ format: DateFormat) -> Rows {
     [
       "project": projects.map(format.row), "task_group": ownedGroups.map(format.row),
-      "task": tasks.map(format.row),
+      "task": tasks.map(format.row), "task_tag": ownedTags.map(format.row),
       "event": events.filter { $0.externalID == nil }.map(format.row),
       "time_block": blocks.map(format.row),
       "habit": habits.map(format.row), "habit_entry": habitLog.map(format.row),
@@ -196,6 +200,10 @@ nonisolated extension Journal {
         groups: groups[key]?.map(\.group)
           ?? [TaskGroup(id: UUID(stable: "group:\(key.uuidString)"), name: "Tasks")])
     }
+    let tags = Dictionary(
+      grouping: list(Schema.tag) { _, row in
+        id(row["task_id"]).map { OwnedTag(taskID: $0, name: row["name"].text ?? "") }
+      }, by: \.taskID)
     tasks = list(Schema.task) { key, row in
       WorkItem(
         id: key, title: row["title"].text ?? "", projectID: id(row["project_id"]),
@@ -204,8 +212,10 @@ nonisolated extension Journal {
         start: moment(row["planned_start"]),
         duration: row["planned_minutes"].int.map { max(1, $0) },
         deadline: local(row["deadline"]), done: row["done"].bool ?? false,
+        completed: moment(row["completed_at"]),
         touched: moment(row["last_touched"]) ?? .distantPast, reminderID: row["reminder_key"].text,
-        listID: row["reminder_list_id"].text)
+        listID: row["reminder_list_id"].text, notes: row["notes"].text ?? "",
+        tags: tags[key]?.map(\.name) ?? [], important: row["important"].bool ?? false)
     }
     events = list(Schema.event) { key, row in
       moment(row["start"]).map {

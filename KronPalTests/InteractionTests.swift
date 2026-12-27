@@ -48,17 +48,19 @@
     private func settle(_ seconds: Double = 0.3) async {
       try? await Task.sleep(for: .seconds(seconds))
     }
+    private func acceptFirstClick(_ view: NSView?) {
+      guard let view else { return }
+      let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
+      class_replaceMethod(
+        object_getClass(view), #selector(NSView.acceptsFirstMouse(for:)),
+        imp_implementationWithBlock(accept), "B@:@")
+    }
     /// Points from the top left, like the mockups.
     private func mouse(
       _ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1
     ) {
       // The test app is not active, and scroll views ignore a first click in an inactive app.
-      if let view = window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)) {
-        let accept: @convention(block) (NSView, NSEvent?) -> Bool = { _, _ in true }
-        class_replaceMethod(
-          object_getClass(view), #selector(NSView.acceptsFirstMouse(for:)),
-          imp_implementationWithBlock(accept), "B@:@")
-      }
+      acceptFirstClick(window.contentView?.hitTest(NSPoint(x: x, y: 900 - y)))
       let event = NSEvent.mouseEvent(
         with: type, location: NSPoint(x: x, y: 900 - y), modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -435,6 +437,8 @@
     /// Points from the top left of the open popover.
     private func clickPopover(_ x: CGFloat, _ y: CGFloat) async throws {
       let popover = try XCTUnwrap(popover)
+      let frame = popover.contentView?.superview ?? popover.contentView
+      acceptFirstClick(frame?.hitTest(NSPoint(x: x, y: popover.frame.height - y)))
       for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
         NSApp.postEvent(
           NSEvent.mouseEvent(
@@ -933,6 +937,77 @@
       await click(400, 700)
       XCTAssertEqual(outline(project), ["A", "B2"])
       image("outline-deselected")
+    }
+    func testNotesAndTagsInTheOutline() async throws {
+      _ = await openProject()
+      store.setTag("errands", on: store.data.tasks[1], true)
+      await click(200, 233)
+      await settle(0.4)
+      image("details-selected")
+      await click(562, 257)
+      XCTAssertNotNil(popover)
+      image("details-popover")
+      // The field for tags comes first.
+      try await clickPopover(60, 66)
+      await type("home,er\r")
+      image("details-tags")
+      await click(400, 700)
+      XCTAssertNil(self.popover)
+      XCTAssertEqual(store.data.tasks[0].tags, ["er", "home"])
+      image("details-row")
+    }
+    func testSearchScreen() async throws {
+      store = Store.demo()
+      window.contentView = HostView(
+        rootView: SearchScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("search-empty")
+      await type("set")
+      XCTAssertEqual(store.search.text, "set")
+      image("search-text")
+      store.search = TaskSearch(tag: "waiting for")
+      await settle(0.4)
+      image("search-tag")
+      await click(300, 270)
+      image("search-popover")
+      XCTAssertNotNil(popover)
+      await type("\u{1b}")
+    }
+    func testUnsavedDetailsSurviveQuittingAndUndo() async throws {
+      _ = await openProject()
+      await click(200, 233)
+      await click(562, 257)
+      try await clickPopover(60, 118)
+      await type("Typed")
+      image("details-typed")
+      XCTAssertEqual(store.data.tasks[0].notes, "")
+      store.quit()
+      XCTAssertEqual(store.data.tasks[0].notes, "Typed")
+      // Notes in Focus, then undo of the step that made the task.
+      store = Store(service: FakeCalendarService())
+      let task = store.undoable("New Task") { store.addTask("A") }
+      store.start(task)
+      window.contentView = HostView(
+        rootView: FocusScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("focus-empty")
+      await click(900, 132)
+      await type("Thought")
+      image("focus-typed")
+      XCTAssertEqual(store.task(task.id)?.notes, "")
+      store.undo()
+      XCTAssertNotNil(store.task(task.id))
+      store.redo()
+      XCTAssertEqual(store.task(task.id)?.notes, "Thought")
+    }
+    func testFocusNotes() async throws {
+      window.contentView = HostView(
+        rootView: FocusScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+      image("focus-notes")
     }
     func testClickingAwayFinishesTyping() async throws {
       let project = await openProject()

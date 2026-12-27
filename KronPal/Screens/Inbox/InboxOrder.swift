@@ -2,11 +2,12 @@ import Foundation
 
 /// How the inbox is sorted. All but the first also split it into sections.
 nonisolated enum InboxOrder: String, Codable, CaseIterable {
-  case newest, scheduled, deadline, untouched, shortest, list
+  case newest, important, scheduled, deadline, untouched, shortest, list
 
   var name: String {
     switch self {
     case .newest: "Newest"
+    case .important: "Important first"
     case .scheduled: "Scheduled"
     case .deadline: "Deadline"
     case .untouched: "Longest untouched"
@@ -17,6 +18,7 @@ nonisolated enum InboxOrder: String, Codable, CaseIterable {
   var icon: String {
     switch self {
     case .newest: "clock"
+    case .important: "star"
     case .scheduled: "calendar"
     case .deadline: "flag"
     case .untouched: "hourglass"
@@ -58,6 +60,10 @@ extension Store {
     switch order {
     case .newest:
       return tasks.isEmpty ? [] : [InboxSection(title: "", tasks: tasks)]
+    case .important:
+      find = {
+        open($0).contains(where: \.important) ? (0, "Important", 0) : (1, "Everything else", 0)
+      }
     case .scheduled:
       find = { place(open($0).compactMap(\.start).min(), none: "Not scheduled") }
     case .deadline:
@@ -125,7 +131,7 @@ extension Store {
       let sameYear = calendar.isDate(task.touched, equalTo: today, toGranularity: .year)
       let format = Date.FormatStyle.dateTime.month().day()
       return "Last changed " + task.touched.formatted(sameYear ? format : format.year()) + overdue
-    case .newest, .shortest, .list: return status(task)
+    case .newest, .important, .shortest, .list: return status(task)
     }
   }
 }

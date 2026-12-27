@@ -3,7 +3,7 @@ import SwiftUI
 /// The task whose title is being typed right in the outline.
 struct InlineEdit: Equatable {
   /// The little editors behind the action buttons.
-  enum Detail: Hashable { case time, deadline, habit }
+  enum Detail: Hashable { case time, deadline, habit, notes }
   let id: UUID
   var title: String
   var detail: Detail?
@@ -66,6 +66,8 @@ extension Store {
   /// Keeps the new task under this name, as one step to undo. Without a name it disappears.
   @discardableResult func finishDraft(_ title: String) -> Bool {
     guard let id = draftID else { return false }
+    // Its title can be erased after notes were written.
+    let title = title.isEmpty ? WorkItem.fallbackTitle(notes: task(id)?.notes ?? "") : title
     guard !title.isEmpty, let i = data.tasks.firstIndex(where: { $0.id == id }) else {
       let rest = withoutDraft(data)
       draftID = nil
@@ -311,7 +313,11 @@ struct SelectedTaskRow<Options: View>: View {
       }.buttonStyle(PressStyle()).help(ticked ? "Reopen" : "Complete")
         .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title)
       VStack(alignment: .leading, spacing: 8) {
-        Text(task.title).lineLimit(1)
+        HStack(spacing: 6) {
+          if task.important { ImportantMark() }
+          Text(task.title).lineLimit(1).layoutPriority(1)
+          TaskMarks(task: task)
+        }
           .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
         ViewThatFits(in: .horizontal) {
           chips(labels: true)
@@ -326,7 +332,7 @@ struct SelectedTaskRow<Options: View>: View {
     }.font(.system(size: 14)).foregroundStyle(hue.ink)
       .padding(.horizontal, 11).padding(.top, 7).padding(.bottom, 9)
       .background(hue.tint, in: RoundedRectangle(cornerRadius: 10))
-      .onDisappear { close(save: true) }
+      .finishesEditing(isDetail: true) { close(save: true) }
       #if os(macOS)
         .background(
           ClickAway(paused: state.detail != nil, action: deselect, doubleClick: edit))
@@ -417,6 +423,12 @@ private struct TaskChips: View {
           chip("play.fill", nil)
         }.disabled(edit.name.isEmpty).help("Start focus").accessibilityLabel("Start focus")
       }
+      Button {
+        open(.notes)
+      } label: {
+        chip(task.notes.isEmpty && task.tags.isEmpty ? "tag" : "tag.fill", nil)
+      }.disabled(edit.name.isEmpty).help("Notes and tags").accessibilityLabel("Notes and tags")
+        .popover(isPresented: shows(.notes)) { detailEditor(.notes) }
     }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain).fixedSize()
   }
   private func chip(_ icon: String, _ label: String?) -> some View {
@@ -455,6 +467,14 @@ private struct InlineDetailEditor: View {
       switch detail {
       case .time: ScheduleFields(draft: $draft, picking: true)
       case .habit: RepeatFields(draft: $draft)
+      case .notes:
+        HStack {
+          Text("Important")
+          Spacer()
+          ImportantButton(important: $draft.important)
+        }
+        Divider()
+        DetailFields(draft: $draft)
       case .deadline:
         HStack {
           DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)

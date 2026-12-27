@@ -108,7 +108,11 @@ struct TaskRow: View {
       }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + steps)
         .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + steps)
       VStack(alignment: .leading, spacing: 0) {
-        Text(task.title).lineLimit(1)
+        HStack(spacing: 6) {
+          if task.important { ImportantMark() }
+          Text(task.title).lineLimit(1).layoutPriority(1)
+          TaskMarks(task: task)
+        }
         if let subtitle {
           Text(subtitle).font(.system(size: 12)).foregroundStyle(
             store.overdue(task) ? KP.urgent : hue.ink

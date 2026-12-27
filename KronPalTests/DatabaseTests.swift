@@ -422,7 +422,7 @@ import XCTest
     store.addTask("Kept")
     let file = folder.appending(path: "bad.json")
     for (text, problem) in [
-      ("[]", "not a KronPal file"), (#"{"format":"kronpal","version":2}"#, "newer version"),
+      ("[]", "not a KronPal file"), (#"{"format":"kronpal","version":3}"#, "newer version"),
       (#"{"format":"kronpal","version":1,"task":[{}]}"#, "title"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","done":"yes"}]}"#, "done"),
       (#"{"format":"kronpal","version":1,"task":[{"title":"A","deadline":"soon"}]}"#, "soon"),
