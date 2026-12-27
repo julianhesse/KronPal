@@ -6,7 +6,7 @@ extension ProjectDetail {
     func walk(_ items: [WorkItem], in owner: UUID, _ all: Bool) -> [UUID] {
       let (done, rest) = split(items)
       return ((doneShown.contains(owner) ? done : []) + rest).flatMap { task -> [UUID] in
-        let show = all || task.title.localizedCaseInsensitiveContains(query)
+        let show = all || store.finds(SearchWords(query), in: task)
         guard show || matches(task) else { return [] }
         let open = !folded.contains(task.id) || !query.isEmpty
         return [task.id] + (open ? walk(store.children(task.id), in: task.id, show) : [])
@@ -19,24 +19,43 @@ extension ProjectDetail {
         query.isEmpty || group.name.localizedCaseInsensitiveContains(query))
     }
   }
-  func select(_ step: Int) {
-    let rows = visibleRows
-    guard !rows.isEmpty else { return }
-    let index = selected.flatMap(rows.firstIndex(of:))
-    selected =
-      rows[index.map { min(rows.count - 1, max(0, $0 + step)) } ?? (step > 0 ? 0 : rows.count - 1)]
-  }
-  func move(_ task: WorkItem, out: Bool) {
-    // Tab moves the row being typed. A menu can move a different row.
-    if inline?.id != task.id { endEditing() }
+  func nest(_ task: WorkItem, out: Bool) {
     if out { store.outdent(task) } else { store.indent(task) }
     if let parent = store.task(task.id)?.parentID { folded.remove(parent) }
-    selected = task.id
   }
-  func remove(_ task: WorkItem) {
+  func leaveFields() { searchFocus = false }
+  /// Opens an empty row to type a new task into.
+  func add(at mark: DropMark) {
     endEditing()
-    store.delete(task)
-    selected = nil
+    query = ""
+    searching = false
+    let id = store.beginDraft(in: project.id, at: mark)
+    var next = store.task(id)
+    if let group = next?.groupID { folded.remove(group) }
+    while let parent = store.task(next?.parentID) {
+      folded.remove(parent.id)
+      next = parent
+    }
+    begin(id)
+  }
+  func add(to group: UUID) { add(at: DropMark(item: .group(group), edge: nil)) }
+  /// The line right below a task. When its subtasks are shown, that is the first of them.
+  func add(below task: WorkItem) {
+    let first = folded.contains(task.id) ? nil : split(store.children(task.id)).rest.first
+    add(
+      at: first.map { DropMark(item: .task($0.id), edge: .top) }
+        ?? DropMark(item: .task(task.id), edge: .bottom))
+  }
+  /// Below the selected task, otherwise at the end of the first group.
+  func addTask() {
+    endEditing()
+    if let task = store.task(selected), visibleRows.contains(task.id) {
+      add(below: task)
+    } else if let group = project.groups.first {
+      add(to: group.id)
+    } else {
+      edit(.group(nil))
+    }
   }
   func toggle(_ id: UUID) {
     if !folded.insert(id).inserted { folded.remove(id) }
@@ -52,7 +71,7 @@ extension ProjectDetail {
     return (done, items.filter { !ids.contains($0.id) })
   }
   func matches(_ task: WorkItem) -> Bool {
-    query.isEmpty || task.title.localizedCaseInsensitiveContains(query)
+    query.isEmpty || store.finds(SearchWords(query), in: task)
       || store.children(task.id).contains(where: matches)
   }
   /// Where the rows open up, nil unless something would land between them.
@@ -87,9 +106,11 @@ extension ProjectDetail {
             }
           }
         }
+        archivedGroups
         if project.groups.isEmpty { Button("Add a group") { edit(.group(nil)) } }
         if !query.isEmpty && !tasks.contains(where: matches)
           && !project.groups.contains(where: { $0.name.localizedCaseInsensitiveContains(query) })
+          && archived.isEmpty
         {
           Text("No matching tasks or groups").foregroundStyle(KP.secondary).padding()
         }
@@ -105,12 +126,54 @@ extension ProjectDetail {
         guard !Task.isCancelled else { return }
         scroller.scrollTo(OutlineItem.task(id))
       }
+      .task(id: scrollTarget) {
+        guard let id = scrollTarget else { return }
+        try? await Task.sleep(for: .milliseconds(100))
+        guard !Task.isCancelled else { return }
+        scroller.scrollTo(OutlineItem.task(id), anchor: .center)
+        scrollTarget = nil
+      }
       .task(id: gap) {
         // Passing over rows quickly should not move them. After a drop they close right away.
         if dragging != nil { try? await Task.sleep(for: .milliseconds(120)) }
         guard !Task.isCancelled else { return }
         openGap = gap
       }
+  }
+  /// The archived groups, or those a search finds.
+  private var archived: [TaskGroup] {
+    (store.project(project.id)?.groups ?? []).filter {
+      $0.archived != nil && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query))
+    }
+  }
+  @ViewBuilder private var archivedGroups: some View {
+    let groups = archived
+    if !groups.isEmpty {
+      let open = archiveShown || !query.isEmpty
+      Button {
+        archiveShown.toggle()
+      } label: {
+        HStack(spacing: 8) {
+          Image(systemName: open ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold)).frame(width: 16)
+          Text(groups.count == 1 ? "1 archived group" : "\(groups.count) archived groups")
+            .font(.system(size: 13))
+          Spacer(minLength: 0)
+        }.foregroundStyle(KP.secondary).padding(.leading, 10).frame(height: 32)
+          .contentShape(Rectangle())
+      }.buttonStyle(.plain).padding(.top, 12)
+        // A search always shows what it finds.
+        .disabled(!query.isEmpty)
+        .help(open ? "Hide archived groups" : "Show archived groups")
+      if open {
+        ForEach(groups) { group in
+          ArchivedGroup(group: group) {
+            endEditing()
+            store.unarchive(group.id)
+          }
+        }
+      }
+    }
   }
   func groupHeader(_ group: TaskGroup, roots: [WorkItem]) -> some View {
     let minutes = Int(
@@ -119,7 +182,7 @@ extension ProjectDetail {
       minutes > 0
       ? KP.duration(minutes) + " invested"
       : KP.duration(roots.reduce(0) { $0 + $1.estimate }) + " planned"
-    let counted = roots.filter { store.habit($0) == nil }
+    let counted = roots.filter { store.habit($0) == nil && $0.id != store.draftID }
     let count =
       counted.isEmpty && !roots.isEmpty
       ? roots.count == 1 ? "1 habit, " : "\(roots.count) habits, "
@@ -175,6 +238,8 @@ extension ProjectDetail {
     }
     Button("Reserve time") { store.reserveAndShow(project.id, group: group.id) }
     Button("Rename group…") { edit(.group(group)) }
+    // New tasks need a group to go to.
+    Button("Archive group") { store.archive(group.id) }.disabled(project.groups.count < 2)
     Button("Remove group…") {
       endEditing()
       edit(.remove(group))
@@ -183,6 +248,10 @@ extension ProjectDetail {
   func hover(_ id: UUID, _ inside: Bool) {
     if inside { hovering = id } else if hovering == id { hovering = nil }
     if !inside, lingering?.id == id { withAnimation(.easeOut(duration: 0.2)) { lingering = nil } }
+  }
+  /// Keeps a task in its place when it is about to be ticked off under the pointer.
+  private func linger(_ task: WorkItem) {
+    lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
   }
   /// Rows with the drop line come to the front, or the next row would cover half of it.
   func marked(in root: UUID) -> Bool {
@@ -216,16 +285,12 @@ extension ProjectDetail {
         }
         ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
           let children = store.children(task.id)
-          let showAll = all || task.title.localizedCaseInsensitiveContains(query)
+          let showAll = all || store.finds(SearchWords(query), in: task)
           if showAll || matches(task) {
             VStack(spacing: 0) {
               Group {
                 if inline?.id == task.id {
-                  let synced = store.isSyncedReminder(task)
-                  inlineRow(task).onChange(of: synced, initial: true) {
-                    // Turning the list on also closes the inline deadline picker.
-                    if synced { details(task) }
-                  }
+                  inlineRow(task)
                 } else {
                   row(task, expandable: !children.isEmpty)
                 }
@@ -263,21 +328,18 @@ extension ProjectDetail {
     // The old subtitle keeps the height, so the checkbox stays under the pointer.
     let detail = task.done && lingering?.id == task.id ? lingering?.subtitle : store.status(task)
     return Group {
-      if active, !task.done {
+      if active, !task.done || lingering?.id != task.id {
         SelectedTaskRow(
-          task: task, trailing: spent > 0 || task.id == store.current?.id ? trailing : nil,
-          edit: { edit(task) },
-          deselect: { if selected == task.id, inline == nil { selected = nil } },
-          showDetails: { details(task) }
+          task: task, trailing: task.done || spent > 0 || task.id == store.current?.id ? trailing : nil,
+          willToggle: { linger(task) }, edit: { edit(task) },
+          deselect: { if selected == task.id, inline == nil { selected = nil } }
         ) {
           controls(task, expandable: expandable)
         }
       } else {
         TaskRow(
           task: task, subtitle: detail, trailing: trailing,
-          willToggle: {
-            lingering = task.done || hovering != task.id ? nil : (task.id, store.status(task))
-          }
+          willToggle: { linger(task) }
         )
           // Drawn over the row so hovering never changes its width.
           .overlay(alignment: .trailing) {
@@ -299,18 +361,7 @@ extension ProjectDetail {
           }
       }
     }
-      .contentShape(Rectangle()).onTapGesture {
-        // While typing, one click is enough to go on in another row. A gesture for two clicks would
-        // hold back single ones until it is too late for that.
-        #if os(macOS)
-          let again = (NSApp.currentEvent?.clickCount ?? 1) > 1
-        #else
-          let again = selected == task.id
-        #endif
-        if again || inline != nil { return edit(task) }
-        selected = task.id
-        searchFocus = false
-      }
+      .contentShape(Rectangle()).onTapGesture { click(task) }
       .help(task.title)
       .buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
@@ -339,8 +390,8 @@ extension ProjectDetail {
     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    if !store.isSyncedReminder(task) { Button("Edit title") { edit(task) } }
-    Button("Edit details…") { details(task) }
+    Button("Edit") { edit(task) }
+    Button("All details…") { details(task) }
     Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
     if !task.done {
       Button("Start focus") {
@@ -351,6 +402,11 @@ extension ProjectDetail {
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
+    DetailButtons(task: task) {
+      endEditing()
+    } copied: {
+      selected = $0.id
+    }.environment(store)
     MoveButtons(task: task) { endEditing() }.environment(store)
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)

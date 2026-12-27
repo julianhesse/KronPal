@@ -13,6 +13,7 @@ struct ContentView: View {
         switch store.screen {
         case .overview: OverviewScreen()
         case .inbox: InboxScreen()
+        case .search: SearchScreen()
         case .focus: FocusScreen()
         case .project(let id): ProjectScreen(projectID: id)
         }
@@ -111,7 +112,8 @@ extension Store {
 struct Sidebar: View {
   @Environment(Store.self) var store
   @State private var adding = false
-  @State private var deleting: Project?
+  @State fileprivate var archiveShown = false
+  @State fileprivate var deleting: Project?
   @State private var name = ""
   @State private var color = Hue.blue
   @State private var due = false
@@ -147,9 +149,10 @@ struct Sidebar: View {
   var body: some View {
     VStack(spacing: 2) {
       row("Overview", .overview, "calendar").modifier(OpensCalendar())
+      row("Focus", .focus, "timer")
+      row("Search", .search, "magnifyingglass").help("Search everything (⌘K)")
       let waiting = store.inbox.split().open.count(where: store.waits)
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
-      row("Focus", .focus, "timer")
       HStack {
         Text("Projects")
         Spacer()
@@ -164,17 +167,17 @@ struct Sidebar: View {
       ).padding(.bottom, 4)
       ScrollView {
         VStack(spacing: 2) {
-          ForEach(store.data.projects) { p in
-            let open = store.data.tasks.count {
-              $0.projectID == p.id && $0.parentID == nil && store.waits($0)
-            }
+          ForEach(store.activeProjects) { p in
+            let open = store.tasks(in: p).count { $0.parentID == nil && store.waits($0) }
             row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
               .contextMenu {
               Button("Start focus…") { store.chooseFocus(in: FocusPlace(projectID: p.id)) }
               Button("Reserve time") { store.reserveAndShow(p.id) }
+              Button("Archive project") { store.archive(p.id) }
               Button("Delete project…", role: .destructive) { deleting = p }
             }
           }
+          archive
         }
       }
       SidebarTimer()
@@ -218,6 +221,35 @@ struct Sidebar: View {
           }
         }.padding(24).frame(width: 410)
       }
+  }
+}
+extension Sidebar {
+  /// Archived projects, behind one line below the others.
+  @ViewBuilder fileprivate var archive: some View {
+    let projects = store.archivedProjects
+    if !projects.isEmpty {
+      Button {
+        archiveShown.toggle()
+      } label: {
+        HStack(spacing: 10) {
+          Image(systemName: archiveShown ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold)).frame(width: 18)
+          Text("Archived")
+          Spacer()
+          Text("\(projects.count)").font(.system(size: 12))
+        }.font(.system(size: 13)).foregroundStyle(KP.secondary).padding(.horizontal, 9)
+          .frame(height: 32).contentShape(Rectangle())
+      }.help(archiveShown ? "Hide archived projects" : "Show archived projects")
+      if archiveShown {
+        ForEach(projects) { p in
+          row(p.name, .project(p.id), nil, p).opacity(store.screen == .project(p.id) ? 1 : 0.6)
+            .contextMenu {
+              Button("Restore project") { store.unarchive(p.id) }
+              Button("Delete project…", role: .destructive) { deleting = p }
+            }
+        }
+      }
+    }
   }
 }
 private struct SidebarTimer: View {

@@ -33,6 +33,7 @@ struct OverviewScreen: View {
   /// The selected task, as long as it is on screen.
   private var selected: WorkItem? {
     guard span != .month, editor.draft == nil, let task = store.task(editor.selected),
+      !store.data.archive.contains(task),
       let start = task.start
     else { return nil }
     let end = start.addingTimeInterval(Double(task.minutes) * 60)
@@ -68,7 +69,7 @@ struct OverviewScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         TodayPanel().frame(width: compact ? 270 : 320)
       }
-    }.environment(editor).finishesEditing { editor.close(in: store) }
+    }.environment(editor).finishes(editor, in: store)
       .deletesTask { if let task = selected { editor.delete(task, in: store) } }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }

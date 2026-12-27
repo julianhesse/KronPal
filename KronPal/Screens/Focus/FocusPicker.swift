@@ -36,7 +36,10 @@ extension Store {
   }
 
   private var runningBlock: TimeBlock? {
-    data.blocks.filter { $0.start <= minute && $0.end > minute }.max { $0.start < $1.start }
+    let archive = data.archive
+    return data.blocks.filter {
+      $0.start <= minute && $0.end > minute && !archive.contains($0)
+    }.max { $0.start < $1.start }
   }
   /// The time block that is running, if the task belongs to it, or its whole project.
   func place(of task: WorkItem) -> FocusPlace {
@@ -49,7 +52,7 @@ extension Store {
   var currentPlace: FocusPlace {
     if let place = focusPlace {
       guard let id = place.projectID else { return place }
-      if let project = project(id) {
+      if let project = activeProjects.first(where: { $0.id == id }) {
         let exists = project.groups.contains { $0.id == place.groupID }
         return exists ? place : FocusPlace(projectID: id)
       }
@@ -57,8 +60,8 @@ extension Store {
     if let block = runningBlock {
       return FocusPlace(projectID: block.projectID, groupID: block.groupID)
     }
-    if let task = current ?? nextTask { return place(of: task) }
-    let places = [FocusPlace()] + data.projects.map { FocusPlace(projectID: $0.id) }
+    if let task = current ?? nextTask, !data.archive.contains(task) { return place(of: task) }
+    let places = [FocusPlace()] + activeProjects.map { FocusPlace(projectID: $0.id) }
     return places.first { place in focusLists(in: place).contains { !$0.tasks.isEmpty } }
       ?? FocusPlace()
   }
@@ -67,7 +70,7 @@ extension Store {
     func open(_ tasks: [WorkItem]) -> [WorkItem] {
       tasks.filter { !ticked($0) && $0.id != draftID && $0.id != data.session?.taskID }
     }
-    guard let project = project(place.projectID) else {
+    guard let project = project(place.projectID)?.withoutArchive else {
       return [FocusList(group: nil, tasks: open(inbox.roots))]
     }
     return project.groups.filter { place.groupID == nil || place.groupID == $0.id }
@@ -166,14 +169,14 @@ struct FocusPicker: View {
   }
 
   private func header(_ place: FocusPlace, count: Int) -> some View {
-    let project = store.project(place.projectID)
+    let project = store.project(place.projectID)?.withoutArchive
     let group = project?.groups.first { $0.id == place.groupID }
     let detail = (project?.groups.count ?? 0) > 1 ? group.map { ", " + $0.name } ?? "" : ""
     return HStack(spacing: 10) {
       Menu {
         Button("Inbox") { store.focusPlace = FocusPlace() }
         Divider()
-        ForEach(store.data.projects) { project in
+        ForEach(store.activeProjects) { project in
           let whole = { store.focusPlace = FocusPlace(projectID: project.id) }
           if project.groups.count > 1 {
             Menu(project.name) {

@@ -19,13 +19,16 @@ nonisolated extension DateFormat {
       id: p.id.uuidString,
       values: [
         "name": .text(p.name), "color": .text(p.color.rawValue),
-        "deadline": text(p.deadline.map(deadline)),
+        "deadline": text(p.deadline.map(deadline)), "archived_at": moment(p.archived),
       ])
   }
   func row(_ g: OwnedGroup) -> Row {
     Row(
       id: g.group.id.uuidString,
-      values: ["project_id": text(g.projectID), "name": .text(g.group.name)])
+      values: [
+        "project_id": text(g.projectID), "name": .text(g.group.name),
+        "archived_at": moment(g.group.archived),
+      ])
   }
   func row(_ t: WorkItem) -> Row {
     Row(
@@ -36,8 +39,12 @@ nonisolated extension DateFormat {
         "planned_start": moment(t.start), "planned_minutes": t.duration.map(Value.int) ?? .null,
         "deadline": text(t.deadline.map(deadline)), "done": .bool(t.done),
         "last_touched": moment(t.touched), "reminder_key": text(t.reminderID),
-        "reminder_list_id": text(t.listID),
+        "reminder_list_id": text(t.listID), "notes": t.notes.isEmpty ? .null : .text(t.notes),
+        "important": .bool(t.important), "completed_at": moment(t.completed),
       ])
+  }
+  func row(_ t: OwnedTag) -> Row {
+    Row(id: t.id.uuidString, values: ["task_id": text(t.taskID), "name": .text(t.name)])
   }
   func row(_ e: Appointment) -> Row {
     Row(
@@ -80,7 +87,8 @@ nonisolated extension DateFormat {
       id: e.id.uuidString,
       values: [
         "task_id": text(e.taskID), "day": .text(day(e.day)), "started_at": moment(e.start),
-        "seconds": .real(e.seconds),
+        "seconds": .real(e.seconds), "countdown_id": text(e.countdownID),
+        "edited": e.edited ? .bool(true) : .null,
       ])
   }
   func row(_ s: Session) -> Row {
@@ -90,6 +98,7 @@ nonisolated extension DateFormat {
         "task_id": text(s.taskID), "step_id": text(s.stepID), "planned_seconds": .real(s.planned),
         "elapsed_seconds": .real(s.elapsed), "running_since": moment(s.since),
         "away_since": moment(s.awaySince), "device_id": text(s.device),
+        "countdown_id": text(s.id),
       ])
   }
 }
@@ -125,6 +134,7 @@ nonisolated extension Journal {
       ("sounds", "\(sounds)"), ("sound_style", soundStyle.rawValue),
       ("reminder_interval", reminderInterval.map { "\($0)" }),
       ("reminder_sound", reminderSound.rawValue), ("inbox_order", inboxOrder.rawValue),
+      ("search_order", searchOrder.rawValue),
       ("alarms", "\(alarms)"), ("alarm_sounds", "\(alarmSounds)"),
       ("alarm_sound", alarmSound.rawValue), ("alarm_repeat", "\(alarmRepeat ?? 0)"),
       ("auto_pip", "\(autoPip)"), ("notifications", "\(notifications)"),
@@ -136,7 +146,7 @@ nonisolated extension Journal {
   func rows(_ format: DateFormat) -> Rows {
     [
       "project": projects.map(format.row), "task_group": ownedGroups.map(format.row),
-      "task": tasks.map(format.row),
+      "task": tasks.map(format.row), "task_tag": ownedTags.map(format.row),
       "event": events.filter { $0.externalID == nil }.map(format.row),
       "time_block": blocks.map(format.row),
       "habit": habits.map(format.row), "habit_entry": habitLog.map(format.row),
@@ -166,9 +176,8 @@ nonisolated extension Journal {
   }
   mutating func endFinishedSession() {
     forgetFinishedCountdowns()
-    guard let id = session?.taskID, tasks.first(where: { $0.id == id })?.done != false else {
-      return
-    }
+    guard let id = session?.taskID else { return }
+    if let task = tasks.first(where: { $0.id == id }), !archive.hides(task), !task.done { return }
     session = nil
   }
 
@@ -187,17 +196,25 @@ nonisolated extension Journal {
     let groups = Dictionary(
       grouping: list(Schema.group) { key, row in
         id(row["project_id"]).map {
-          OwnedGroup(group: TaskGroup(id: key, name: row["name"].text ?? ""), projectID: $0)
+          OwnedGroup(
+            group: TaskGroup(
+              id: key, name: row["name"].text ?? "", archived: moment(row["archived_at"])),
+            projectID: $0)
         }
       }, by: \.projectID)
     projects = list(Schema.project) { key, row in
       Project(
         id: key, name: row["name"].text ?? "",
         color: Hue(rawValue: row["color"].text ?? "blue"), deadline: local(row["deadline"]),
+        archived: moment(row["archived_at"]),
         // Two devices can each remove a different group, which leaves none.
         groups: groups[key]?.map(\.group)
           ?? [TaskGroup(id: UUID(stable: "group:\(key.uuidString)"), name: "Tasks")])
     }
+    let tags = Dictionary(
+      grouping: list(Schema.tag) { _, row in
+        id(row["task_id"]).map { OwnedTag(taskID: $0, name: row["name"].text ?? "") }
+      }, by: \.taskID)
     tasks = list(Schema.task) { key, row in
       WorkItem(
         id: key, title: row["title"].text ?? "", projectID: id(row["project_id"]),
@@ -206,8 +223,10 @@ nonisolated extension Journal {
         start: moment(row["planned_start"]),
         duration: row["planned_minutes"].int.map { max(1, $0) },
         deadline: local(row["deadline"]), done: row["done"].bool ?? false,
+        completed: moment(row["completed_at"]),
         touched: moment(row["last_touched"]) ?? .distantPast, reminderID: row["reminder_key"].text,
-        listID: row["reminder_list_id"].text)
+        listID: row["reminder_list_id"].text, notes: row["notes"].text ?? "",
+        tags: tags[key]?.map(\.name) ?? [], important: row["important"].bool ?? false)
     }
     events = list(Schema.event) { key, row in
       moment(row["start"]).map {
@@ -247,7 +266,8 @@ nonisolated extension Journal {
       days[text] = day
       return Entry(
         id: key, taskID: task, day: day, seconds: row["seconds"].real ?? 0,
-        start: moment(row["started_at"]))
+        start: moment(row["started_at"]), countdownID: id(row["countdown_id"]),
+        edited: row["edited"].bool ?? false)
     }
     session = rows["timer"]?.first.flatMap { row in
       id(row["task_id"]).map {
@@ -255,7 +275,7 @@ nonisolated extension Journal {
           taskID: $0, planned: row["planned_seconds"].real ?? 0,
           elapsed: row["elapsed_seconds"].real ?? 0, since: moment(row["running_since"]),
           awaySince: moment(row["away_since"]), stepID: id(row["step_id"]),
-          device: row["device_id"].text)
+          device: row["device_id"].text, id: id(row["countdown_id"]))
       }
     }
     dismissed = Set((rows["dismissed_day"] ?? []).compactMap { format.local($0.id) })
@@ -277,7 +297,8 @@ nonisolated extension Journal {
       $0 > 0 ? $0 : nil
     }
     reminderSound = setting("reminder_sound").flatMap(ReminderSound.init) ?? reminderSound
-    inboxOrder = setting("inbox_order").flatMap(InboxOrder.init) ?? inboxOrder
+    inboxOrder = setting("inbox_order").flatMap(TaskOrder.init) ?? inboxOrder
+    searchOrder = setting("search_order").flatMap(TaskOrder.init) ?? searchOrder
     alarms = setting("alarms").flatMap { Bool($0) } ?? alarms
     alarmSounds = setting("alarm_sounds").flatMap { Bool($0) } ?? alarmSounds
     alarmSound = setting("alarm_sound").flatMap(AlarmSound.init) ?? alarmSound
@@ -324,6 +345,7 @@ nonisolated extension Journal {
     }
     placeSubtasks()
     countTimeOnce()
+    session?.count(log)
     var repeating: Set<UUID> = []
     habits.removeAll { index[$0.taskID] == nil || !repeating.insert($0.taskID).inserted }
     var entries: Set<UUID> = []
@@ -334,7 +356,7 @@ nonisolated extension Journal {
         !owner.groups.contains(where: { $0.id == group })
       else { continue }
       // Where the tasks of a removed group go, too.
-      blocks[i].groupID = owner.groups.first?.id
+      blocks[i].groupID = owner.mainGroup?.id
     }
     for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
       notes[i].projectID = nil
@@ -358,7 +380,7 @@ nonisolated extension Journal {
       if placed.insert(top).inserted {
         if let owner = tasks[top].projectID.flatMap({ owners[$0] }) {
           if !owner.groups.contains(where: { $0.id == tasks[top].groupID }) {
-            tasks[top].groupID = owner.groups.first?.id
+            tasks[top].groupID = owner.mainGroup?.id
           }
         } else {
           tasks[top].projectID = nil
@@ -374,8 +396,9 @@ nonisolated extension Journal {
   }
 
   /// Two devices can log the same stretch of work when they do not know of each other's pauses.
+  /// Time entered by hand may overlap.
   private mutating func countTimeOnce() {
-    let order = log.indices.filter { log[$0].start != nil }.sorted {
+    let order = log.indices.filter { log[$0].start != nil && !log[$0].edited }.sorted {
       (log[$0].start!, log[$0].id.uuidString) < (log[$1].start!, log[$1].id.uuidString)
     }
     var ends: [UUID: Date] = [:]

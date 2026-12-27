@@ -44,7 +44,7 @@ extension Store {
   /// today on are already part of the plan.
   func openTasks(in block: TimeBlock) -> [WorkItem] {
     let focused = data.session?.taskID
-    let groups = project(block.projectID)?.groups.map(\.id) ?? []
+    let groups = project(block.projectID)?.withoutArchive.groups.map(\.id) ?? []
     return groups.filter { block.groupID == nil || block.groupID == $0 }
       .flatMap { roots(in: $0) }.filter {
       !ticked($0) && $0.id != draftID && ($0.start ?? .distantPast) < today

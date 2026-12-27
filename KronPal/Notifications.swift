@@ -83,9 +83,10 @@ extension Store {
   }
   /// Only deadlines with a time of day, such as those from Apple Reminders.
   private var deadlineNotices: [Notice] {
-    data.tasks.compactMap { task in
+    let archive = data.archive
+    return data.tasks.compactMap { task in
       guard let date = task.deadline, date > now - Self.noticeGrace, !task.done,
-        task.id != draftID, let time = dueTime(task)
+        !archive.contains(task), task.id != draftID, let time = dueTime(task)
       else { return nil }
       return Notice(
         id: "due:" + task.id.uuidString, title: task.title, body: "Due at " + time, date: date)

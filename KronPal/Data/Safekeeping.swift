@@ -58,6 +58,8 @@ extension Store {
     let accessing = url.startAccessingSecurityScopedResource()
     defer { if accessing { url.stopAccessingSecurityScopedResource() } }
     var next = try Portable.decode(Data(contentsOf: url), database.format)
+    // The backup has to include what is still being typed.
+    finishEditing()
     finishDraft("")
     if ownsTimer { checkpoint() }
     let time = DateFormat.instant(clock.read()).prefix(19).replacingOccurrences(of: ":", with: "-")
@@ -76,10 +78,13 @@ extension Store {
       if let key = next.tasks[i].reminderID, let list = lists[key] { next.tasks[i].listID = list }
     }
     next.unlinkLostReminders(Set(next.tasks.map(\.id)))
-    // Merging keeps the longer version of an entry, so a corrected one has to be a new entry.
+    // Merging prefers longer and edited versions of an entry, so another one has to be a new entry.
     let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     for i in next.log.indices {
-      if let old = logged[next.log[i].id], old.seconds > next.log[i].seconds {
+      if let old = logged[next.log[i].id],
+        old.seconds > next.log[i].seconds
+          || old.edited && !(next.log[i].edited && next.log[i].isSame(as: old))
+      {
         next.log[i].id = UUID()
       }
     }
@@ -123,9 +128,11 @@ extension Store {
       let old = data.session
       let timerChanged = try database.merge(records)
       var next = keepingDraft(try database.load())
+      // Someone deleted this time elsewhere, so undo and redo must not bring it back.
+      history.forgetTime(try database.deletedTime(records))
       var isLogging = false
       // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
-      if let old, old.since != nil, ownsTimer,
+      if var old, old.since != nil, ownsTimer,
         next.session?.taskID != old.taskID
           // Saved times are rounded to milliseconds.
           || next.session?.since.map(DateFormat.milliseconds)
@@ -134,7 +141,7 @@ extension Store {
         var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
         // Finished before it was started here, so all of the time was spent afterwards.
         if !timerChanged, let since = old.since, let time = end, time <= since { end = nil }
-        next.add(entries(until: min(now, end ?? now)))
+        log(&old, in: &next, until: min(now, end ?? now))
         isLogging = true
       }
       data = next
