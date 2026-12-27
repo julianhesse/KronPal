@@ -6,6 +6,7 @@ import SwiftUI
       TabView {
         Tab("General", systemImage: "gearshape") { GeneralPreferences() }
         Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
+        Tab("Notifications", systemImage: "bell") { NotificationPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
         Tab("Data", systemImage: "externaldrive") { DataPreferences() }

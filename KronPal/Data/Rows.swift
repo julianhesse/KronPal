@@ -137,7 +137,9 @@ nonisolated extension Journal {
       ("search_order", searchOrder.rawValue),
       ("alarms", "\(alarms)"), ("alarm_sounds", "\(alarmSounds)"),
       ("alarm_sound", alarmSound.rawValue), ("alarm_repeat", "\(alarmRepeat ?? 0)"),
-      ("auto_pip", "\(autoPip)"),
+      ("auto_pip", "\(autoPip)"), ("notifications", "\(notifications)"),
+      ("notify_tasks", "\(notifyTasks)"), ("notify_deadlines", "\(notifyDeadlines)"),
+      ("notify_events", notifyEvents.map { "\($0)" } ?? "never"),
     ].map { Row(id: $0, values: ["value": $1.map(Value.text) ?? .null]) }
   }
 
@@ -305,6 +307,12 @@ nonisolated extension Journal {
       alarmRepeat = delay > 0 ? delay : nil
     }
     autoPip = setting("auto_pip").flatMap { Bool($0) } ?? autoPip
+    notifications = setting("notifications").flatMap { Bool($0) } ?? notifications
+    notifyTasks = setting("notify_tasks").flatMap { Bool($0) } ?? notifyTasks
+    notifyDeadlines = setting("notify_deadlines").flatMap { Bool($0) } ?? notifyDeadlines
+    if let lead = setting("notify_events") {
+      notifyEvents = lead == "never" ? nil : Int(lead).flatMap { $0 >= 0 ? $0 : nil } ?? notifyEvents
+    }
     repair()
   }
 

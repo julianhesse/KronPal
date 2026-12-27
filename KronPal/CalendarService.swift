@@ -9,7 +9,9 @@ protocol CalendarService {
   /// Also returns the ID that each reminder has on this device only, with the one it has everywhere,
   /// and which of them repeat.
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>)
-  func setCompleted(_ id: String, _ done: Bool) throws
+  /// `local` is the ID the reminder has on this device, if it is known.
+  /// `date` is when it was done, which can be long before this is sent.
+  func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws
 }
 final class FakeCalendarService: CalendarService {
   var sources: [SyncSource] = []
@@ -24,7 +26,14 @@ final class FakeCalendarService: CalendarService {
   /// IDs on this device, if they differ.
   var localIDs: [String: String] = [:]
   var repeating: Set<String> = []
+  /// Runs after the reminders were read, but before the answer arrives.
+  var onAnswer: (() async -> Void)?
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>) {
+    let (sources, reminders) = (sources, reminders)
+    if let onAnswer {
+      self.onAnswer = nil
+      await onAnswer()
+    }
     if denied.contains(.reminders) { throw CalendarFailure.denied(.reminders) }
     let keys = reminders.compactMap(\.reminderID)
     let ids = localIDs.merging(
@@ -34,16 +43,28 @@ final class FakeCalendarService: CalendarService {
       repeating
     )
   }
-  func setCompleted(_ id: String, _ done: Bool) { completions[id] = done }
+  var failure: Error?
+  private(set) var completedLocalID: String?
+  private(set) var completionDates: [String: Date] = [:]
+  func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws {
+    if let failure { throw failure }
+    completedLocalID = local
+    completions[id] = done
+    completionDates[id] = date
+  }
 }
 enum CalendarFailure: LocalizedError {
   case denied(SyncKind)
   case missing, unavailable
+  /// Completed or reopened here, but not in Apple Reminders yet.
+  case unsent(String)
   var errorDescription: String? {
     switch self {
     case .denied(let kind):
       "Allow \(kind == .calendar ? "Calendar" : "Reminders") access in System Settings under Privacy & Security, then try again."
     case .missing: "The linked reminder could not be found."
+    case .unsent(let title):
+      "“\(title)” could not be updated in Apple Reminders. KronPal keeps your change and tries again."
     case .unavailable: "Reminders could not be read. Nothing was changed. Please try again."
     }
   }
@@ -56,6 +77,7 @@ enum CalendarFailure: LocalizedError {
     let start: Date, end: Date
     let allDay: Bool
     let calendar: String?
+    let details: EventDetails
   }
   nonisolated private struct RawReminder: Sendable {
     let title: String, id: String
@@ -70,7 +92,6 @@ enum CalendarFailure: LocalizedError {
   nonisolated private struct StoreBox: @unchecked Sendable { let store: EKEventStore }
   final class AppleCalendarService: CalendarService {
     private lazy var store = EKEventStore()
-    private var localIDs: [String: String] = [:]
     func authorized(_ kind: SyncKind) -> Bool {
       EKEventStore.authorizationStatus(for: kind == .calendar ? .event : .reminder) == .fullAccess
     }
@@ -83,10 +104,11 @@ enum CalendarFailure: LocalizedError {
       let events = await Task.detached {
         box.store.events(
           matching: box.store.predicateForEvents(withStart: from, end: to, calendars: nil)
-        ).map {
+        ).filter { !Self.isOff($0) }.map {
           RawEvent(
             title: $0.title ?? "Event", id: $0.calendarItemIdentifier, start: $0.startDate,
-            end: $0.endDate, allDay: $0.isAllDay, calendar: $0.calendar?.calendarIdentifier)
+            end: $0.endDate, allDay: $0.isAllDay, calendar: $0.calendar?.calendarIdentifier,
+            details: EventDetails(isFree: $0.availability == .free ? true : nil))
         }
       }.value
       return (
@@ -95,9 +117,16 @@ enum CalendarFailure: LocalizedError {
           Appointment(
             title: $0.title, start: $0.start,
             duration: Int($0.end.timeIntervalSince($0.start) / 60),
-            allDay: $0.allDay, externalID: $0.id, calendarID: $0.calendar)
+            allDay: $0.allDay, externalID: $0.id, calendarID: $0.calendar, details: $0.details)
         }
       )
+    }
+    /// Canceled, or an invitation the user declined. Apple Calendar hides those as well.
+    nonisolated private static func isOff(_ event: EKEvent) -> Bool {
+      event.status == .canceled
+        || event.hasAttendees
+          && event.attendees?.contains { $0.isCurrentUser && $0.participantStatus == .declined }
+            == true
     }
     func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>) {
       guard try await store.requestFullAccessToReminders() else {
@@ -121,12 +150,12 @@ enum CalendarFailure: LocalizedError {
       // Copies of a reminder can share their ID, such as the finished ones of a repeating reminder.
       // The open one gets it, the others are only known on this device.
       var keys: [String: String] = [:]
-      localIDs = [:]
+      var used: Set<String> = []
       for r in reminders.sorted(by: { !$0.done && $1.done }) {
-        let shared = r.shared.flatMap { $0.isEmpty || localIDs[$0] != nil ? nil : $0 }
+        let shared = r.shared.flatMap { $0.isEmpty || used.contains($0) ? nil : $0 }
         let key = shared ?? "local:" + r.id
         keys[r.id] = key
-        localIDs[key] = r.id
+        used.insert(key)
       }
       return (
         sources(.reminders),
@@ -154,9 +183,8 @@ enum CalendarFailure: LocalizedError {
         $0 << 8 | Int((min(1, max(0, $1)) * 255).rounded())
       }
     }
-    func setCompleted(_ id: String, _ done: Bool) throws {
-      // Not in the list before the first refresh.
-      let local = localIDs[id].flatMap { store.calendarItem(withIdentifier: $0) as? EKReminder }
+    func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws {
+      let local = local.flatMap { store.calendarItem(withIdentifier: $0) as? EKReminder }
       guard
         let r = local
           ?? store.calendarItems(withExternalIdentifier: id).lazy.compactMap({ $0 as? EKReminder })
@@ -165,6 +193,7 @@ enum CalendarFailure: LocalizedError {
         throw CalendarFailure.missing
       }
       r.isCompleted = done
+      if done, let date { r.completionDate = date }
       try store.save(r, commit: true)
     }
   }

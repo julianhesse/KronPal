@@ -283,7 +283,11 @@ private struct TaskChips: View {
   /// Everything about when in one place. Only what is set takes up room.
   private func when(labels: Bool) -> some View {
     let habit = store.habit(task)
-    let due = habit.map(store.dueLabel) ?? task.deadline?.formatted(.dateTime.month().day())
+    let due =
+      habit.map(store.dueLabel)
+      ?? task.deadline.map {
+        $0.formatted(.dateTime.month().day()) + (store.dueTime(task).map { ", " + $0 } ?? "")
+      }
     return HStack(spacing: 10) {
       if task.start != nil || due == nil {
         part("calendar", labels ? task.start.map(store.sessionLabel) ?? "Plan" : nil)

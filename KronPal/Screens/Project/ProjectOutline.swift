@@ -445,12 +445,19 @@ extension Store {
   func deadlineLabel(_ task: WorkItem) -> String? {
     if let habit = habit(task) { return dueLabel(habit) }
     guard let date = task.deadline else { return nil }
-    guard overdue(task) else { return "Due " + date.formatted(.dateTime.month().day()) }
+    guard overdue(task) else {
+      return "Due " + date.formatted(.dateTime.month().day())
+        + (dueTime(task).map { ", " + $0 } ?? "")
+    }
     // A weekday alone is only clear within the last week.
     return "Overdue since "
       + (date >= day(-6)
         ? date.formatted(.dateTime.weekday(.wide))
         : date.formatted(.dateTime.month().day().year()))
+  }
+  /// The time of day of a deadline that has one, such as one from Apple Reminders.
+  func dueTime(_ task: WorkItem) -> String? {
+    task.deadline.flatMap { $0 == day(0, from: $0) ? nil : KP.time($0) }
   }
   func sessionLabel(_ date: Date) -> String { dayName(date) + ", " + KP.time(date) }
   func dayName(_ date: Date) -> String {

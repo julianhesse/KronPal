@@ -60,6 +60,9 @@ final class Database {
           try sql.run("ALTER TABLE \(table.name) ADD COLUMN \(column.sql)")
         }
       }
+      // Apart from `calendar_cache`, whose columns older versions rely on.
+      try sql.run(
+        "CREATE TABLE IF NOT EXISTS event_detail (id TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT")
       try sql.run("PRAGMA user_version = \(Schema.version)")
     }
     if let known = try deviceSetting("device_id") {
@@ -188,6 +191,11 @@ final class Database {
     journal.left = try decode("left_timers", [UUID: LeftTimer].self) ?? [:]
     journal.countLeft()
     journal.session?.seen = try deviceSetting("timer_seen").flatMap(DateFormat.instant)
+    var details: [String: EventDetails] = [:]
+    for raw in try sql.run("SELECT * FROM event_detail") {
+      guard let id = raw["id"]?.text, let value = raw["value"]?.text else { continue }
+      details[id] = try? JSONDecoder().decode(EventDetails.self, from: Data(value.utf8))
+    }
     journal.events += try sql.run("SELECT * FROM calendar_cache ORDER BY rowid").compactMap { raw in
       guard let id = raw["id"]?.text.flatMap(UUID.init),
         let start = raw["start"]?.text.flatMap(DateFormat.instant)
@@ -195,7 +203,8 @@ final class Database {
       return Appointment(
         id: id, title: raw["title"]?.text ?? "", start: start, duration: raw["minutes"]?.int ?? 0,
         allDay: raw["all_day"]?.bool ?? false, externalID: raw["event_key"]?.text,
-        calendarID: raw["calendar_id"]?.text)
+        calendarID: raw["calendar_id"]?.text,
+        details: details[id.uuidString])
     }
     // The timer can arrive before its task, and shows up with it.
     if let id = journal.session?.taskID, try record(Schema.task, id.uuidString) == nil {
@@ -508,7 +517,18 @@ final class Database {
 
   private func cache(_ events: [Appointment]) throws {
     try sql.run("DELETE FROM calendar_cache")
+    try sql.run("DELETE FROM event_detail")
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     for e in events {
+      if let details = e.details, details != EventDetails() {
+        try sql.run(
+          "INSERT OR IGNORE INTO event_detail VALUES (?, ?)",
+          [
+            .text(e.id.uuidString),
+            .text(String(decoding: try encoder.encode(details), as: UTF8.self)),
+          ])
+      }
       try sql.run(
         "INSERT OR IGNORE INTO calendar_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
         [

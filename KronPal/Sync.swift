@@ -26,6 +26,9 @@ nonisolated struct SyncSettings: Codable, Equatable {
   /// The reminders seen on this device: their ID here and the one they have everywhere. Nil before
   /// the first sync that knew the difference.
   var reminderIDs: [String: String]?
+  /// Reminders completed or reopened here that Apple Reminders did not accept yet. Optional, as
+  /// settings saved by older versions do not have it.
+  var unsent: Set<String>?
 
   func includes(_ kind: SyncKind, _ source: String?) -> Bool {
     enabled.contains(kind) && source.map(excluded.contains) != true
@@ -61,6 +64,7 @@ nonisolated extension Journal {
     for (local, key) in ids {
       for old in Set([sync.reminderIDs?[local], local].compactMap { $0 }) where old != key {
         if hiddenReminders.remove(old) != nil { hiddenReminders.insert(key) }
+        if sync.unsent?.remove(old) != nil { sync.unsent?.insert(key) }
         guard linked.contains(old), !linked.contains(key),
           let i = tasks.firstIndex(where: { $0.reminderID == old })
         else { continue }
@@ -129,6 +133,7 @@ extension Store {
     finishDetails()
     var copy = data
     copy.sync.enabled.remove(kind)
+    if kind == .reminders { copy.sync.unsent = nil }
     copy.removeUnsynced()
     data = copy
   }
@@ -143,24 +148,89 @@ extension Store {
   /// Writes a completion back to Apple Reminders, unless its list is not synced.
   func syncCompletion(_ item: WorkItem) {
     guard let id = item.reminderID, isSyncedReminder(item) else { return }
-    do { try service.setCompleted(id, item.done) } catch {
-      errorMessage = error.localizedDescription
+    writes[.reminders, default: 0] += 1
+    do {
+      try service.setCompleted(id, local: localID(id), item.done, at: item.completed)
+      if data.sync.unsent?.contains(id) == true { setUnsent(id, false) }
+    } catch {
+      setUnsent(id, true)
+      errorMessage = CalendarFailure.unsent(item.title).localizedDescription
     }
   }
+  /// As of the last refresh whose answer counted, like everything else that is shown.
+  private func localID(_ id: String) -> String? {
+    data.sync.reminderIDs?.first { $0.value == id }?.key
+  }
+  private func setUnsent(_ id: String, _ on: Bool) {
+    var ids = data.sync.unsent ?? []
+    if on { ids.insert(id) } else { ids.remove(id) }
+    data.sync.unsent = ids.isEmpty ? nil : ids
+  }
+  var hasUnsent: Bool { data.sync.unsent != nil }
+  /// Tries completions again that failed before. What the user did here counts until it worked, so
+  /// a refresh does not take it back. Returns the title of one that still fails.
+  private func sendAgain(_ reminders: inout [WorkItem], _ repeating: Set<String>) -> String? {
+    guard let unsent = data.sync.unsent else { return nil }
+    var failed: String?
+    var rest: Set<String> = []
+    for i in reminders.indices {
+      guard let id = reminders[i].reminderID, unsent.contains(id),
+        let task = data.tasks.first(where: { $0.reminderID == id }),
+        data.sync.excluded.contains(reminders[i].listID ?? "") == false,
+        task.done != reminders[i].done
+      else { continue }
+      // It moved on to the next time elsewhere, which is not the one that was completed here.
+      if repeating.contains(id), task.done, task.deadline != reminders[i].deadline { continue }
+      do {
+        try service.setCompleted(id, local: localID(id), task.done, at: task.completed)
+      } catch {
+        rest.insert(id)
+        failed = failed ?? task.title
+      }
+      reminders[i].setDone(task.done, at: task.completed)
+    }
+    data.sync.unsent = rest.isEmpty ? nil : rest
+    return failed
+  }
 
+  /// Loads again when something was written in the meantime. The answer is from before then.
+  /// Nil when a later load has started, as that one knows more.
+  private func fresh<T>(_ kind: SyncKind, _ load: () async throws -> T) async throws -> T? {
+    loads[kind, default: 0] += 1
+    let turn = loads[kind]
+    while true {
+      let before = writes[kind]
+      let result: T
+      do { result = try await load() } catch {
+        guard loads[kind] == turn else { return nil }
+        throw error
+      }
+      guard loads[kind] == turn else { return nil }
+      if writes[kind] == before { return result }
+    }
+  }
   private func sync(_ kind: SyncKind, connecting: Bool) async -> Error? {
     do {
       switch kind {
       case .calendar:
         let end = day(366)
-        let (sources, events) = try await service.events(from: day(-365), to: end)
+        let from = day(-365)
+        guard
+          let (sources, events) = try await fresh(
+            kind, { try await service.events(from: from, to: end) })
+        else { return nil }
         // It may have been turned off while loading.
         guard connecting || connected(kind) else { return nil }
         apply(sources, events, until: end)
       case .reminders:
-        let (sources, reminders, ids, repeating) = try await service.reminders()
+        guard
+          let (sources, reminders, ids, repeating) = try await fresh(
+            kind, { try await service.reminders() })
+        else { return nil }
         guard connecting || connected(kind) else { return nil }
-        apply(sources, reminders, ids, repeating)
+        if let title = apply(sources, reminders, ids, repeating) {
+          return CalendarFailure.unsent(title)
+        }
       }
       return nil
     } catch { return error }
@@ -189,10 +259,12 @@ extension Store {
       return copy
     }
   }
+  /// Returns the title of a task whose completion Apple Reminders still does not accept.
   private func apply(
-    _ sources: [SyncSource], _ reminders: [WorkItem], _ ids: [String: String],
+    _ sources: [SyncSource], _ loaded: [WorkItem], _ ids: [String: String],
     _ repeating: Set<String>
-  ) {
+  ) -> String? {
+    var reminders = loaded
     // What is being typed about a reminder can be all that keeps it. Other changes in Apple's apps
     // do not interrupt the typing.
     if removesReminder(besides: reminders) { finishDetails() }
@@ -203,10 +275,11 @@ extension Store {
     let before = data.sync.reminderIDs.map { Set($0.values) }
     renamed.sync.reminderIDs = ids
     if !replaced.isEmpty {
-      guard commit(renamed, replaced: replaced) else { return }
+      guard commit(renamed, replaced: replaced) else { return nil }
       history = UndoHistory()
     }
     data = renamed
+    let failed = sendAgain(&reminders, repeating)
     let excluded = data.sync.excluded
     func wanted(_ item: WorkItem) -> Bool { item.listID.map(excluded.contains) != true }
     var linked: [String: Int] = [:]
@@ -226,6 +299,7 @@ extension Store {
       data.session = nil
       lastCompleted = current
     }
+    history.forgetCompletion(of: renewed)
     var copy = data
     copy.sync.enabled.insert(.reminders)
     copy.sync.sources.removeAll { $0.kind == .reminders }
@@ -268,6 +342,7 @@ extension Store {
     copy.startOver(renewed, now: now)
     copy.forgetFinishedCountdowns()
     data = copy
+    return failed
   }
   /// Whether a reminder shown here was deleted or moved to a list that is not synced.
   private func removesReminder(besides reminders: [WorkItem]) -> Bool {

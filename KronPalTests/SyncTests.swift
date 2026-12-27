@@ -91,6 +91,139 @@ import XCTest
     XCTAssertEqual(fake.completions["Milk"], true)
   }
 
+  func testFailedCompletionIsKeptAndSentAgain() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    XCTAssertNotNil(store.errorMessage)
+    let completed = try XCTUnwrap(store.task(task.id)?.completed)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    XCTAssertEqual(store.task(task.id)?.completed, completed)
+    XCTAssertNotNil(store.errorMessage, "Still not in Apple Reminders")
+    XCTAssertTrue(store.hasUnsent)
+    fake.failure = nil
+    await store.refreshConnection()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+    XCTAssertEqual(fake.completionDates["Milk"], completed, "Not when it was sent")
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    XCTAssertNil(store.errorMessage)
+    XCTAssertFalse(store.hasUnsent)
+    // From now on Apple Reminders decides again.
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+  }
+
+  func testUndoWorksAfterALateCompletion() async throws {
+    var instant = Date(timeIntervalSince1970: 1_800_000_000)
+    let fake = make().1
+    let store = Store(clock: AppClock { instant }, service: fake)
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    fake.failure = nil
+    instant += 600
+    store.tick()
+    await store.refreshConnection()
+    // Apple Reminders has it with the time it was given.
+    let i = try XCTUnwrap(fake.reminders.firstIndex { $0.reminderID == "Milk" })
+    fake.reminders[i].setDone(true, at: fake.completionDates["Milk"] ?? instant)
+    await store.refreshConnection()
+    store.undo()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(fake.completions["Milk"], false)
+  }
+
+  func testFailedCompletionDoesNotFinishTheNextRound() async throws {
+    let (store, fake) = make()
+    fake.repeating = ["Milk"]
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    // Completed on the phone in the meantime.
+    fake.failure = nil
+    fake.reminders[0].deadline = store.day(7)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertFalse(store.hasUnsent)
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(7))
+    store.undo()
+    store.redo()
+    XCTAssertTrue(fake.completions.isEmpty, "Redo belongs to the last time")
+    XCTAssertEqual(store.task(task.id)?.done, false)
+  }
+
+  func testOutdatedAnswersAreIgnored() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    // Completed here while the reminders are being read.
+    fake.onAnswer = {
+      store.toggleDone(task)
+      fake.reminders[0].setDone(true)
+    }
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, true)
+    // A later refresh overtakes this one.
+    fake.onAnswer = {
+      fake.reminders[0].title = "Oat milk"
+      await store.refreshConnection()
+    }
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.title, "Oat milk")
+    // The same reminder has another ID on this device by then.
+    fake.localIDs = ["old": "Milk"]
+    fake.onAnswer = {
+      fake.localIDs = ["new": "Milk"]
+      await store.refreshConnection()
+      fake.localIDs = ["old": "Milk"]
+    }
+    await store.refreshConnection()
+    store.toggleDone(task)
+    XCTAssertEqual(fake.completedLocalID, "new")
+  }
+
+  func testFreeEventsLeaveTheirTimeOpen() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "kronpal.sqlite")
+    let fake = FakeCalendarService()
+    let store = Store(file: file, service: fake)
+    let start = store.day(1) + 12 * 3600
+    fake.sources = [work]
+    fake.events = [
+      Appointment(
+        title: "Birthday", start: start, duration: 60, externalID: "a", calendarID: "work",
+        details: EventDetails(isFree: true))
+    ]
+    await store.connect(.calendar)
+    XCTAssertTrue(store.isFree(start, 30))
+    XCTAssertEqual(store.capacity(on: start).minutes, 0)
+    XCTAssertEqual(store.free(on: start).count, 1)
+    store.database?.close()
+    let again = Store(file: file, service: fake)
+    XCTAssertEqual(again.data.events, store.data.events)
+    fake.events[0].details = nil
+    await again.refreshConnection()
+    XCTAssertFalse(again.isFree(start, 30))
+    XCTAssertEqual(again.capacity(on: start).minutes, 60)
+  }
+
+  func testDueTimesAreShown() {
+    let (store, _) = make()
+    let day = store.addTask("Day", deadline: store.day(1))
+    let time = store.addTask("Time", deadline: store.day(1) + 15 * 3600)
+    XCTAssertNil(store.dueTime(day))
+    XCTAssertEqual(store.dueTime(time), "15:00")
+    XCTAssertEqual(store.deadlineLabel(time)?.hasSuffix(", 15:00"), true)
+  }
+
   func testReturningReminderBringsItsNewTitle() async throws {
     let (store, fake) = make()
     await store.connect(.reminders)

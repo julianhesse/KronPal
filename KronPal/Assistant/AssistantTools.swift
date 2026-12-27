@@ -295,7 +295,7 @@ struct AssistantTools {
       where other.start < end && other.end > start && other.id != store.draftID
         && seen.insert(other.id).inserted
       {
-        if case .event(let e) = other, e.allDay { continue }
+        guard other.takesTime else { continue }
         // Subtasks are often planned inside their parent's block.
         if case .task(let t) = other, t.parentID == item.id || item.parentID == t.id { continue }
         // Time set aside is there to be filled.
@@ -390,6 +390,7 @@ struct AssistantTools {
     case .event(let e):
       json["type"] = "event"
       if e.allDay { json["all_day"] = true }
+      if e.isFree { json["free"] = true }
     case .block(let b, _):
       json["type"] = "project_time"
       json["project_id"] = b.projectID.uuidString
