@@ -91,10 +91,11 @@ extension Store {
   private func indexed() -> AgendaCache {
     let journal = data  // Read first so views keep observing the data when the cache is warm.
     if let agendaCache { return agendaCache }
+    let archive = journal.archive
     let all =
-      (journal.tasks.filter { $0.start != nil }.map(AgendaItem.task)
+      (journal.tasks.filter { $0.start != nil && !archive.hides($0) }.map(AgendaItem.task)
       + journal.events.map(AgendaItem.event)
-      + journal.blocks.map { .block($0, name: journal.name(of: $0)) }).sorted { $0.start < $1.start }
+      + journal.blocks.filter { !archive.contains($0) }.map { .block($0, name: journal.name(of: $0)) }).sorted { $0.start < $1.start }
     var days: [Date: [AgendaItem]] = [:]
     for item in all {
       var cursor = day(0, from: item.start)
@@ -218,11 +219,20 @@ extension Store {
         && t.start.map { calendar.isDate($0, inSameDayAs: base) } == true
     }.map { (task: $0, relief: load.minutes - capacity(on: base, without: $0.id).minutes) }
       .filter { $0.relief > 0 }
-    // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
-    let clearing = candidates.filter { $0.relief >= load.excess }
-      .sorted { $0.task.start! > $1.task.start! }
-    let partial = candidates.filter { $0.relief < load.excess }.sorted { $0.relief > $1.relief }
-    return move(clearing, from: base, clears: true) ?? move(partial, from: base, clears: false)
+    // Important tasks only move when nothing else can.
+    for isImportant in [false, true] {
+      let some = candidates.filter { $0.task.important == isImportant }
+      // Prefer a move that frees the whole buffer, latest first. Otherwise the largest relief.
+      let clearing = some.filter { $0.relief >= load.excess }
+        .sorted { $0.task.start! > $1.task.start! }
+      let partial = some.filter { $0.relief < load.excess }.sorted { $0.relief > $1.relief }
+      if let move = move(clearing, from: base, clears: true)
+        ?? move(partial, from: base, clears: false)
+      {
+        return move
+      }
+    }
+    return nil
   }
   private func move(
     _ candidates: [(task: WorkItem, relief: Int)], from base: Date, clears: Bool
@@ -276,35 +286,46 @@ extension Store {
   var attention: [WorkItem] {
     let day = today
     let stale = calendar.date(byAdding: .day, value: -21, to: minute)!
+    let archive = data.archive
     return data.tasks.filter {
+      guard !archive.hides($0) else { return false }
       if let habit = habit($0) { return habit.isLow && ($0.start ?? .distantPast) < day }
       guard !$0.done else { return false }
       return ($0.deadline ?? .distantFuture) < day || $0.touched <= stale && !isInHabit($0)
     }
   }
-  /// Due today first, then everything without a time, what was touched last at the top.
+  /// Due today first, then what is important, then what was touched last.
   var anytime: [WorkItem] {
     let flagged = Set(attention.map(\.id))
     let focused = data.session?.taskID
+    let archive = data.archive
     return data.tasks.filter { t in
-      !t.done && t.start == nil && (t.parentID == nil || t.deadline != nil) && t.id != focused
+      !t.done && !archive.contains(t) && t.start == nil && (t.parentID == nil || t.deadline != nil) && t.id != focused
         && !flagged.contains(t.id) && habit(t) == nil
         && (t.deadline == nil || calendar.isDate(t.deadline!, inSameDayAs: today))
     }.sorted {
-      ($0.deadline == nil ? 1 : 0, $1.touched) < ($1.deadline == nil ? 1 : 0, $0.touched)
+      ($0.deadline == nil ? 1 : 0, $0.important ? 0 : 1, $1.touched)
+        < ($1.deadline == nil ? 1 : 0, $1.important ? 0 : 1, $0.touched)
     }
   }
   func projectSeconds(_ id: UUID, on date: Date? = nil) -> Double {
     data.tasks.filter { $0.projectID == id }.reduce(0) { $0 + invested($1.id, on: date) }
   }
+  /// Without those in archived groups.
+  func tasks(in project: Project) -> [WorkItem] {
+    let archived = Set(self.project(project.id)?.groups.filter { $0.archived != nil }.map(\.id) ?? [])
+    return data.tasks.filter {
+      $0.projectID == project.id && $0.groupID.map(archived.contains) != true
+    }
+  }
+  /// How far a project is. Archived groups do not count, neither what is done nor what is left.
   func progress(_ p: Project, without id: UUID? = nil) -> ProgressSummary {
     // Habits are never finished, but the project can be.
-    let roots = data.tasks.filter {
-      $0.projectID == p.id && $0.parentID == nil && $0.id != id && habit($0) == nil
-    }
+    let tasks = tasks(in: p)
+    let roots = tasks.filter { $0.parentID == nil && $0.id != id && habit($0) == nil }
     let estimate = roots.reduce(0) { $0 + $1.estimate }
-    let seconds = projectSeconds(p.id)
-    let habits = data.tasks.filter { $0.projectID == p.id && isInHabit($0) }
+    let seconds = tasks.reduce(0) { $0 + invested($1.id) }
+    let habits = tasks.filter(isInHabit)
     let spent = seconds - habits.reduce(0) { $0 + invested($1.id) }
     let pace = p.deadline.map { deadline in
       let days = max(

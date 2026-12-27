@@ -76,6 +76,76 @@ import XCTest
     try sync(a, b)
     XCTAssertEqual(b.store.task(task.id)?.title, "Three")
   }
+  func testArchivingElsewhereEndsTheTimerAndKeepsItsTime() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(name: "Home", color: .blue)
+    a.store.data.projects = [project]
+    let task = a.store.addTask("Clean", projectID: project.id)
+    try sync(a, b)
+    a.store.start(task)
+    b.store.archive(project.id)
+    (a.date, b.date) = (a.date + 300, b.date + 300)
+    try sync(a, b)
+    for store in [a.store, b.store] {
+      XCTAssertNotNil(store.project(project.id)?.archived)
+      XCTAssertNil(store.data.session)
+      XCTAssertEqual(store.invested(task.id), 300, accuracy: 0.01)
+    }
+    XCTAssertEqual(a.rows, b.rows)
+  }
+  func testUndoIntoAnArchivedGroupEndsTheTimer() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(
+      name: "Home", color: .blue, groups: [TaskGroup(name: "One"), TaskGroup(name: "Two")])
+    a.store.data.projects = [project]
+    let (one, two) = (project.groups[0].id, project.groups[1].id)
+    let task = a.store.addTask("Clean", projectID: project.id, groupID: one)
+    try sync(a, b)
+    a.store.place(task.id, at: DropMark(item: .group(two), edge: nil))
+    a.store.start(task)
+    b.store.archive(one)
+    (a.date, b.date) = (a.date + 300, b.date + 300)
+    try sync(a, b)
+    XCTAssertTrue(a.store.running)
+    a.store.undo()
+    XCTAssertEqual(a.store.task(task.id)?.groupID, one)
+    XCTAssertNil(a.store.data.session)
+    XCTAssertEqual(a.store.invested(task.id), 300, accuracy: 0.01)
+    // Nothing that was open before can start or plan it now.
+    a.store.start(task)
+    XCTAssertNil(a.store.data.session)
+    for item in [PlanDrag.task(task.id), .group(one)] {
+      XCTAssertNil(a.store.plan(item, at: start))
+    }
+    XCTAssertNotNil(a.store.planLength(.group(two)))
+  }
+  func testNewTasksStayVisibleWhenTheirPlaceIsArchivedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let project = Project(
+      name: "Home", color: .blue, groups: [TaskGroup(name: "One"), TaskGroup(name: "Two")])
+    a.store.data.projects = [project]
+    let moved = a.store.addTask("Moved")
+    try sync(a, b)
+    var new = TaskDraft(start: start)
+    new.title = "New"
+    (new.projectID, new.groupID) = (project.id, project.groups[0].id)
+    var edit = TaskDraft(moved, store: a.store)
+    edit.title = "Edited"
+    (edit.projectID, edit.groupID) = (project.id, project.groups[0].id)
+    let typed = a.store.beginDraft(
+      in: project.id, at: DropMark(item: .group(project.groups[0].id), edge: nil))
+    b.store.archive(project.groups[0].id)
+    try sync(a, b)
+    XCTAssertEqual(new.save(in: a.store)?.groupID, project.groups[1].id)
+    edit.save(in: a.store)
+    XCTAssertEqual(a.store.task(moved.id)?.title, "Edited")
+    XCTAssertNil(a.store.task(moved.id)?.projectID)
+    a.store.finishDraft("Typed")
+    XCTAssertEqual(a.store.task(typed)?.groupID, project.groups[1].id)
+    b.store.archive(project.id)
+    try sync(a, b)
+    XCTAssertNil(new.save(in: a.store)?.projectID)
+  }
   func testDeletionWinsAndCanBeRestored() throws {
     let (a, b) = (device("a"), device("b"))
     let project = Project(name: "Home", color: .blue)
@@ -371,6 +441,315 @@ import XCTest
     XCTAssertEqual(a.store.invested(write.id), 100)
     XCTAssertEqual(b.store.invested(write.id), 100)
   }
+  func testEditedTimeSurvivesSyncAndRestart() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 500
+    a.store.pause()
+    try sync(a, b)
+    func edit(_ store: Store, minutes: Double) throws {
+      var draft = TimeDraft(try XCTUnwrap(store.data.log.first))
+      draft.setEnd(draft.start + minutes * 60, calendar: store.calendar)
+      XCTAssertTrue(store.saveTime(draft))
+    }
+    func check(_ seconds: Double, line: UInt = #line) throws {
+      try sync(a, b)
+      XCTAssertEqual(a.rows, b.rows, line: line)
+      for device in [a, b] {
+        XCTAssertEqual(device.store.data.log.count, seconds > 0 ? 1 : 0, line: line)
+        XCTAssertEqual(device.store.invested(write.id), seconds, line: line)
+        XCTAssertEqual(device.store.elapsed, seconds, line: line)
+      }
+    }
+    // Shorter also wins elsewhere, and so does taking back something longer.
+    let length = 180 - a.store.data.log[0].start!.timeIntervalSince(
+      a.store.calendar.dateInterval(of: .minute, for: a.store.data.log[0].start!)!.start)
+    try edit(a.store, minutes: 3)
+    try check(length)
+    a.store.undo()
+    try check(500)
+    a.store.redo()
+    try check(length)
+    a.store.undo()
+    a.store.deleteTime(a.store.data.log[0].id)
+    try check(0)
+    a.store.undo()
+    try check(500)
+    // The timer is still corrected after the app was closed.
+    let file = a.database.url
+    a.database.close()
+    let again = Device(file, a.date)
+    XCTAssertEqual(again.store.elapsed, 500)
+    again.store.deleteTime(again.store.data.log[0].id)
+    XCTAssertEqual(again.store.elapsed, 0)
+    XCTAssertNil(again.store.storageError)
+  }
+  /// Changes the length of the newest entry.
+  private func cut(_ device: Device, to seconds: Double) throws {
+    var log = device.store.data.log
+    let old = try XCTUnwrap(log.popLast())
+    var new = old
+    new.seconds = seconds
+    new.edited = true
+    XCTAssertTrue(device.store.replaceTime([old], with: [new]))
+  }
+  func testCorrectedTimeIsNotLoggedAgainElsewhere() throws {
+    for isDeleted in [false, true] {
+      for logsFirst in [false, true] {
+        let name = "\(isDeleted)\(logsFirst)"
+        let (a, b) = (device("a" + name), device("b" + name))
+        let write = a.store.addTask("Write")
+        a.store.start(write)
+        try sync(a, b)
+        a.date += 180
+        b.date += 180
+        b.store.pause()
+        if isDeleted { b.store.deleteTime(b.store.data.log[0].id) } else { try cut(b, to: 60) }
+        if logsFirst {
+          // Does not know about the correction yet, and is later.
+          a.date += 120
+          a.store.pause()
+        }
+        try sync(a, b)
+        try sync(a, b)
+        XCTAssertEqual(a.rows, b.rows, name)
+        for device in [a, b] {
+          XCTAssertEqual(device.store.invested(write.id), isDeleted ? 0 : 60, name)
+          XCTAssertEqual(try device.database.load().log.count, isDeleted ? 0 : 1, name)
+        }
+      }
+    }
+  }
+  func testCorrectionElsewhereAlsoCorrectsTheCountdown() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write", estimate: 30)
+    let read = a.store.addTask("Read")
+    a.store.start(write)
+    a.date += 580
+    a.store.pause()
+    try sync(a, b)
+    b.date += 600
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 0)
+    XCTAssertEqual(b.store.elapsed, 0)
+    b.store.undo()
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 580)
+    // Also one that was left for another task here.
+    a.date += 600
+    b.date += 600
+    a.store.start(read)
+    XCTAssertEqual(a.store.data.left[write.id]?.elapsed, 580)
+    try sync(a, b)
+    try cut(b, to: 500)
+    try sync(a, b)
+    a.store.start(write)
+    XCTAssertEqual(a.store.elapsed, 500)
+  }
+  func testCorrectingAnEarlierCountdownLeavesTheNewOneAlone() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    try sync(a, b)
+    b.date += 200
+    b.store.toggleDone(write)
+    b.store.toggleDone(try XCTUnwrap(b.store.task(write.id)))
+    b.store.start(try XCTUnwrap(b.store.task(write.id)))
+    b.date += 60
+    a.date += 80
+    b.store.pause()
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 60)
+    a.store.deleteTime(try XCTUnwrap(a.store.data.log.first { $0.seconds > 100 }).id)
+    XCTAssertEqual(a.store.elapsed, 60)
+    a.store.undo()
+    XCTAssertEqual(a.store.elapsed, 60)
+    XCTAssertEqual(a.store.invested(write.id), 240)
+  }
+  func testUndoDoesNotOverrideCorrectionsElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    let read = a.store.addTask("Read")
+    a.date += 7200
+    b.date += 7200
+    func addTime(_ store: Store) {
+      var draft = TimeDraft(now: store.now, calendar: store.calendar)
+      draft.taskID = write.id
+      XCTAssertTrue(store.saveTime(draft))
+    }
+    a.store.tick()
+    addTime(a.store)
+    try sync(a, b)
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertFalse(a.store.canRedo)
+    a.store.redo()
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    // Moved to another task elsewhere, which keeps its ID.
+    addTime(a.store)
+    try sync(a, b)
+    let open = TimeDraft(a.store.data.log[0])
+    var draft = TimeDraft(b.store.data.log[0])
+    draft.taskID = read.id
+    XCTAssertTrue(b.store.saveTime(draft))
+    try sync(a, b)
+    XCTAssertNotNil(open.problem(in: a.store), "It is no longer what was opened")
+    a.store.undo()
+    XCTAssertEqual(a.store.invested(read.id), 1800)
+    XCTAssertEqual(a.store.data.log.count, 1)
+  }
+  func testRunningTimerFromBeforeCountdownsWereSaved() throws {
+    let a = device("a")
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 120
+    a.store.quit()
+    a.database.close()
+    let sql = try SQLite(a.database.url.path)
+    try sql.run("ALTER TABLE time_entry DROP COLUMN countdown_id")
+    try sql.run("ALTER TABLE time_entry DROP COLUMN edited")
+    try sql.run("ALTER TABLE timer DROP COLUMN countdown_id")
+    sql.close()
+    let new = Device(a.database.url, a.date)
+    XCTAssertNil(new.store.storageError)
+    XCTAssertTrue(new.store.running)
+    new.date += 60
+    new.store.pause()
+    XCTAssertEqual(new.store.elapsed, 180)
+    XCTAssertEqual(new.store.invested(write.id), 180)
+    // Nobody knows which time belongs to it, so it goes on as it is.
+    new.store.deleteTime(new.store.data.log[0].id)
+    XCTAssertEqual(new.store.elapsed, 180)
+    XCTAssertEqual(try new.database.load().session?.elapsed, 180)
+  }
+  func testCountdownFollowsCorrectionsMadeMeanwhile() throws {
+    for isDeleted in [false, true] {
+      let (a, b) = (device("a\(isDeleted)"), device("b\(isDeleted)"))
+      let write = a.store.addTask("Write")
+      a.store.start(write)
+      a.date += 180
+      a.store.pause()
+      a.date += 10
+      a.store.resume()
+      try sync(a, b)
+      b.date += 200
+      if isDeleted { b.store.deleteTime(b.store.data.log[0].id) } else { try cut(b, to: 60) }
+      a.date += 120
+      a.store.pause()
+      for _ in 0..<2 {
+        try sync(a, b)
+        XCTAssertEqual(a.rows, b.rows)
+        for device in [a, b] {
+          XCTAssertEqual(device.store.elapsed, isDeleted ? 120 : 180)
+          XCTAssertEqual(device.store.invested(write.id), isDeleted ? 120 : 180)
+        }
+      }
+      // Each device deletes another entry.
+      a.store.data.log.map(\.id).first.map(a.store.deleteTime)
+      b.store.data.log.map(\.id).last.map(b.store.deleteTime)
+      try sync(a, b)
+      XCTAssertEqual(a.rows, b.rows)
+      for device in [a, b] {
+        XCTAssertEqual(device.store.elapsed, device.store.invested(write.id))
+        if !isDeleted { XCTAssertEqual(device.store.elapsed, 0) }
+      }
+    }
+  }
+  func testCorrectingTimeDoesNotRestartATimerPausedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    a.date += 10
+    a.store.resume()
+    try sync(a, b)
+    a.date += 120
+    a.store.pause()
+    b.date += 400
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    a.date += 80
+    b.date += 80
+    for device in [a, b] {
+      device.store.tick()
+      XCTAssertFalse(device.store.running)
+      XCTAssertEqual(device.store.elapsed, 120)
+    }
+    XCTAssertEqual(a.store.invested(write.id), 120)
+  }
+  func testEditingTimeDoesNotBringItBack() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    try sync(a, b)
+    a.store.deleteTime(a.store.data.log[0].id)
+    b.date += 300
+    try cut(b, to: 45)
+    b.date += 10
+    try cut(b, to: 40)
+    try sync(a, b)
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    XCTAssertTrue(b.store.data.log.isEmpty)
+    // Taking back the deletion does.
+    a.date += 400
+    a.store.undo()
+    try sync(a, b)
+    XCTAssertEqual(a.rows, b.rows)
+    XCTAssertEqual(b.store.data.log.count, 1)
+  }
+  func testRedoLeavesTimeDeletedElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.date += 7200
+    b.date += 7200
+    a.store.tick()
+    var draft = TimeDraft(now: a.store.now, calendar: a.store.calendar)
+    draft.taskID = write.id
+    a.store.saveTime(draft)
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertTrue(a.store.canRedo)
+    b.date += 5
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    XCTAssertFalse(a.store.canRedo)
+    a.store.redo()
+    try sync(a, b)
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    XCTAssertTrue(b.store.data.log.isEmpty)
+    // Taking back an own deletion still works after syncing.
+    a.store.saveTime(draft)
+    try sync(a, b)
+    a.store.undo()
+    try sync(a, b)
+    a.store.redo()
+    try sync(a, b)
+    XCTAssertEqual(b.store.invested(write.id), 1800)
+  }
+  func testOverlapsEnteredByHandAreKept() throws {
+    let a = device("a")
+    let write = a.store.addTask("Write")
+    a.date += 7200
+    a.store.tick()
+    for minutes in [30.0, 20] {
+      var draft = TimeDraft(now: a.store.now, calendar: a.store.calendar)
+      draft.taskID = write.id
+      draft.setStart(draft.end - minutes * 60, calendar: a.store.calendar)
+      XCTAssertTrue(a.store.saveTime(draft))
+    }
+    XCTAssertEqual(a.store.invested(write.id), 3000)
+    a.store.data = try a.database.load()
+    XCTAssertEqual(a.store.invested(write.id), 3000)
+    XCTAssertEqual(a.store.data.log.map(\.seconds).sorted(), [1200, 1800])
+  }
   func testLoggedTimeCanArriveBeforeTheTimer() throws {
     let (a, b) = (device("a"), device("b"))
     let write = a.store.addTask("Write")
@@ -382,8 +761,12 @@ import XCTest
     let records = try b.database.outgoing()
     a.store.receive(records.filter { $0.table == "time_entry" })
     XCTAssertEqual(a.store.invested(write.id), 60)
+    XCTAssertEqual(a.store.elapsed, 60)
     a.date += 30
+    a.store.tick()
+    XCTAssertEqual(a.store.elapsed, 90)
     a.store.pause()
+    XCTAssertEqual(a.store.elapsed, 90)
     XCTAssertEqual(a.store.invested(write.id), 90)
     XCTAssertEqual(a.store.data.log.count, 1)
     let format = a.database.format
@@ -391,6 +774,75 @@ import XCTest
     try sync(a, b)
     XCTAssertEqual(b.store.invested(write.id), 90)
     XCTAssertEqual(a.rows, b.rows)
+  }
+  func testSeveralEntriesCanArriveBeforeTheTimer() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    try sync(a, b)
+    b.date += 60
+    b.store.checkpoint()
+    b.date += 60
+    b.store.pause()
+    a.date += 120
+    a.store.receive(try b.database.outgoing().filter { $0.table == "time_entry" })
+    func check(_ seconds: Double, line: UInt = #line) {
+      XCTAssertEqual(a.store.elapsed, seconds, line: line)
+      XCTAssertEqual(a.store.invested(write.id), seconds, line: line)
+    }
+    check(120)
+    a.date += 30
+    a.store.tick()
+    check(150)
+    a.store.pause()
+    check(150)
+    a.store.data = try a.database.load()
+    check(150)
+    try sync(a, b)
+    // They arrived in another order.
+    for (table, rows) in a.rows {
+      XCTAssertEqual(rows.sorted { $0.id < $1.id }, b.rows[table]?.sorted { $0.id < $1.id }, table)
+    }
+    XCTAssertEqual(b.store.elapsed, 150)
+  }
+  /// Everything in a row on one Mac, reopening the app in between.
+  func testCountdownOnOneMac() throws {
+    var a = device("a")
+    let write = a.store.addTask("Write", estimate: 30)
+    let read = a.store.addTask("Read")
+    func reopen() {
+      a.store.quit()
+      a.database.close()
+      a = Device(a.database.url, a.date)
+      XCTAssertNil(a.store.storageError)
+    }
+    func check(_ seconds: Double, line: UInt = #line) {
+      XCTAssertEqual(a.store.elapsed, seconds, line: line)
+      XCTAssertEqual(a.store.invested(write.id), seconds, line: line)
+    }
+    a.store.start(write)
+    a.date += 500
+    reopen()
+    check(500)
+    XCTAssertTrue(a.store.running)
+    a.date += 100
+    a.store.pause()
+    check(600)
+    a.store.deleteTime(try XCTUnwrap(a.store.data.log.first { $0.seconds == 100 }).id)
+    check(500)
+    a.store.undo()
+    check(600)
+    a.store.redo()
+    a.store.resume()
+    a.date += 60
+    a.store.start(read)
+    a.date += 60
+    reopen()
+    a.store.start(write)
+    a.date += 40
+    a.store.pause()
+    reopen()
+    check(600)
   }
   func testDeletedReminderIsAlsoRemovedElsewhere() async throws {
     let (a, b) = (device("a"), device("b"))

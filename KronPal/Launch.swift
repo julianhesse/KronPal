@@ -86,6 +86,10 @@ extension Store {
     }
     if value("--screen") == "focus" { store.screen = .focus }
     if value("--screen") == "inbox" { store.screen = .inbox }
+    if value("--screen") == "search" {
+      store.screen = .search
+      if let tag = value("--tag") { store.show(tag: tag) }
+    }
     if value("--screen") == "project", let p = store.data.projects.first {
       store.screen = .project(p.id)
     }
@@ -116,21 +120,24 @@ extension Store {
       s.data.tasks.append(item)
       return item.id
     }
-    func log(_ id: UUID, _ offset: Int, _ minutes: Int) {
-      s.data.log.append(Entry(taskID: id, day: at(offset), seconds: Double(minutes) * 60))
+    func log(_ id: UUID, _ offset: Int, _ minutes: Int, from start: Int? = nil) {
+      s.data.log.append(
+        Entry(
+          taskID: id, day: at(offset), seconds: Double(minutes) * 60,
+          start: start.map { at(offset, $0) }))
     }
     log(add("Chapter 1: Descriptive statistics", 110, exam, nil, 0, true), -6, 110)
-    log(add("Chapter 2: Probability", 125, exam, nil, 0, true), -4, 125)
-    log(add("Chapter 3: Distributions", 94, exam, nil, 0, true), -3, 94)
+    log(add("Chapter 2: Probability", 125, exam, nil, 0, true), -4, 125, from: 845)
+    log(add("Chapter 3: Distributions", 94, exam, nil, 0, true), -3, 94, from: 560)
     let chapter = add("Chapter 4: Estimation", 75, exam, at(0, 540))
     s.data.session = Session(taskID: chapter, planned: 4500, since: at(0, 540))
     add("Read sections 4.1–4.3", 36, exam, nil, 0, true, nil, chapter)
     add("List key formulas", 20, exam, nil, 0, false, nil, chapter)
     add("Make flashcards", 15, exam, nil, 0, false, nil, chapter)
     add("Chapter 5: Testing", 90, exam, at(1, 540))
-    log(add("Practice problems, set 1", 80, exam, at(-1, 540), 1, true), -1, 80)
+    log(add("Practice problems, set 1", 80, exam, at(-1, 540), 1, true), -1, 80, from: 540)
     let practice = add("Practice problems, set 2", 90, exam, nil, 1, false, at(-2))
-    log(practice, -1, 25)
+    log(practice, -1, 25, from: 855)
     add("Set 2, part 1", 25, exam, at(-1, 855), 1, true, nil, practice)
     add("Practice problems, set 3", 90, exam, at(0, 780), 1)
     add("Practice problems, set 4", 90, exam, at(5, 600), 1)
@@ -156,6 +163,19 @@ extension Store {
       "Prepare screenshots", "Test sync", "Review estimates", "Add empty states", "Prepare release",
       "Write release notes", "Archive build",
     ].enumerated() { add(title, 30, app, nil, 0, false, at(8 + i)) }
+    func describe(_ title: String, _ notes: String, _ tags: [String], important: Bool = false) {
+      guard let i = s.data.tasks.firstIndex(where: { $0.title == title }) else { return }
+      (s.data.tasks[i].notes, s.data.tasks[i].tags) = (notes, Tag.tidy(tags))
+      s.data.tasks[i].important = important
+    }
+    describe(
+      "Chapter 4: Estimation",
+      "Emily’s summary covers this too: https://example.com/estimation\nSkip the proofs.",
+      ["reading"], important: true)
+    describe("Chapter 5: Testing", "", ["reading"])
+    describe("Renew passport", "Bring the old one and a new photo.", ["errands", "waiting for"])
+    describe("Reply to landlord", "", ["waiting for"], important: true)
+    describe("Groceries", "", ["errands"])
     // Without a project, for the inbox.
     s.addTask("Book train tickets", estimate: 15, deadline: at(4))
     s.addTask("Ask about the gym membership", estimate: 10, start: at(6, 600))

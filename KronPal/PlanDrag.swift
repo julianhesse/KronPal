@@ -11,9 +11,12 @@ extension Store {
   /// How long something is on the calendar when it is dropped there. Nil if it cannot be planned.
   func planLength(_ item: PlanDrag) -> Int? {
     switch item {
-    case .task(let id): task(id).flatMap { $0.done ? nil : $0.minutes }
-    case .project(let id): project(id) == nil ? nil : TimeBlock.defaultLength
-    case .group(let id): owner(of: id) == nil ? nil : TimeBlock.defaultLength
+    case .task(let id): task(id).flatMap { $0.done || data.archive.contains($0) ? nil : $0.minutes }
+    case .project(let id): project(id).flatMap { $0.archived == nil ? TimeBlock.defaultLength : nil }
+    case .group(let id):
+      owner(of: id).flatMap {
+        data.archive.contains($0.id, id) ? nil : TimeBlock.defaultLength
+      }
     }
   }
   /// Title and color while it is dragged.
@@ -193,7 +196,7 @@ struct TimeBlockPopover: View {
   let id: UUID
 
   var body: some View {
-    if let block = store.block(id), let project = store.project(block.projectID) {
+    if let block = store.block(id), let project = store.project(block.projectID)?.withoutArchive {
       let hue = store.color(block)
       let tasks = store.openTasks(in: block)
       VStack(alignment: .leading, spacing: 10) {

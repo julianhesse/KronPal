@@ -57,7 +57,11 @@ struct EventDraft: Equatable {
     max(1, Int((Double(event.duration) / 1440).rounded()))
   }
 
-  var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+  /// A new event with notes but no title gets a neutral one, as with tasks.
+  var name: String {
+    let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    return name.isEmpty && original == nil && !notes.isEmpty ? "Untitled event" : name
+  }
   var end: Date { start.addingTimeInterval(Double(length) * 60) }
   /// The end as people say it. An all-day event includes its last day, and midnight belongs to the
   /// day before.
@@ -300,9 +304,7 @@ extension Store {
     // With the event as it really was, so undo only takes back what was changed here.
     var step = change
     (step.before, step.after) = (written.before, event)
-    history.undo.append(.init(name: change.name, before: [], after: [], event: step))
-    if history.undo.count > 100 { history.undo.removeFirst() }
-    history.redo = []
+    record(.init(name: change.name, event: step))
     return event
   }
 

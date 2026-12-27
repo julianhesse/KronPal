@@ -448,6 +448,14 @@ private struct DayColumn: View {
     let label = GridLabel(item: item, height: height, width: width, range: range)
       .frame(width: max(1, width), height: height).clipped().contentShape(Rectangle())
     switch item {
+    case .task(let task) where store.data.archive.contains(task):
+      // Only shows what was done. Changing it takes bringing its project or group back.
+      Button {
+        editor.close(in: store)
+        if let project = task.projectID { store.screen = .project(project) }
+      } label: {
+        label
+      }.buttonStyle(.plain).help(task.title + " · " + range + " · Archived")
     case .task(let task):
       let place = TaskEditor.Anchor.block(task.id, date)
       let open = { editor.open(TaskDraft(task, store: store), at: place, in: store) }

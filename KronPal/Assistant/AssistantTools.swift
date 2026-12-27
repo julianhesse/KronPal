@@ -5,6 +5,17 @@ nonisolated struct AssistantSettings: Codable, Equatable {
   var enabled = false
   /// When off, events only show up as busy time without their name.
   var eventNames = false
+  /// When off, notes only show up as existing.
+  var taskNotes = false
+}
+nonisolated extension AssistantSettings {
+  /// A setting that is missing, because it is newer than the file, must not reset the others.
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+    eventNames = try c.decodeIfPresent(Bool.self, forKey: .eventNames) ?? false
+    taskNotes = try c.decodeIfPresent(Bool.self, forKey: .taskNotes) ?? false
+  }
 }
 
 struct AssistantError: LocalizedError {
@@ -51,7 +62,7 @@ struct AssistantTools {
   // MARK: Reading
 
   private func projects() -> JSON {
-    let list = store.data.projects.map { p -> JSON in
+    let list = store.activeProjects.map { p -> JSON in
       let progress = store.progress(p, without: store.draftID)
       var json: JSON = [
         "id": p.id.uuidString, "name": p.name,
@@ -63,12 +74,12 @@ struct AssistantTools {
       json["minutes_per_day_until_deadline"] = progress.pace
       return json
     }
-    return ["projects": list]
+    return ["projects": list, "tags": store.tags.map(\.name)]
   }
 
   private func tasks(_ input: AssistantInput) throws -> JSON {
     let project = try input.id("project_id")
-    if let project, store.project(project) == nil { throw unknown("project", project) }
+    if let project { try check(project) }
     let status = try input.string("status") ?? "open"
     guard ["open", "done", "all"].contains(status) else {
       throw AssistantError("status must be open, done or all.")
@@ -77,14 +88,33 @@ struct AssistantTools {
     let attention = try input.bool("needs_attention_only") ?? false
     let flagged = attention ? Set(store.attention.map(\.id)) : []
     let search = try input.string("search") ?? ""
+    let tag = try input.string("tag").map { Tag.key(Tag.clean($0) ?? "") }
+    let wantsNotes = try input.bool("include_notes") ?? false
+    let sharesNotes = store.data.assistant.taskNotes
     let limit = try input.int("limit", in: 1...500) ?? 200
+    let archive = store.data.archive
     let found = store.data.tasks.filter { t in
-      t.id != store.draftID && (project == nil || t.projectID == project)
+      t.id != store.draftID && !archive.contains(t) && (project == nil || t.projectID == project)
         && (status == "all" || t.done == (status == "done"))
         && (!unscheduled || t.start == nil) && (!attention || flagged.contains(t.id))
-        && (search.isEmpty || t.title.localizedStandardContains(search))
+        && (tag == nil || t.tags.contains { Tag.key($0) == tag })
+        && (search.isEmpty || t.title.localizedStandardContains(search)
+          || t.tags.contains { $0.localizedStandardContains(search) }
+          // A hit would already say something about notes that are not shared.
+          || sharesNotes && t.notes.localizedStandardContains(search))
     }
-    return ["tasks": found.prefix(limit).map(json), "total": found.count]
+    let list = found.prefix(limit).map { task -> JSON in
+      var json = json(task)
+      if wantsNotes, sharesNotes, !task.notes.isEmpty { json["notes"] = task.notes }
+      return json
+    }
+    var result: JSON = ["tasks": list, "total": found.count]
+    if wantsNotes, !sharesNotes {
+      result["notes"] = [
+        "The user does not share task notes. They can change that in KronPal under Settings > AI."
+      ]
+    }
+    return result
   }
 
   private func agenda(_ input: AssistantInput) throws -> JSON {
@@ -127,12 +157,15 @@ struct AssistantTools {
   /// Most tasks one request may create, counting subtasks.
   static let createLimit = 200
   private static let overlapLimit = 10
+  static let notesLimit = 10_000
+  static let tagLimit = 20
 
   private struct Draft {
     var title: String
     var project: UUID?, group: UUID?, parent: UUID?
     var estimate: Int
     var start: Date?, deadline: Date?
+    var notes = "", tags: [String] = [], important = false
     var subtasks: [Draft] = []
     var count: Int { subtasks.reduce(1) { $0 + $1.count } }
   }
@@ -150,6 +183,11 @@ struct AssistantTools {
         draft.title, projectID: draft.project, groupID: draft.group, parentID: parent,
         estimate: draft.estimate, start: draft.start, deadline: draft.deadline)
       created.append(item.id)
+      store.update(item.id) {
+        $0.notes = draft.notes
+        $0.tags = store.known(draft.tags)
+        $0.important = draft.important
+      }
       for subtask in draft.subtasks { add(subtask, to: item.id) }
     }
     store.undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
@@ -166,23 +204,36 @@ struct AssistantTools {
       estimate: try input.int("estimate_minutes", in: 1...1440) ?? WorkItem.defaultEstimate,
       start: try input.string("start").map { try dates.parseTime($0, "start") },
       deadline: try input.string("deadline").map { try dates.parseDay($0, "deadline") })
+    draft.notes = (try input.string("notes") ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard draft.notes.count <= Self.notesLimit else {
+      throw AssistantError("notes can have at most \(Self.notesLimit) characters.")
+    }
+    draft.tags = try input.strings("tags", in: 0...Self.tagLimit)
+    for tag in draft.tags where Tag.split(tag).count != 1 || tag.count > Tag.longest {
+      throw AssistantError(
+        "Each tag must be a name without commas, with at most \(Tag.longest) characters.")
+    }
+    draft.important = try input.bool("important") ?? false
     guard !nested else { return draft }
     draft.project = try input.id("project_id")
     draft.group = try input.id("group_id")
     draft.parent = try input.id("parent_id")
     if let id = draft.parent {
-      guard task(id) != nil else { throw unknown("task", id) }
+      guard let parent = task(id) else { throw unknown("task", id) }
+      try check(parent)
       guard draft.project == nil, draft.group == nil else {
         throw AssistantError("Leave out project_id and group_id when parent_id is set.")
       }
     }
-    if let id = draft.project, store.project(id) == nil { throw unknown("project", id) }
+    if let id = draft.project { try check(id) }
     if let id = draft.group {
       guard let owner = store.data.projects.first(where: { $0.groups.contains { $0.id == id } })
       else { throw unknown("group", id) }
       guard draft.project == nil || draft.project == owner.id else {
         throw AssistantError("The group \(id.uuidString) belongs to a different project.")
       }
+      guard !store.data.archive.contains(owner.id, id) else { throw archived("group", id) }
       draft.project = owner.id
     }
     draft.subtasks = try input.objects("subtasks", in: 0...50).map {
@@ -196,6 +247,7 @@ struct AssistantTools {
       change -> (id: UUID, start: Date?, minutes: Int?) in
       guard let id = try change.id("task_id") else { throw AssistantError("task_id is missing.") }
       guard let task = task(id) else { throw unknown("task", id) }
+      try check(task)
       guard !task.done else { throw AssistantError("\"\(task.title)\" is already done.") }
       guard change.has("start") else {
         throw AssistantError("start is missing. Use null to take a task off the calendar.")
@@ -274,6 +326,19 @@ struct AssistantTools {
 
   /// One that is still being typed in the outline does not exist for the AI yet.
   private func task(_ id: UUID) -> WorkItem? { id == store.draftID ? nil : store.task(id) }
+  private func check(_ project: UUID) throws {
+    guard let found = store.project(project) else { throw unknown("project", project) }
+    guard found.archived == nil else { throw archived("project", project) }
+  }
+  private func check(_ task: WorkItem) throws {
+    if store.data.archive.contains(task) {
+      throw AssistantError("\"\(task.title)\" is archived. The user can restore it in KronPal.")
+    }
+  }
+  private func archived(_ kind: String, _ id: UUID) -> AssistantError {
+    AssistantError(
+      "The \(kind) \(id.uuidString) is archived. The user can restore it in KronPal.")
+  }
   private func unknown(_ kind: String, _ id: UUID) -> AssistantError {
     AssistantError("There is no \(kind) with the id \(id.uuidString).")
   }
@@ -293,6 +358,11 @@ struct AssistantTools {
     json["group_id"] = t.groupID?.uuidString
     json["parent_id"] = t.parentID?.uuidString
     json["deadline"] = t.deadline.map(dates.day)
+    json["completed_at"] = t.completed.map(dates.time)
+    if t.important { json["important"] = true }
+    if !t.tags.isEmpty { json["tags"] = t.tags }
+    // The text is private, so only list_tasks adds it, and only if the user allows it.
+    if !t.notes.isEmpty { json["has_notes"] = true }
     if let start = t.start {
       json["start"] = dates.time(start)
       json["scheduled_minutes"] = t.minutes
@@ -373,6 +443,14 @@ struct AssistantInput {
       throw AssistantError("\(key) must be an id returned by another tool.")
     }
     return id
+  }
+  func strings(_ key: String, in range: ClosedRange<Int>) throws -> [String] {
+    let list = try value(key, "a list of texts", as: [String].self) ?? []
+    guard range.contains(list.count) else {
+      throw AssistantError(
+        "\(key) must have \(range.lowerBound) to \(range.upperBound) entries.")
+    }
+    return list
   }
   func objects(_ key: String, in range: ClosedRange<Int>) throws -> [AssistantInput] {
     let list = try value(key, "a list of objects", as: [[String: Any]].self) ?? []

@@ -98,8 +98,10 @@ import XCTest
     fake.failure = CalendarFailure.missing
     store.toggleDone(task)
     XCTAssertNotNil(store.errorMessage)
+    let completed = try XCTUnwrap(store.task(task.id)?.completed)
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, true)
+    XCTAssertEqual(store.task(task.id)?.completed, completed)
     XCTAssertNotNil(store.errorMessage, "Still not in Apple Reminders")
     XCTAssertTrue(store.hasUnsent)
     fake.failure = nil
@@ -142,7 +144,7 @@ import XCTest
     // Completed here while the reminders are being read.
     fake.onAnswer = {
       store.toggleDone(task)
-      fake.reminders[0].done = true
+      fake.reminders[0].setDone(true)
     }
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, true)
@@ -290,9 +292,9 @@ import XCTest
     let task = try XCTUnwrap(store.data.tasks.first)
     store.update(task.id) { $0.start = store.now }
     store.data.left[task.id] = LeftTimer(planned: 1800, elapsed: 540, estimate: 30)
-    fake.reminders[0].done = true
+    fake.reminders[0].setDone(true)
     await store.refreshConnection()
-    fake.reminders[0].done = false
+    fake.reminders[0].setDone(false)
     fake.reminders[0].deadline = store.day(1)
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, false)

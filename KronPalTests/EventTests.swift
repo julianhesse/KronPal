@@ -394,16 +394,21 @@ import XCTest
     draft.title = "Call"
     draft.length = 45
     draft.scheduled = true
+    draft.tags = ["phone"]
     editor.open(draft, at: .slot(store.day(1)), in: store)
     editor.makeEvent(in: store)
     XCTAssertNil(editor.draft)
     XCTAssertEqual(editor.event?.title, "Call")
+    editor.event?.notes = "Ask about the date"
     editor.makeTask()
     XCTAssertEqual(editor.draft?.length, 45)
+    XCTAssertEqual(editor.draft?.notes, "Ask about the date")
+    XCTAssertEqual(editor.draft?.tags, ["phone"])
     editor.makeEvent(in: store)
     editor.escape(in: store)
     XCTAssertEqual(fake.events.map(\.title), ["Call"])
     XCTAssertEqual(fake.events[0].duration, 45)
+    XCTAssertEqual(fake.events[0].details?.notes, "Ask about the date")
     XCTAssertTrue(store.data.tasks.isEmpty)
     let event = store.data.events[0]
     XCTAssertEqual(editor.selected, event.id)

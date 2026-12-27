@@ -140,6 +140,7 @@ enum CalendarFailure: LocalizedError {
     let shared: String?
     let due: DateComponents?
     let done: Bool
+    let completed: Date?
     let modified: Date?
     let list: String?
     let repeats: Bool
@@ -351,7 +352,7 @@ enum CalendarFailure: LocalizedError {
               RawReminder(
                 title: $0.title ?? "Reminder", id: $0.calendarItemIdentifier,
                 shared: $0.calendarItemExternalIdentifier, due: $0.dueDateComponents,
-                done: $0.isCompleted, modified: $0.lastModifiedDate,
+                done: $0.isCompleted, completed: $0.completionDate, modified: $0.lastModifiedDate,
                 list: $0.calendar?.calendarIdentifier, repeats: $0.hasRecurrenceRules)
             })
         }
@@ -373,7 +374,7 @@ enum CalendarFailure: LocalizedError {
         reminders.map {
           WorkItem(
             title: $0.title, deadline: $0.due.flatMap { Calendar.current.date(from: $0) },
-            done: $0.done, touched: $0.modified ?? yearAgo, reminderID: keys[$0.id], listID: $0.list)
+            done: $0.done, completed: $0.completed, touched: $0.modified ?? yearAgo, reminderID: keys[$0.id], listID: $0.list)
         }, keys, Set(reminders.filter(\.repeats).compactMap { keys[$0.id] })
       )
     }

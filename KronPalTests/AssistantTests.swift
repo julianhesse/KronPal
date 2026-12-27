@@ -213,7 +213,7 @@ import XCTest
     let id = store.data.tasks[0].id
     _ = try AssistantTools(store: store).call(
       "schedule_tasks", ["changes": [["task_id": id.uuidString, "start": "2027-01-04T10:00"]]])
-    fake.reminders[0].done = true
+    fake.reminders[0].setDone(true)
     fake.reminders[0].title = "Oat milk"
     await store.refreshConnection()
     store.undo()

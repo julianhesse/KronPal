@@ -52,6 +52,19 @@ import XCTest
     XCTAssertTrue(store.notices.isEmpty)
   }
 
+  func testArchivedTasksStaySilent() {
+    let store = make()
+    let project = Project(name: "Old", color: .blue)
+    store.data.projects.append(project)
+    store.addTask("Write", projectID: project.id, start: instant + 3600)
+    store.addTask("Call", projectID: project.id, deadline: instant + 7200)
+    XCTAssertEqual(store.notices.map(\.title), ["Write", "Call"])
+    store.archive(project.id)
+    XCTAssertTrue(store.notices.isEmpty)
+    store.undo()
+    XCTAssertEqual(store.notices.count, 2)
+  }
+
   func testTheSystemFollowsThePlan() {
     let store = make()
     let system = FakeNotices()
