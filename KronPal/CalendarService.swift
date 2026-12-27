@@ -184,10 +184,19 @@ enum CalendarFailure: LocalizedError {
         title: event.title ?? "Event", id: event.calendarItemIdentifier, start: event.startDate,
         end: event.endDate, allDay: event.isAllDay, calendar: event.calendar?.calendarIdentifier,
         details: EventDetails(
-          isFree: event.availability == .free ? true : nil, location: text(event.location),
+          isFree: event.availability == .free ? true : nil,
+          availability: availability(event),
+          timeZone: event.isAllDay ? nil : event.timeZone?.identifier, location: text(event.location),
           notes: text(event.notes), link: event.url?.absoluteString, repeats: repeats(event),
           alerts: alerts.isEmpty ? nil : alerts,
           lateAlerts: late.isEmpty ? nil : late, alertDates: dates.isEmpty ? nil : dates, hasGuests: event.hasAttendees ? true : nil))
+    }
+    nonisolated private static func availability(_ event: EKEvent) -> EventAvailability? {
+      switch event.availability {
+      case .tentative: .tentative
+      case .unavailable: .unavailable
+      default: nil
+      }
     }
     nonisolated private static func minutes(_ offset: TimeInterval) -> Int { Int(-offset / 60) }
     nonisolated private static func repeats(_ event: EKEvent) -> EventRepeat? {
@@ -261,8 +270,13 @@ enum CalendarFailure: LocalizedError {
         target.calendar = calendar
       }
       if differs(\.title) { target.title = goal.title }
-      if differs(\.start) || differs(\.duration) || differs(\.allDay) {
+      let movesZone = differs(\.details?.timeZone)
+      if differs(\.start) || differs(\.duration) || differs(\.allDay) || movesZone {
         target.isAllDay = goal.allDay
+        // Before the times, so that they stay the same moments.
+        if movesZone {
+          target.timeZone = goal.details?.timeZone.flatMap(TimeZone.init(identifier:))
+        }
         target.startDate = goal.start
         target.endDate = goal.end
       }
@@ -289,8 +303,15 @@ enum CalendarFailure: LocalizedError {
           target.addAlarm(EKAlarm(absoluteDate: date))
         }
       }
-      if differs(\.isFree), target.availability != .notSupported {
-        target.availability = goal.isFree ? .free : .busy
+      if differs(\.isFree) || differs(\.details?.availability),
+        target.availability != .notSupported
+      {
+        target.availability =
+          switch goal.details?.availability {
+          case .tentative: .tentative
+          case .unavailable: .unavailable
+          case nil: goal.isFree ? .free : .busy
+          }
       }
       let changesRule = differs(\.details?.repeats)
       if changesRule { target.recurrenceRules = Self.rule(goal.details?.repeats).map { [$0] } }

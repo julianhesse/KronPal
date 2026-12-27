@@ -109,6 +109,9 @@ struct EventDraft: Equatable {
       }
     }
     var details = event.details ?? EventDetails()
+    if original?.allDay != allDay {
+      details.timeZone = allDay ? nil : calendar.timeZone.identifier
+    }
     if location != details.location ?? "" { details.location = location.isEmpty ? nil : location }
     if notes != details.notes ?? "" { details.notes = notes.isEmpty ? nil : notes }
     details.repeats = repeats
@@ -173,6 +176,8 @@ nonisolated extension Appointment {
       guard allDay == old.allDay else { throw CalendarFailure.changed }
       take(\.start)
       if old.allDay != new.allDay {
+        // This replaces the whole time, so a newer one would be lost.
+        guard (start, duration) == (old.start, old.duration) else { throw CalendarFailure.changed }
         (event.start, event.duration, event.allDay) = (new.start, new.duration, new.allDay)
       } else {
         take(\.duration)
@@ -186,9 +191,15 @@ nonisolated extension Appointment {
       details[keyPath: field] = now[keyPath: field]
     }
     take(\.isFree)
+    take(\.availability)
+    take(\.timeZone)
     take(\.location)
     take(\.notes)
     take(\.link)
+    // A new rule replaces the old one for the whole series, so it must be the one the user saw.
+    if !keepingNewer, was.repeats != now.repeats, details.repeats != was.repeats {
+      throw CalendarFailure.changed
+    }
     take(\.repeats)
     let (gone, added) = (
       (was.alerts ?? []).filter { now.alerts?.contains($0) != true },

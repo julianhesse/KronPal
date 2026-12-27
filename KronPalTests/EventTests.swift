@@ -55,7 +55,10 @@ import XCTest
     let event = try XCTUnwrap(store.save(draft))
     XCTAssertEqual(event.title, "Dentist")
     XCTAssertEqual(event.calendarID, "home")
-    XCTAssertEqual(event.details, EventDetails(location: "Main Street 1", alerts: [30]))
+    XCTAssertEqual(
+      event.details,
+      EventDetails(
+        timeZone: store.calendar.timeZone.identifier, location: "Main Street 1", alerts: [30]))
     XCTAssertEqual(store.data.events, [event])
     await store.refreshConnection()
     XCTAssertEqual(store.data.events, [event], "The same after loading it")
@@ -229,6 +232,48 @@ import XCTest
     fake.events[0].details = EventDetails(notes: "Important")
     store.undo()
     XCTAssertEqual(fake.events.count, 1, "Undo does not delete what was added since")
+  }
+
+  func testAnAllDaySwitchNeverDropsANewerTime() async throws {
+    let store = await make()
+    let zone = EventDetails(timeZone: "America/New_York")
+    let event = await add("Trip", store, details: zone)
+    var draft = EventDraft(event)
+    draft.setAllDay(true, in: store)
+    store.save(draft)
+    XCTAssertTrue(fake.events[0].allDay)
+    XCTAssertNil(fake.events[0].details?.timeZone)
+    store.undo()
+    XCTAssertEqual(fake.events[0].duration, 60)
+    XCTAssertEqual(fake.events[0].details, zone)
+    store.redo()
+    fake.events[0].duration += 2880
+    store.undo()
+    XCTAssertTrue(fake.events[0].allDay)
+    XCTAssertEqual(fake.events[0].duration, 1439 + 2880)
+    XCTAssertFalse(store.canUndo)
+  }
+
+  func testAnOutdatedEditorNeverReplacesANewRule() async {
+    let store = await make()
+    let event = await add("Rent", store)
+    var draft = EventDraft(event)
+    draft.repeats = .week
+    fake.events[0].details = EventDetails(repeats: .custom)
+    store.save(draft)
+    XCTAssertEqual(fake.events[0].details?.repeats, .custom)
+    XCTAssertEqual(store.errorMessage, CalendarFailure.changed.localizedDescription)
+    XCTAssertFalse(store.canUndo)
+  }
+
+  func testADeletedEventComesBackWithItsDetails() async {
+    let store = await make()
+    let details = EventDetails(
+      availability: .tentative, timeZone: "America/New_York", alerts: [10], lateAlerts: [5])
+    let event = await add("Call", store, details: details)
+    store.delete(event)
+    store.undo()
+    XCTAssertEqual(fake.events.map(\.details), [details])
   }
 
   func testARestoredTimeIsNotItsSeries() async throws {
