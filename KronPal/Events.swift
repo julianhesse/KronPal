@@ -156,6 +156,55 @@ nonisolated extension Appointment {
         + "\(DateFormat.milliseconds(start)):\(copy)")
     return event
   }
+  /// What an edit makes of the event as it is in Apple Calendar by now. Fields the edit left alone
+  /// stay as they are there. With `keepingNewer`, so do those that were changed there since.
+  func edited(from old: Appointment, to new: Appointment, keepingNewer: Bool) throws -> Appointment
+  {
+    var event = self
+    func take<T: Equatable>(_ field: WritableKeyPath<Appointment, T>) {
+      guard old[keyPath: field] != new[keyPath: field] else { return }
+      if keepingNewer, self[keyPath: field] != old[keyPath: field] { return }
+      event[keyPath: field] = new[keyPath: field]
+    }
+    take(\.title)
+    take(\.calendarID)
+    if (old.start, old.duration, old.allDay) != (new.start, new.duration, new.allDay) {
+      // A time of day means nothing for an event that lasts all day by now, and the other way round.
+      guard allDay == old.allDay else { throw CalendarFailure.changed }
+      take(\.start)
+      if old.allDay != new.allDay {
+        (event.start, event.duration, event.allDay) = (new.start, new.duration, new.allDay)
+      } else {
+        take(\.duration)
+      }
+    }
+    var details = details ?? EventDetails()
+    let (was, now) = (old.details ?? EventDetails(), new.details ?? EventDetails())
+    func take<T: Equatable>(_ field: WritableKeyPath<EventDetails, T>) {
+      guard was[keyPath: field] != now[keyPath: field] else { return }
+      if keepingNewer, details[keyPath: field] != was[keyPath: field] { return }
+      details[keyPath: field] = now[keyPath: field]
+    }
+    take(\.isFree)
+    take(\.location)
+    take(\.notes)
+    take(\.link)
+    take(\.repeats)
+    let (gone, added) = (
+      (was.alerts ?? []).filter { now.alerts?.contains($0) != true },
+      (now.alerts ?? []).filter { was.alerts?.contains($0) != true }
+    )
+    let alerts = Set(details.alerts ?? []).subtracting(gone).union(added).sorted()
+    if !gone.isEmpty || !added.isEmpty { details.alerts = alerts.isEmpty ? nil : alerts }
+    event.details = details == EventDetails() ? nil : details
+    return event
+  }
+  /// The same apart from the ID KronPal gives it.
+  func isSame(as other: Appointment) -> Bool {
+    var copy = other
+    copy.id = id
+    return copy == self
+  }
   /// The first link to a video call.
   var call: URL? {
     let hosts = [
@@ -239,7 +288,10 @@ extension Store {
 
   /// Changes Apple Calendar, then shows the result without waiting for it to be loaded again.
   /// Returns the event just before and after.
-  private func write(_ change: EventChange, future: Bool) -> Result<WrittenEvent, Error> {
+  /// With `keepingNewer`, changes made in Apple Calendar since win.
+  private func write(_ change: EventChange, future: Bool, keepingNewer: Bool = false)
+    -> Result<WrittenEvent, Error>
+  {
     writes[.calendar, default: 0] += 1
     do {
       for event in [change.before, change.after].compactMap({ $0 })
@@ -248,9 +300,11 @@ extension Store {
       }
       var written = WrittenEvent()
       if let after = change.after {
-        written = try service.save(after, from: change.before, future: future)
+        written = try service.save(
+          after, from: change.before, future: future, keepingNewer: keepingNewer)
       } else if let before = change.before {
-        written.before = try service.delete(before, future: future)
+        written.before = try service.delete(
+          before, future: future, keepingNewer: keepingNewer)
       }
       written.before = written.before?.identified()
       written.after = written.after?.identified()
@@ -294,10 +348,13 @@ extension Store {
     }
     let isSeries = change.setsRepeat && from?.details?.repeats != nil
     let written: WrittenEvent
-    switch write(EventChange(before: from, after: to), future: isSeries) {
+    switch write(EventChange(before: from, after: to), future: isSeries, keepingNewer: true) {
     case .success(let result): written = result
-    case .failure(let error): return error is CalendarFailure ? .impossible : .failed
+    case .failure(CalendarFailure.changed), .failure(CalendarFailure.edited): return .impossible
+    case .failure: return .failed
     }
+    // Everything it would take back was changed in Apple Calendar since.
+    if let before = written.before, written.after == before { return .impossible }
     // An event that comes back is a new one for Apple Calendar.
     if from == nil, let to, let event = written.after {
       Self.follow(&history.undo, \.after, \.before, from: to, to: event)
@@ -319,6 +376,8 @@ extension Store {
       guard var change = steps[i].event, let event = change[keyPath: near],
         event.externalID == old.externalID, event.start == start
       else { continue }
+      // One time of a series that came back is not the series.
+      if event.details?.repeats != nil, new.details?.repeats == nil { return }
       func renamed(_ event: Appointment?) -> Appointment? {
         guard var event else { return nil }
         event.externalID = new.externalID

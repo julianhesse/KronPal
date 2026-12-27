@@ -17,11 +17,13 @@ protocol CalendarService {
   /// `local` is the ID the reminder has on this device, if it is known.
   func setCompleted(_ id: String, local: String?, _ done: Bool) throws
   /// Creates an event, or writes what differs from the old one. The rest
-  /// keeps what it has in Apple Calendar by now.
+  /// keeps what it has in Apple Calendar by now, see `edited`.
   /// `future` also changes all later ones of a repeating event.
-  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent
-  /// Returns the event as it was.
-  func delete(_ event: Appointment, future: Bool) throws -> Appointment
+  func save(
+    _ event: Appointment, from old: Appointment?, future: Bool, keepingNewer: Bool
+  ) throws -> WrittenEvent
+  /// Returns the event as it was. With `keepingNewer`, one that was changed since stays.
+  func delete(_ event: Appointment, future: Bool, keepingNewer: Bool) throws -> Appointment
 }
 final class FakeCalendarService: CalendarService {
   var sources: [SyncSource] = []
@@ -70,36 +72,19 @@ final class FakeCalendarService: CalendarService {
     else { throw CalendarFailure.changed }
     return i
   }
-  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent {
+  func save(
+    _ event: Appointment, from old: Appointment?, future: Bool, keepingNewer: Bool
+  ) throws -> WrittenEvent {
     if let failure { throw failure }
     if future { futureChanges += 1 }
     var event = event
     if let old {
       let i = try index(old)
       let before = events[i]
-      var after = before
-      func take<T: Equatable>(_ field: WritableKeyPath<Appointment, T>) {
-        if old[keyPath: field] != event[keyPath: field] {
-          after[keyPath: field] = event[keyPath: field]
-        }
-      }
-      take(\.title)
-      take(\.start)
-      take(\.duration)
-      take(\.allDay)
-      take(\.calendarID)
-      var (was, now) = (old.details ?? EventDetails(), event.details ?? EventDetails())
-      var details = before.details ?? EventDetails()
-      if was.location != now.location { details.location = now.location }
-      if was.notes != now.notes { details.notes = now.notes }
-      if was.alerts != now.alerts { details.alerts = now.alerts }
-      if was.repeats != now.repeats {
-        details.repeats = now.repeats
-      } else if !future {
-        // It is not part of its series any more.
-        details.repeats = nil
-      }
-      after.details = details == EventDetails() ? nil : details
+      var after = try before.edited(from: old, to: event, keepingNewer: keepingNewer)
+      // It is not part of its series any more.
+      if !future, before.details?.repeats != nil { after.details?.repeats = nil }
+      if after.details == EventDetails() { after.details = nil }
       events[i] = after
       return WrittenEvent(before: before, after: after)
     }
@@ -108,9 +93,10 @@ final class FakeCalendarService: CalendarService {
     events.append(event)
     return WrittenEvent(after: event)
   }
-  func delete(_ event: Appointment, future: Bool) throws -> Appointment {
+  func delete(_ event: Appointment, future: Bool, keepingNewer: Bool) throws -> Appointment {
     if let failure { throw failure }
     let i = try index(event)
+    if keepingNewer, !events[i].isSame(as: event) { throw CalendarFailure.edited }
     if future { futureChanges += 1 }
     return events.remove(at: i)
   }
@@ -120,6 +106,8 @@ enum CalendarFailure: LocalizedError {
   case missing, unavailable
   /// The event is not there any more, or at another time.
   case changed
+  /// Undo would throw away newer changes.
+  case edited
   case notSynced
   /// Completed or reopened here, but not in Apple Reminders yet.
   case unsent(String)
@@ -131,6 +119,7 @@ enum CalendarFailure: LocalizedError {
     case .unsent(let title):
       "“\(title)” could not be updated in Apple Reminders. KronPal keeps your change and tries again."
     case .changed: "The event was changed in Apple Calendar in the meantime. Please try again."
+    case .edited: "The event was changed in Apple Calendar since, so it stays."
     case .notSynced: "This calendar is not synced any more. Turn it on in Settings first."
     case .unavailable: "Reminders could not be read. Nothing was changed. Please try again."
     }
@@ -246,7 +235,9 @@ enum CalendarFailure: LocalizedError {
       else { throw CalendarFailure.changed }
       return found
     }
-    func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent {
+    func save(
+    _ event: Appointment, from old: Appointment?, future: Bool, keepingNewer: Bool
+  ) throws -> WrittenEvent {
       let target: EKEvent
       if let old {
         target = try find(old)
@@ -256,51 +247,53 @@ enum CalendarFailure: LocalizedError {
         target = EKEvent(eventStore: store)
       }
       let before = old == nil ? nil : Self.appointment(Self.raw(target))
+      let goal =
+        if let old, let before {
+          try before.edited(from: old, to: event, keepingNewer: keepingNewer)
+        } else { event }
       func differs<T: Equatable>(_ field: KeyPath<Appointment, T>) -> Bool {
-        old.map { $0[keyPath: field] != event[keyPath: field] } ?? true
+        before.map { $0[keyPath: field] != goal[keyPath: field] } ?? true
       }
       if differs(\.calendarID) {
-        guard let calendar = event.calendarID.flatMap(store.calendar(withIdentifier:)) else {
+        guard let calendar = goal.calendarID.flatMap(store.calendar(withIdentifier:)) else {
           throw CalendarFailure.notSynced
         }
         target.calendar = calendar
       }
-      if differs(\.title) { target.title = event.title }
+      if differs(\.title) { target.title = goal.title }
       if differs(\.start) || differs(\.duration) || differs(\.allDay) {
-        target.isAllDay = event.allDay
-        target.startDate = event.start
-        target.endDate = event.end
+        target.isAllDay = goal.allDay
+        target.startDate = goal.start
+        target.endDate = goal.end
       }
-      if differs(\.details?.location) { target.location = event.details?.location }
-      if differs(\.details?.notes) { target.notes = event.details?.notes }
-      if differs(\.details?.link) { target.url = event.details?.link.flatMap(URL.init(string:)) }
+      if differs(\.details?.location) { target.location = goal.details?.location }
+      if differs(\.details?.notes) { target.notes = goal.details?.notes }
+      if differs(\.details?.link) { target.url = goal.details?.link.flatMap(URL.init(string:)) }
       if differs(\.details?.alerts) {
         // One by one, as there can be others that KronPal does not show.
-        let (was, now) = (old?.details?.alerts ?? [], event.details?.alerts ?? [])
-        for alert in was where !now.contains(alert) {
-          let alarm = target.alarms?.first {
-            $0.absoluteDate == nil && $0.relativeOffset <= 0
-              && Self.minutes($0.relativeOffset) == alert
-          }
-          if let alarm { target.removeAlarm(alarm) }
+        let (was, now) = (before?.details?.alerts ?? [], goal.details?.alerts ?? [])
+        for alarm in target.alarms ?? []
+        where alarm.absoluteDate == nil && alarm.relativeOffset <= 0 {
+          let alert = Self.minutes(alarm.relativeOffset)
+          if was.contains(alert), !now.contains(alert) { target.removeAlarm(alarm) }
         }
         for alert in now where !was.contains(alert) {
           target.addAlarm(EKAlarm(relativeOffset: -Double(alert) * 60))
         }
       }
       if old == nil {
-        for late in event.details?.lateAlerts ?? [] {
+        for late in goal.details?.lateAlerts ?? [] {
           target.addAlarm(EKAlarm(relativeOffset: Double(late) * 60))
         }
-        for date in event.details?.alertDates ?? [] {
+        for date in goal.details?.alertDates ?? [] {
           target.addAlarm(EKAlarm(absoluteDate: date))
         }
       }
       if differs(\.isFree), target.availability != .notSupported {
-        target.availability = event.isFree ? .free : .busy
+        target.availability = goal.isFree ? .free : .busy
       }
       let changesRule = differs(\.details?.repeats)
-      if changesRule { target.recurrenceRules = Self.rule(event.details?.repeats).map { [$0] } }
+      if changesRule { target.recurrenceRules = Self.rule(goal.details?.repeats).map { [$0] } }
       do {
         try store.save(target, span: future || changesRule ? .futureEvents : .thisEvent, commit: true)
       } catch {
@@ -310,10 +303,11 @@ enum CalendarFailure: LocalizedError {
       }
       return WrittenEvent(before: before, after: Self.appointment(Self.raw(target)))
     }
-    func delete(_ event: Appointment, future: Bool) throws -> Appointment {
+    func delete(_ event: Appointment, future: Bool, keepingNewer: Bool) throws -> Appointment {
       let target = try find(event)
       guard !target.hasAttendees else { throw CalendarFailure.changed }
       let before = Self.appointment(Self.raw(target))
+      if keepingNewer, !before.isSame(as: event) { throw CalendarFailure.edited }
       try store.remove(target, span: future ? .futureEvents : .thisEvent, commit: true)
       return before
     }

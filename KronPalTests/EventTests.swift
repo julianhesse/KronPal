@@ -197,6 +197,70 @@ import XCTest
     XCTAssertEqual(fake.events[0].details?.notes, "Bring two")
   }
 
+  func testNewerChangesInAppleCalendarWin() async throws {
+    let store = await make()
+    let event = await add("Gym", store)
+    var draft = EventDraft(event)
+    draft.title = "Yoga"
+    store.save(draft)
+    fake.events[0].title = "Swimming"
+    store.undo()
+    XCTAssertEqual(fake.events[0].title, "Swimming")
+    XCTAssertFalse(store.canUndo)
+    XCTAssertFalse(store.canRedo)
+    // A move with an outdated copy keeps the new length.
+    await store.refreshConnection()
+    let now = store.data.events[0]
+    fake.events[0].duration = 90
+    let moved = try XCTUnwrap(store.move(now, to: now.start + 900, length: 60))
+    XCTAssertEqual(moved.duration, 90)
+    store.undo()
+    XCTAssertEqual(fake.events[0].start, now.start)
+    XCTAssertEqual(fake.events[0].duration, 90)
+    // It lasts all day by now, so a time of day would be wrong.
+    fake.events[0].allDay = true
+    store.move(now, to: now.start + 900, length: 60)
+    XCTAssertEqual(fake.events[0].start, now.start)
+
+    fake.events = []
+    draft = EventDraft(start: now.start, in: store)
+    draft.title = "New"
+    store.save(draft)
+    fake.events[0].details = EventDetails(notes: "Important")
+    store.undo()
+    XCTAssertEqual(fake.events.count, 1, "Undo does not delete what was added since")
+  }
+
+  func testARestoredTimeIsNotItsSeries() async throws {
+    let store = await make()
+    var draft = EventDraft(start: store.day(1) + 36000, in: store)
+    draft.title = "Standup"
+    draft.repeats = .week
+    let series = try XCTUnwrap(store.save(draft))
+    var second = series
+    second.start = store.day(8) + 36000
+    fake.events.append(second)
+    store.delete(series)
+    store.answerEventQuestion(future: false)
+    store.undo()
+    XCTAssertEqual(fake.events.count, 2)
+    let created = try XCTUnwrap(store.history.undo.last?.event?.after)
+    XCTAssertEqual(created.externalID, series.externalID)
+    XCTAssertEqual(created.details?.repeats, .week)
+  }
+
+  func testUndoWaitsWhileTheCalendarIsOff() async {
+    let store = await make()
+    let event = await add("Gym", store)
+    store.delete(event)
+    store.setSynced(fake.sources[2], false)
+    store.undo()
+    XCTAssertTrue(fake.events.isEmpty)
+    store.setSynced(fake.sources[2], true)
+    store.undo()
+    XCTAssertEqual(fake.events.count, 1)
+  }
+
   func testOnlyWhatWasEditedCounts() async {
     let store = await make()
     let event = await add(" Gym ", store, details: EventDetails(alerts: [10, 60]))

@@ -38,12 +38,10 @@ struct OverviewScreen: View {
     else { return nil }
     return task
   }
+  /// All-day events can be scrolled out of their rows, so only their popover deletes them.
   private var selectedEvent: Appointment? {
     guard span != .month, !editor.isOpen, let event = store.event(editor.selected),
-      store.canEdit(event),
-      event.allDay
-        ? event.start < store.day(span == .day ? 1 : 7, from: first) && event.end > first
-        : isShown(event.start, event.end)
+      store.canEdit(event), !event.allDay, isShown(event.start, event.end)
     else { return nil }
     return event
   }
