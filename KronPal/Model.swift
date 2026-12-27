@@ -524,15 +524,25 @@ private struct TaskIndex {
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
-    guard let s = data.session, var cursor = s.since else { return [] }
+    guard let s = data.session, let since = s.since else { return [] }
+    func id(_ start: Date) -> UUID {
+      // Two devices that log the same stretch create the same entry, so it counts once.
+      UUID(stable: "time:\(s.taskID.uuidString):\(DateFormat.milliseconds(start))")
+    }
+    // Entries from another device can arrive before its timer. Then the last one goes on.
+    let first = calendar.startOfDay(for: since)
+    let logged = timeLog.days.prefix { $0.day >= first }.flatMap(\.slices).map(\.entry).filter {
+      guard let start = $0.start, start > since, let countdown = s.id else { return false }
+      return $0.countdownID == countdown && $0.taskID == s.taskID && $0.id == id(start)
+    }
+    var cursor = logged.compactMap(\.start).max() ?? since
     let limit = limit ?? now
     var result: [Entry] = []
     while cursor < limit {
       let end = min(day(1, from: cursor), limit)
       result.append(
         Entry(
-          // Two devices that log the same stretch create the same entry, so it counts once.
-          id: UUID(stable: "time:\(s.taskID.uuidString):\(DateFormat.milliseconds(cursor))"),
+          id: id(cursor),
           taskID: s.taskID, day: calendar.startOfDay(for: cursor),
           seconds: end.timeIntervalSince(cursor), start: cursor, countdownID: s.id))
       cursor = end

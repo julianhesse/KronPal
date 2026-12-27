@@ -775,6 +775,75 @@ import XCTest
     XCTAssertEqual(b.store.invested(write.id), 90)
     XCTAssertEqual(a.rows, b.rows)
   }
+  func testSeveralEntriesCanArriveBeforeTheTimer() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    try sync(a, b)
+    b.date += 60
+    b.store.checkpoint()
+    b.date += 60
+    b.store.pause()
+    a.date += 120
+    a.store.receive(try b.database.outgoing().filter { $0.table == "time_entry" })
+    func check(_ seconds: Double, line: UInt = #line) {
+      XCTAssertEqual(a.store.elapsed, seconds, line: line)
+      XCTAssertEqual(a.store.invested(write.id), seconds, line: line)
+    }
+    check(120)
+    a.date += 30
+    a.store.tick()
+    check(150)
+    a.store.pause()
+    check(150)
+    a.store.data = try a.database.load()
+    check(150)
+    try sync(a, b)
+    // They arrived in another order.
+    for (table, rows) in a.rows {
+      XCTAssertEqual(rows.sorted { $0.id < $1.id }, b.rows[table]?.sorted { $0.id < $1.id }, table)
+    }
+    XCTAssertEqual(b.store.elapsed, 150)
+  }
+  /// Everything in a row on one Mac, reopening the app in between.
+  func testCountdownOnOneMac() throws {
+    var a = device("a")
+    let write = a.store.addTask("Write", estimate: 30)
+    let read = a.store.addTask("Read")
+    func reopen() {
+      a.store.quit()
+      a.database.close()
+      a = Device(a.database.url, a.date)
+      XCTAssertNil(a.store.storageError)
+    }
+    func check(_ seconds: Double, line: UInt = #line) {
+      XCTAssertEqual(a.store.elapsed, seconds, line: line)
+      XCTAssertEqual(a.store.invested(write.id), seconds, line: line)
+    }
+    a.store.start(write)
+    a.date += 500
+    reopen()
+    check(500)
+    XCTAssertTrue(a.store.running)
+    a.date += 100
+    a.store.pause()
+    check(600)
+    a.store.deleteTime(try XCTUnwrap(a.store.data.log.first { $0.seconds == 100 }).id)
+    check(500)
+    a.store.undo()
+    check(600)
+    a.store.redo()
+    a.store.resume()
+    a.date += 60
+    a.store.start(read)
+    a.date += 60
+    reopen()
+    a.store.start(write)
+    a.date += 40
+    a.store.pause()
+    reopen()
+    check(600)
+  }
   func testDeletedReminderIsAlsoRemovedElsewhere() async throws {
     let (a, b) = (device("a"), device("b"))
     let project = Project(name: "Home", color: .blue)
