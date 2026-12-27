@@ -101,8 +101,13 @@ extension Store {
   func undo() {
     guard var step = history.undo.popLast() else { return }
     if let event = step.event {
-      step.event = swap(event, undoing: true)
-      if step.event != nil { history.redo.append(step) }
+      switch swap(event, undoing: true) {
+      case .done(let now):
+        step.event = now
+        history.redo.append(step)
+      case .failed: history.undo.append(step)
+      case .impossible: break
+      }
       return
     }
     savingTogether {
@@ -118,8 +123,13 @@ extension Store {
   func redo() {
     guard var step = history.redo.popLast() else { return }
     if let event = step.event {
-      step.event = swap(event, undoing: false)
-      if step.event != nil { history.undo.append(step) }
+      switch swap(event, undoing: false) {
+      case .done(let now):
+        step.event = now
+        history.undo.append(step)
+      case .failed: history.redo.append(step)
+      case .impossible: break
+      }
       return
     }
     savingTogether {

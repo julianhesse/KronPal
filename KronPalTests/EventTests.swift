@@ -134,11 +134,13 @@ import XCTest
     XCTAssertTrue(store.canUndo)
     store.undo()
     XCTAssertEqual(fake.events[0].start, event.start)
-    store.delete(try XCTUnwrap(store.data.events.first))
+    fake.events = []
+    let series = await add("Review", store, details: EventDetails(repeats: .day))
+    store.delete(series)
     store.answerEventQuestion(future: true)
     XCTAssertTrue(fake.events.isEmpty)
     XCTAssertEqual(fake.futureChanges, 1)
-    XCTAssertFalse(store.canUndo, "A whole series does not come back")
+    XCTAssertEqual(store.undoTitle, "Undo", "A whole series does not come back")
   }
 
   func testUndoingANewSeriesRemovesAllOfIt() async throws {
@@ -151,6 +153,94 @@ import XCTest
     store.undo()
     XCTAssertTrue(fake.events.isEmpty)
     XCTAssertEqual(fake.futureChanges, 1)
+  }
+
+  /// The rest of a series is still there, so one time of it must not become a second series.
+  func testOneTimeOfASeriesNeverStartsAnother() async throws {
+    let store = await make()
+    let event = await add("Standup", store, details: EventDetails(repeats: .week))
+    store.delete(event)
+    store.answerEventQuestion(future: false)
+    store.undo()
+    XCTAssertEqual(fake.events.map(\.title), ["Standup"])
+    XCTAssertNil(fake.events[0].details?.repeats)
+    store.redo()
+    XCTAssertTrue(fake.events.isEmpty)
+
+    let other = await add("Review", store, details: EventDetails(repeats: .week))
+    store.move(other, to: other.start + 900, length: 60)
+    store.answerEventQuestion(future: false)
+    store.undo()
+    XCTAssertEqual(fake.events[0].start, other.start)
+    XCTAssertNil(fake.events[0].details?.repeats)
+    store.redo()
+    XCTAssertEqual(fake.events[0].start, other.start + 900)
+    XCTAssertNil(fake.events[0].details?.repeats)
+    XCTAssertEqual(fake.futureChanges, 0)
+  }
+
+  func testUndoKeepsWhatChangedInAppleCalendar() async throws {
+    let store = await make()
+    let event = await add("Gym", store)
+    fake.events[0].details = EventDetails(notes: "Bring a towel")
+    var draft = EventDraft(event)
+    draft.title = "Yoga"
+    store.save(draft)
+    store.undo()
+    XCTAssertEqual(fake.events[0].title, "Gym")
+    XCTAssertEqual(fake.events[0].details?.notes, "Bring a towel")
+    fake.events[0].details?.notes = "Bring two"
+    store.redo()
+    XCTAssertEqual(fake.events[0].title, "Yoga")
+    XCTAssertEqual(fake.events[0].details?.notes, "Bring two")
+    store.undo()
+    XCTAssertEqual(fake.events[0].details?.notes, "Bring two")
+  }
+
+  func testOnlyWhatWasEditedCounts() async {
+    let store = await make()
+    let event = await add(" Gym ", store, details: EventDetails(alerts: [10, 60]))
+    var draft = EventDraft(event)
+    XCTAssertEqual(draft.applied(store.calendar), event)
+    draft.alert = 30
+    XCTAssertEqual(draft.applied(store.calendar).details?.alerts, [30, 60])
+    draft.alert = nil
+    XCTAssertEqual(draft.applied(store.calendar).details?.alerts, [60])
+  }
+
+  func testAllDayEventsKeepTheirDaysWhenTheClocksChange() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    func day(_ month: Int, _ day: Int) -> Date {
+      calendar.date(from: DateComponents(year: 2027, month: month, day: day))!
+    }
+    for (length, days) in [(1439, 1), (2879, 2)] {
+      var draft = EventDraft(
+        Appointment(title: "Trip", start: day(3, 1), duration: length, allDay: true))
+      for start in [day(3, 28), day(3, 27), day(10, 31), day(10, 30)] {
+        draft.start = start
+        let event = draft.applied(calendar)
+        XCTAssertEqual(
+          event.end + 60, calendar.date(byAdding: .day, value: days, to: start), "\(start)")
+        XCTAssertEqual(EventDraft(event).days, days)
+      }
+    }
+  }
+
+  func testUndoCanBeTriedAgain() async {
+    let store = await make()
+    let event = await add("Gym", store)
+    store.delete(event)
+    fake.failure = CocoaError(.fileWriteUnknown)
+    store.undo()
+    XCTAssertTrue(store.canUndo)
+    fake.failure = nil
+    store.undo()
+    XCTAssertEqual(fake.events.count, 1)
+    // The event is gone for good, so it must not block the steps before.
+    fake.events = []
+    store.redo()
+    XCTAssertFalse(store.canRedo)
   }
 
   func testFailedChangesAreReported() async {

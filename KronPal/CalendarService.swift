@@ -1,5 +1,10 @@
 import Foundation
 
+/// An event just before and after a change. Nil where it does not exist.
+nonisolated struct WrittenEvent {
+  var before: Appointment?
+  var after: Appointment?
+}
 protocol CalendarService {
   /// True when access was already granted, so loading cannot show a permission prompt.
   func authorized(_ kind: SyncKind) -> Bool
@@ -11,10 +16,12 @@ protocol CalendarService {
   func reminders() async throws -> ([SyncSource], [WorkItem], [String: String], Set<String>)
   /// `local` is the ID the reminder has on this device, if it is known.
   func setCompleted(_ id: String, local: String?, _ done: Bool) throws
-  /// Creates an event, or writes what differs from the old one. Returns it as it is now.
+  /// Creates an event, or writes what differs from the old one. The rest
+  /// keeps what it has in Apple Calendar by now.
   /// `future` also changes all later ones of a repeating event.
-  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment
-  func delete(_ event: Appointment, future: Bool) throws
+  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent
+  /// Returns the event as it was.
+  func delete(_ event: Appointment, future: Bool) throws -> Appointment
 }
 final class FakeCalendarService: CalendarService {
   var sources: [SyncSource] = []
@@ -63,23 +70,49 @@ final class FakeCalendarService: CalendarService {
     else { throw CalendarFailure.changed }
     return i
   }
-  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment {
+  func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent {
     if let failure { throw failure }
     if future { futureChanges += 1 }
     var event = event
     if let old {
-      events[try index(old)] = event
-    } else {
-      created += 1
-      event.externalID = "created-\(created)"
-      events.append(event)
+      let i = try index(old)
+      let before = events[i]
+      var after = before
+      func take<T: Equatable>(_ field: WritableKeyPath<Appointment, T>) {
+        if old[keyPath: field] != event[keyPath: field] {
+          after[keyPath: field] = event[keyPath: field]
+        }
+      }
+      take(\.title)
+      take(\.start)
+      take(\.duration)
+      take(\.allDay)
+      take(\.calendarID)
+      var (was, now) = (old.details ?? EventDetails(), event.details ?? EventDetails())
+      var details = before.details ?? EventDetails()
+      if was.location != now.location { details.location = now.location }
+      if was.notes != now.notes { details.notes = now.notes }
+      if was.alerts != now.alerts { details.alerts = now.alerts }
+      if was.repeats != now.repeats {
+        details.repeats = now.repeats
+      } else if !future {
+        // It is not part of its series any more.
+        details.repeats = nil
+      }
+      after.details = details == EventDetails() ? nil : details
+      events[i] = after
+      return WrittenEvent(before: before, after: after)
     }
-    return event
+    created += 1
+    event.externalID = "created-\(created)"
+    events.append(event)
+    return WrittenEvent(after: event)
   }
-  func delete(_ event: Appointment, future: Bool) throws {
+  func delete(_ event: Appointment, future: Bool) throws -> Appointment {
     if let failure { throw failure }
+    let i = try index(event)
     if future { futureChanges += 1 }
-    events.remove(at: try index(event))
+    return events.remove(at: i)
   }
 }
 enum CalendarFailure: LocalizedError {
@@ -153,16 +186,21 @@ enum CalendarFailure: LocalizedError {
     }
     nonisolated private static func raw(_ event: EKEvent) -> RawEvent {
       func text(_ text: String?) -> String? { text?.isEmpty == false ? text : nil }
-      let alerts = (event.alarms ?? []).filter { $0.absoluteDate == nil && $0.relativeOffset <= 0 }
-        .map { Int(-$0.relativeOffset / 60) }.sorted()
+      let alarms = event.alarms ?? []
+      let offsets = alarms.filter { $0.absoluteDate == nil }.map(\.relativeOffset)
+      let alerts = offsets.filter { $0 <= 0 }.map(minutes).sorted()
+      let late = offsets.filter { $0 > 0 }.map { Int($0 / 60) }.sorted()
+      let dates = alarms.compactMap(\.absoluteDate).sorted()
       return RawEvent(
         title: event.title ?? "Event", id: event.calendarItemIdentifier, start: event.startDate,
         end: event.endDate, allDay: event.isAllDay, calendar: event.calendar?.calendarIdentifier,
         details: EventDetails(
           isFree: event.availability == .free ? true : nil, location: text(event.location),
           notes: text(event.notes), link: event.url?.absoluteString, repeats: repeats(event),
-          alerts: alerts.isEmpty ? nil : alerts, hasGuests: event.hasAttendees ? true : nil))
+          alerts: alerts.isEmpty ? nil : alerts,
+          lateAlerts: late.isEmpty ? nil : late, alertDates: dates.isEmpty ? nil : dates, hasGuests: event.hasAttendees ? true : nil))
     }
+    nonisolated private static func minutes(_ offset: TimeInterval) -> Int { Int(-offset / 60) }
     nonisolated private static func repeats(_ event: EKEvent) -> EventRepeat? {
       guard event.hasRecurrenceRules, let rule = event.recurrenceRules?.first else { return nil }
       let isPlain =
@@ -208,7 +246,7 @@ enum CalendarFailure: LocalizedError {
       else { throw CalendarFailure.changed }
       return found
     }
-    func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> Appointment {
+    func save(_ event: Appointment, from old: Appointment?, future: Bool) throws -> WrittenEvent {
       let target: EKEvent
       if let old {
         target = try find(old)
@@ -217,6 +255,7 @@ enum CalendarFailure: LocalizedError {
       } else {
         target = EKEvent(eventStore: store)
       }
+      let before = old == nil ? nil : Self.appointment(Self.raw(target))
       func differs<T: Equatable>(_ field: KeyPath<Appointment, T>) -> Bool {
         old.map { $0[keyPath: field] != event[keyPath: field] } ?? true
       }
@@ -236,7 +275,26 @@ enum CalendarFailure: LocalizedError {
       if differs(\.details?.notes) { target.notes = event.details?.notes }
       if differs(\.details?.link) { target.url = event.details?.link.flatMap(URL.init(string:)) }
       if differs(\.details?.alerts) {
-        target.alarms = event.details?.alerts?.map { EKAlarm(relativeOffset: -Double($0) * 60) }
+        // One by one, as there can be others that KronPal does not show.
+        let (was, now) = (old?.details?.alerts ?? [], event.details?.alerts ?? [])
+        for alert in was where !now.contains(alert) {
+          let alarm = target.alarms?.first {
+            $0.absoluteDate == nil && $0.relativeOffset <= 0
+              && Self.minutes($0.relativeOffset) == alert
+          }
+          if let alarm { target.removeAlarm(alarm) }
+        }
+        for alert in now where !was.contains(alert) {
+          target.addAlarm(EKAlarm(relativeOffset: -Double(alert) * 60))
+        }
+      }
+      if old == nil {
+        for late in event.details?.lateAlerts ?? [] {
+          target.addAlarm(EKAlarm(relativeOffset: Double(late) * 60))
+        }
+        for date in event.details?.alertDates ?? [] {
+          target.addAlarm(EKAlarm(absoluteDate: date))
+        }
       }
       if differs(\.isFree), target.availability != .notSupported {
         target.availability = event.isFree ? .free : .busy
@@ -250,12 +308,14 @@ enum CalendarFailure: LocalizedError {
         target.reset()
         throw error
       }
-      return Self.appointment(Self.raw(target))
+      return WrittenEvent(before: before, after: Self.appointment(Self.raw(target)))
     }
-    func delete(_ event: Appointment, future: Bool) throws {
+    func delete(_ event: Appointment, future: Bool) throws -> Appointment {
       let target = try find(event)
       guard !target.hasAttendees else { throw CalendarFailure.changed }
+      let before = Self.appointment(Self.raw(target))
       try store.remove(target, span: future ? .futureEvents : .thisEvent, commit: true)
+      return before
     }
     /// Canceled, or an invitation the user declined. Apple Calendar hides those as well.
     nonisolated private static func isOff(_ event: EKEvent) -> Bool {

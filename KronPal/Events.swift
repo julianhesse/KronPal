@@ -24,7 +24,9 @@ struct EventDraft: Equatable {
   var start: Date
   /// Minutes. Kept for all-day events too, so that turning that off again brings the time back.
   var length: Int
-  var allDay = false
+  private(set) var allDay = false
+  /// How many days an all-day event has. Not in minutes, as days can be shorter or longer.
+  private(set) var days = 1
   var calendarID: String?
   var location = ""
   var notes = ""
@@ -43,6 +45,7 @@ struct EventDraft: Equatable {
     start = event.start
     length = event.duration
     allDay = event.allDay
+    days = Self.days(event)
     calendarID = event.calendarID
     location = event.details?.location ?? ""
     notes = event.details?.notes ?? ""
@@ -50,24 +53,37 @@ struct EventDraft: Equatable {
     alert = event.details?.alerts?.first
   }
 
+  private static func days(_ event: Appointment) -> Int {
+    max(1, Int((Double(event.duration) / 1440).rounded()))
+  }
+
   var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
   var end: Date { start.addingTimeInterval(Double(length) * 60) }
   /// The end as people say it. An all-day event includes its last day, and midnight belongs to the
   /// day before.
   func lastDay(_ calendar: Calendar) -> Date {
-    max(calendar.startOfDay(for: start), calendar.startOfDay(for: end - 1))
+    let first = calendar.startOfDay(for: start)
+    return allDay
+      ? calendar.date(byAdding: .day, value: days - 1, to: first)!
+      : max(first, calendar.startOfDay(for: end - 1))
   }
   mutating func setEnd(_ date: Date, calendar: Calendar) {
-    var end = date
     if allDay {
-      end = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))! - 60
+      days = dayCount(until: date, calendar)
+    } else {
+      length = max(1, Int(date.timeIntervalSince(start) / 60))
     }
-    length = max(1, Int(end.timeIntervalSince(start) / 60))
+  }
+  private func dayCount(until date: Date, _ calendar: Calendar) -> Int {
+    let (first, last) = (calendar.startOfDay(for: start), calendar.startOfDay(for: date))
+    return max(0, calendar.dateComponents([.day], from: first, to: last).day ?? 0) + 1
   }
   mutating func setAllDay(_ on: Bool, in store: Store) {
+    guard on != allDay else { return }
+    if on { days = dayCount(until: lastDay(store.calendar), store.calendar) }
     allDay = on
     // It has no time to go back to.
-    if !on, let original, original.allDay, start == original.start {
+    if !on, original?.allDay == true, start == store.day(0, from: start) {
       start = store.calendar.date(byAdding: .minute, value: store.data.openMinute, to: start)!
       length = 60
     }
@@ -75,9 +91,14 @@ struct EventDraft: Equatable {
 
   func applied(_ calendar: Calendar) -> Appointment {
     var event = original ?? Appointment(title: "", start: start, duration: length)
-    if !name.isEmpty { event.title = name }
+    // Spaces around a title from elsewhere are not an edit.
+    if !name.isEmpty, title != original?.title { event.title = name }
     event.calendarID = calendarID
-    if original.map({ ($0.start, $0.duration, $0.allDay) == (start, length, allDay) }) != true {
+    let isSameTime = original.map {
+      $0.start == start && $0.allDay == allDay
+        && (allDay ? Self.days($0) == days : $0.duration == length)
+    }
+    if isSameTime != true {
       event.allDay = allDay
       event.start = start
       event.duration = length
@@ -91,7 +112,11 @@ struct EventDraft: Equatable {
     if location != details.location ?? "" { details.location = location.isEmpty ? nil : location }
     if notes != details.notes ?? "" { details.notes = notes.isEmpty ? nil : notes }
     details.repeats = repeats
-    if alert != details.alerts?.first { details.alerts = alert.map { [$0] } }
+    // Only the one that is shown. There can be more.
+    if alert != details.alerts?.first {
+      let all = [alert].compactMap { $0 } + (details.alerts ?? []).dropFirst()
+      details.alerts = all.isEmpty ? nil : all.sorted()
+    }
     event.details = details == EventDetails() ? nil : details
     return event
   }
@@ -103,6 +128,14 @@ struct EventChange: Equatable {
   var before: Appointment?
   /// Nil for a deleted one.
   var after: Appointment?
+  /// Whether this is what makes the event repeat. All other changes leave the rule alone, as one
+  /// time of a series must never start a series of its own.
+  var setsRepeat = false
+
+  init(before: Appointment? = nil, after: Appointment? = nil) {
+    (self.before, self.after) = (before, after)
+    setsRepeat = after?.details?.repeats != nil && before?.details?.repeats == nil
+  }
 
   var name: String {
     guard let before else { return "New Event" }
@@ -191,32 +224,37 @@ extension Store {
   @discardableResult private func perform(_ change: EventChange, future: Bool = false)
     -> Appointment?
   {
-    guard case .success(let event) = write(change, future: future) else { return nil }
+    guard case .success(let written) = write(change, future: future) else { return nil }
+    let event = written.after
     // All future ones cannot be brought back exactly. It was asked for that.
     guard !future else { return event }
-    history.undo.append(
-      .init(
-        name: change.name, before: [], after: [],
-        event: EventChange(before: change.before, after: event)))
+    // With the event as it really was, so undo only takes back what was changed here.
+    var step = change
+    (step.before, step.after) = (written.before, event)
+    history.undo.append(.init(name: change.name, before: [], after: [], event: step))
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
     return event
   }
 
   /// Changes Apple Calendar, then shows the result without waiting for it to be loaded again.
-  private func write(_ change: EventChange, future: Bool) -> Result<Appointment?, Error> {
+  /// Returns the event just before and after.
+  private func write(_ change: EventChange, future: Bool) -> Result<WrittenEvent, Error> {
     writes[.calendar, default: 0] += 1
     do {
       for event in [change.before, change.after].compactMap({ $0 })
       where !data.sync.includes(.calendar, event.calendarID) {
         throw CalendarFailure.notSynced
       }
-      var event: Appointment?
+      var written = WrittenEvent()
       if let after = change.after {
-        event = try service.save(after, from: change.before, future: future).identified()
+        written = try service.save(after, from: change.before, future: future)
       } else if let before = change.before {
-        try service.delete(before, future: future)
+        written.before = try service.delete(before, future: future)
       }
+      written.before = written.before?.identified()
+      written.after = written.after?.identified()
+      let event = written.after
       var copy = data
       copy.events.removeAll { $0.id == change.before?.id || $0.id == event?.id }
       if let event { copy.events.append(event) }
@@ -224,7 +262,7 @@ extension Store {
       // Others of a repeating event changed as well.
       let repeats = (change.before ?? change.after)?.details?.repeats ?? event?.details?.repeats
       if future || repeats != nil { reloadEvents() }
-      return .success(event)
+      return .success(written)
     } catch {
       errorMessage = error.localizedDescription
       reloadEvents()
@@ -236,25 +274,39 @@ extension Store {
     Task { if let error = await loadEvents() { errorMessage = error.localizedDescription } }
   }
 
-  /// Reverses or repeats a change. Returns it with the events as they are now, or nil if that was
-  /// not possible.
-  func swap(_ change: EventChange, undoing: Bool) -> EventChange? {
-    let (from, to) = undoing ? (change.after, change.before) : (change.before, change.after)
-    // One that did not repeat before was the start of all the others.
-    let isSeries = from?.details?.repeats != nil && to?.details?.repeats == nil
-    let wasSingle = undoing ? change.before?.details?.repeats == nil : true
-    guard
-      case .success(let event) = write(
-        EventChange(before: from, after: to), future: isSeries && wasSingle)
-    else { return nil }
+  enum Swap {
+    /// The step with the events as they are now.
+    case done(EventChange)
+    /// The event is gone or was moved elsewhere, so this can never work.
+    case impossible
+    /// It may work later.
+    case failed
+  }
+  /// Reverses or repeats a change.
+  func swap(_ change: EventChange, undoing: Bool) -> Swap {
+    let from = undoing ? change.after : change.before
+    var to = undoing ? change.before : change.after
+    // One time of a series comes back on its own, as the others are still there.
+    if !change.setsRepeat, to != nil {
+      var details = to?.details ?? EventDetails()
+      details.repeats = from?.details?.repeats
+      to?.details = details == EventDetails() ? nil : details
+    }
+    let isSeries = change.setsRepeat && from?.details?.repeats != nil
+    let written: WrittenEvent
+    switch write(EventChange(before: from, after: to), future: isSeries) {
+    case .success(let result): written = result
+    case .failure(let error): return error is CalendarFailure ? .impossible : .failed
+    }
     // An event that comes back is a new one for Apple Calendar.
-    if from == nil, let to, let event {
+    if from == nil, let to, let event = written.after {
       Self.follow(&history.undo, \.after, \.before, from: to, to: event)
       Self.follow(&history.redo, \.before, \.after, from: to, to: event)
     }
-    return undoing
-      ? EventChange(before: event, after: change.after)
-      : EventChange(before: change.before, after: event)
+    var next = change
+    (next.before, next.after) =
+      undoing ? (written.after, written.before) : (written.before, written.after)
+    return .done(next)
   }
   /// Lets earlier or later steps of the same event find it under its new ID. `near` is the side of
   /// a step that comes first on the way.

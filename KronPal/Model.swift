@@ -108,6 +108,10 @@ nonisolated struct EventDetails: Codable, Equatable {
   var repeats: EventRepeat?
   /// When Apple Calendar notifies on all devices, in minutes before the start.
   var alerts: [Int]?
+  /// Alerts KronPal does not show, so that an event can come back with them: minutes after the start,
+  /// and exact times.
+  var lateAlerts: [Int]?
+  var alertDates: [Date]?
   var hasGuests: Bool?
 }
 nonisolated struct Note: Codable, Identifiable, Equatable {
