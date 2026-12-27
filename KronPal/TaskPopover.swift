@@ -162,6 +162,13 @@ extension Store {
     case button
   }
   var draft: TaskDraft?
+  /// Set instead of `draft` while an event is edited.
+  var event: EventDraft?
+  var isOpen: Bool { draft != nil || event != nil }
+  /// What the new event was before, as a task has more to it, such as its tags.
+  @ObservationIgnored private var switched: TaskDraft?
+  /// Whether a new task can become an event.
+  @ObservationIgnored var offersEvents = false
   private(set) var anchor: Anchor?
   /// The time block whose popover is open. Its changes are saved right away.
   private(set) var openBlock: Anchor?
@@ -186,6 +193,30 @@ extension Store {
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  func open(_ new: EventDraft, at place: Anchor, in store: Store) {
+    close(in: store)
+    deselect()
+    event = new
+    anchor = place
+    openings += 1
+    if case .block(let id, _) = place { selected = id }
+  }
+  /// Keeps what was typed, and the time.
+  func makeEvent(in store: Store) {
+    guard let old = draft else { return }
+    var new = EventDraft(start: old.start, length: old.length, in: store)
+    (new.title, new.notes) = (old.title, old.notes)
+    (draft, event, switched) = (nil, new, old)
+  }
+  func makeTask() {
+    guard let old = event else { return }
+    var new = switched ?? TaskDraft(start: old.start)
+    (new.start, new.title, new.notes) = (old.start, old.title, old.notes)
+    // The estimate follows, unless it was different on purpose.
+    new.length = old.length
+    new.scheduled = true
+    (draft, event, switched) = (new, nil, nil)
+  }
   func showBlock(_ id: UUID, on day: Date, in store: Store) {
     close(in: store)
     selected = id
@@ -198,6 +229,17 @@ extension Store {
       openBlock = nil
       noteClosed()
     }
+    switched = nil
+    if let old = event {
+      event = nil
+      anchor = nil
+      noteClosed()
+      guard save else { return }
+      let saved = store.save(old)
+      // A new time comes with a new ID.
+      if old.original == nil || selected == old.original?.id { selected = saved?.id ?? selected }
+      return
+    }
     guard let old = draft else { return }
     var new = false
     if case .slot = anchor { new = true }
@@ -208,7 +250,7 @@ extension Store {
     if new { create(old, in: store) } else { old.save(in: store) }
   }
   /// Escape drops what was changed about a task, but keeps a new one that has a name.
-  func escape(in store: Store) { close(in: store, save: draft?.taskID == nil) }
+  func escape(in store: Store) { close(in: store, save: draft?.taskID == nil && event?.original == nil) }
   /// Deletes a task and closes its popover. What was typed there comes back with undo.
   func delete(_ task: WorkItem, in store: Store) {
     close(in: store)
@@ -271,7 +313,7 @@ private struct TaskPopoverAnchor: ViewModifier {
         get: { editor.anchor == place },
         set: { if !$0 && editor.anchor == place { editor.close(in: store) } }), arrowEdge: edge
     ) {
-      TaskPopover(place: place, draft: editor.draft ?? TaskDraft(start: store.minute))
+      EditorPopover(place: place, isEvent: editor.event != nil)
         .environment(store).environment(editor)
     }
   }
@@ -317,6 +359,7 @@ struct TaskPopover: View {
     let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
     let ticked = task.map(store.ticked) == true
     VStack(alignment: .leading, spacing: 10) {
+      if task == nil { EntryKind() }
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
         VStack(alignment: .leading, spacing: 10) {
@@ -590,7 +633,7 @@ private struct TimeOptionButton: View {
   }
 }
 
-/// Calendar events belong to Apple Calendar, so they can be read here but not changed.
+/// An event that cannot be changed here, because it has guests or its calendar is read-only.
 struct EventPopover: View {
   @Environment(Store.self) var store
   let event: Appointment
@@ -612,14 +655,35 @@ struct EventPopover: View {
         if !event.allDay, store.leaveTime(event) < event.start {
           Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
         }
+        if let repeats = event.details?.repeats { Text(repeats.name).foregroundStyle(.secondary) }
       }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 10)
         .modifier(PopoverCard())
+      if let call = event.call { CallButton(url: call) }
+      if event.details?.location != nil || event.details?.notes != nil {
+        VStack(alignment: .leading, spacing: 6) {
+          if let location = event.details?.location { Text(location).lineLimit(3) }
+          if let notes = event.details?.notes {
+            Text(notes).foregroundStyle(.secondary).lineLimit(8)
+          }
+        }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 10).modifier(PopoverCard())
+      }
       if event.externalID != nil {
         Text(
           "From \(store.source(event.calendarID).map { "“\($0.title)” in " } ?? "")Apple Calendar. "
-            + "Change it there and it updates here."
+            + (event.details?.hasGuests == true
+              ? "It has guests, so change it or reply there." : "It cannot be changed here.")
         )
           .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        #if os(macOS)
+          Button("Open Apple Calendar") {
+            guard
+              let app = NSWorkspace.shared.urlForApplication(
+                withBundleIdentifier: "com.apple.iCal")
+            else { return }
+            NSWorkspace.shared.openApplication(at: app, configuration: .init())
+          }
+        #endif
       }
     }.font(.system(size: 13)).padding(14).frame(width: 300)
   }

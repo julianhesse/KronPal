@@ -176,9 +176,27 @@ nonisolated struct Appointment: Codable, Identifiable, Equatable {
   var end: Date { start.addingTimeInterval(Double(duration) * 60) }
 }
 /// What else is known about an event from Apple Calendar.
+nonisolated enum EventAvailability: String, Codable { case tentative, unavailable }
 nonisolated struct EventDetails: Codable, Equatable {
   /// Marked as free in Apple Calendar, such as a birthday or a holiday.
   var isFree: Bool?
+  /// Neither free nor simply busy.
+  var availability: EventAvailability?
+  /// Where the time of the event belongs. Nil for all-day events and those that have the same time of
+  /// day everywhere.
+  var timeZone: String?
+  var location: String?
+  var notes: String?
+  /// The link in its own field of Apple Calendar.
+  var link: String?
+  var repeats: EventRepeat?
+  /// When Apple Calendar notifies on all devices, in minutes before the start.
+  var alerts: [Int]?
+  /// Alerts KronPal does not show, so that an event can come back with them: minutes after the start,
+  /// and exact times.
+  var lateAlerts: [Int]?
+  var alertDates: [Date]?
+  var hasGuests: Bool?
 }
 nonisolated struct Note: Codable, Identifiable, Equatable {
   var id = UUID()
@@ -414,6 +432,10 @@ private struct TaskIndex {
   /// Counts loads from Apple's apps and changes made there from here, to notice outdated answers.
   @ObservationIgnored var loads: [SyncKind: Int] = [:]
   @ObservationIgnored var writes: [SyncKind: Int] = [:]
+  /// A change to a repeating event, waiting for which ones are meant.
+  var eventQuestion: EventChange?
+  /// An undo that would remove the later times of a repeating event, until the user agrees.
+  var seriesUndo: EventChange?
   var lastCompleted: WorkItem?
   /// Where Focus looks for tasks. Nil until something was started or picked there.
   var focusPlace: FocusPlace?

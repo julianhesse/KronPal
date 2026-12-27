@@ -12,6 +12,10 @@ nonisolated struct SyncSource: Codable, Identifiable, Equatable {
   var account: String
   /// Its color in Apple's app as 0xRRGGBB.
   var color: Int
+  /// Whether events can be added and changed. Nil before the first sync that knew.
+  var isWritable: Bool?
+  /// Where Apple Calendar puts new events.
+  var isDefault: Bool?
 }
 nonisolated struct SyncSettings: Codable, Equatable {
   var enabled: Set<SyncKind> = []
@@ -209,6 +213,10 @@ extension Store {
       if writes[kind] == before { return result }
     }
   }
+  func loadEvents() async -> Error? {
+    guard connected(.calendar) else { return nil }
+    return await sync(.calendar, connecting: false)
+  }
   private func sync(_ kind: SyncKind, connecting: Bool) async -> Error? {
     do {
       switch kind {
@@ -254,9 +262,7 @@ extension Store {
         "event:\(event.calendarID ?? ""):\(event.externalID ?? ""):"
         + "\(DateFormat.milliseconds(event.start))"
       seen[name, default: 0] += 1
-      var copy = event
-      copy.id = UUID(stable: name + ":\(seen[name]!)")
-      return copy
+      return event.identified(seen[name]!)
     }
   }
   /// Returns the title of a task whose completion Apple Reminders still does not accept.

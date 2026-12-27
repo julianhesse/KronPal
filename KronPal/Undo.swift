@@ -20,10 +20,12 @@ struct UndoHistory {
     var newHabits: [Habit] = []
     var oldEntries: [HabitEntry] = []
     var newEntries: [HabitEntry] = []
+    /// A change in Apple Calendar. Such a step has nothing else.
+    var event: EventChange?
     /// When projects and groups were archived, only those that changed.
     var oldArchive: [UUID: Date] = [:]
     var newArchive: [UUID: Date] = [:]
-    /// Steps change either time or everything else.
+    /// Steps change either time, an event or everything else.
     var isTime: Bool { !oldTime.isEmpty || !newTime.isEmpty }
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
@@ -117,9 +119,24 @@ extension Store {
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
   }
-  func undo() {
+  /// Asks first when later times of a repeating event would go, unless `agreed`.
+  func undo(agreed: Bool = false) {
     finishDetails()
-    guard let step = history.undo.popLast() else { return }
+    if !agreed, let change = history.undo.last?.event, change.endsSeriesOnUndo {
+      seriesUndo = change
+      return
+    }
+    guard var step = history.undo.popLast() else { return }
+    if let event = step.event {
+      switch swap(event, undoing: true) {
+      case .done(let now):
+        step.event = now
+        history.redo.append(step)
+      case .failed: history.undo.append(step)
+      case .impossible: break
+      }
+      return
+    }
     if step.isTime {
       if replaceTime(step.newTime, with: step.oldTime) { history.redo.append(step) }
       return
@@ -139,7 +156,17 @@ extension Store {
   }
   func redo() {
     finishDetails()
-    guard let step = history.redo.popLast() else { return }
+    guard var step = history.redo.popLast() else { return }
+    if let event = step.event {
+      switch swap(event, undoing: false) {
+      case .done(let now):
+        step.event = now
+        history.undo.append(step)
+      case .failed: history.redo.append(step)
+      case .impossible: break
+      }
+      return
+    }
     if step.isTime {
       if replaceTime(step.oldTime, with: step.newTime) { history.undo.append(step) }
       return

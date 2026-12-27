@@ -66,7 +66,7 @@
         "ENABLE_USER_SELECTED_FILES": "readwrite",
         "GENERATE_INFOPLIST_FILE": "YES",
         "INFOPLIST_FILE": "KronPal-Info.plist",
-        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Show your events alongside planned tasks.",
+        "INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription": "Show your events alongside planned tasks, and save the ones you add or change.",
         "INFOPLIST_KEY_NSRemindersFullAccessUsageDescription": "Show reminders and sync completion.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]": "YES",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphonesimulator*]": "YES",

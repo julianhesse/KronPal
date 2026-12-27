@@ -94,6 +94,10 @@ struct HourGrid: View {
           (drag.draft, drag.preview) = (nil, nil)
           editor.create(draft, in: store)
         }
+        if let event = drag.event {
+          (drag.event, drag.preview) = (nil, nil)
+          store.save(event)
+        }
       }
       strip.onSettle = { day in
         let date = date(day)
@@ -158,6 +162,7 @@ private struct StripOffset: ViewModifier {
 
 private struct DayHeading: View {
   @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
   let date: Date
   let rowHeight: CGFloat
 
@@ -167,7 +172,18 @@ private struct DayHeading: View {
       ScrollView {
         VStack(spacing: 2) {
           ForEach(store.agenda(on: date).filter(\.allDay)) { item in
-            if case .event(let event) = item { EventButton(event: event) { block(item) } }
+            if case .event(let event) = item {
+              if store.canEdit(event) {
+                let place = TaskEditor.Anchor.block(event.id, date)
+                Button {
+                  editor.open(EventDraft(event), at: place, in: store)
+                } label: {
+                  block(item).contentShape(Rectangle())
+                }.buttonStyle(.plain).taskPopover(place)
+              } else {
+                EventButton(event: event) { block(item) }
+              }
+            }
           }
         }.padding(.horizontal, 3)
       }.scrollBounceBehavior(.basedOnSize).frame(height: rowHeight)
@@ -305,7 +321,7 @@ private struct DayColumn: View {
     DragGesture(minimumDistance: 0).onChanged { value in
       if selection == nil && !ignoring {
         editor.deselect()
-        ignoring = editor.justClosed || editor.draft != nil
+        ignoring = editor.justClosed || editor.isOpen
       }
       guard !ignoring else { return }
       let next = SlotSelection(from: value.startLocation.y, to: value.location.y, hour: hour)
@@ -331,14 +347,17 @@ private struct DayColumn: View {
 
   /// Shows the range while dragging, then the unsaved task while its popover is open.
   @ViewBuilder private func ghost(_ width: CGFloat, column: CGFloat) -> some View {
-    if editor.anchor == .slot(date), let draft = editor.draft {
+    if editor.anchor == .slot(date),
+      let draft = editor.draft.map({ ($0.start, $0.length) })
+        ?? editor.event.map({ ($0.start, $0.length) })
+    {
       // The popover has its own fixed spot, so it stays open when the task gets another day or
       // loses its time.
-      let parts = store.calendar.dateComponents([.hour, .minute], from: draft.start)
+      let parts = store.calendar.dateComponents([.hour, .minute], from: draft.0)
       let top = hour * (CGFloat(parts.hour ?? 0) + CGFloat(parts.minute ?? 0) / 60)
       Color.clear.frame(
         width: max(1, width),
-        height: max(14, min(CGFloat(draft.length) / 60 * hour, 24 * hour - top))
+        height: max(14, min(CGFloat(draft.1) / 60 * hour, 24 * hour - top))
       )
       .allowsHitTesting(false).taskPopover(.slot(date)).offset(x: 3, y: top)
     }
@@ -347,24 +366,22 @@ private struct DayColumn: View {
         "New task", from: time(selection.start),
         to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: Hue.blue.tone,
         width: width)
-    } else if let draft = newTask, draft.scheduled,
-      store.calendar.isDate(draft.start, inSameDayAs: date)
-    {
+    } else if let draft = newEntry, store.calendar.isDate(draft.start, inSameDayAs: date) {
       let top = y(draft.start)
       let height = max(14, y(draft.end) - top - 2)
       let item = WorkItem(
-        id: BlockDrag.newTask, title: draft.name, start: draft.start, duration: draft.length,
+        id: BlockDrag.newTask, title: draft.title, start: draft.start, duration: draft.length,
         touched: draft.start)
       shape(
-        title(draft), from: draft.start, to: draft.end, hue: store.color(draft), width: width
+        draft.title, from: draft.start, to: draft.end, hue: draft.hue, width: width
       )
       .opacity(drag.preview?.task == BlockDrag.newTask ? 0.35 : 1)
       .overlay {
         handles(
           item, active: true, top: top, height: height, column: column,
           press: {
-            guard let draft = editor.draft else { return false }
-            drag.draft = draft
+            guard editor.isOpen else { return false }
+            (drag.draft, drag.event) = (editor.draft, editor.event)
             editor.close(in: store, save: false)
             return true
           }, drop: dropNew
@@ -372,16 +389,31 @@ private struct DayColumn: View {
       }
     }
   }
-  /// The unsaved task on the calendar, also while it is dragged and its popover is closed.
-  private var newTask: TaskDraft? {
-    if let draft = drag.draft { return draft }
-    if case .slot = editor.anchor { return editor.draft }
+  private struct Entry {
+    let title: String, start: Date, length: Int, hue: Tone
+    var end: Date { start.addingTimeInterval(Double(length) * 60) }
+  }
+  /// The unsaved task or event on the calendar, also while it is dragged and its popover is closed.
+  private var newEntry: Entry? {
+    var isNew = false
+    if case .slot = editor.anchor { isNew = true }
+    if let draft = drag.draft ?? (isNew ? editor.draft : nil), draft.scheduled {
+      return Entry(
+        title: draft.name.isEmpty ? "New task" : draft.name, start: draft.start,
+        length: draft.length, hue: store.color(draft))
+    }
+    if let event = drag.event ?? (isNew ? editor.event : nil), !event.allDay {
+      return Entry(
+        title: event.name.isEmpty ? "New event" : event.name, start: event.start,
+        length: event.length,
+        hue: store.source(event.calendarID).map(store.tone) ?? Hue.purple.tone)
+    }
     return nil
   }
-  private func title(_ draft: TaskDraft) -> String { draft.name.isEmpty ? "New task" : draft.name }
   /// Title and color of the task in a preview.
   private func look(_ id: UUID) -> (String, Tone)? {
-    if id == BlockDrag.newTask { return drag.draft.map { (title($0), store.color($0)) } }
+    if id == BlockDrag.newTask { return newEntry.map { ($0.title, $0.hue) } }
+    if let event = store.event(id) { return (event.title, store.color(event)) }
     if let item = drag.planned { return store.look(item) }
     if let block = store.block(id) { return (store.data.name(of: block), store.color(block)) }
     return store.task(id).map { ($0.title, store.color($0)) }
@@ -461,7 +493,43 @@ private struct DayColumn: View {
       .accessibilityAction(named: store.ticked(task) ? "Reopen" : "Complete", toggle)
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
-      EventButton(event: event) { label }.opacity(event.isFree ? 0.6 : 1).help(item.label + " · " + range)
+      if store.canEdit(event) {
+        let place = TaskEditor.Anchor.block(event.id, date)
+        let stand = WorkItem(
+          id: event.id, title: event.title, start: event.start, duration: event.duration,
+          touched: event.start)
+        let selected = editor.selected == event.id
+        let open = { editor.open(EventDraft(event), at: place, in: store) }
+        label.overlay {
+          if selected {
+            RoundedRectangle(cornerRadius: 7)
+              .strokeBorder(store.color(event).ink, lineWidth: 1.5)
+          }
+        }
+        .opacity(drag.preview?.task == event.id ? 0.35 : event.isFree ? 0.6 : 1)
+        .overlay {
+          handles(
+            stand, active: selected, top: top, height: height, column: column,
+            press: {
+              drag.followed = editor.event != nil
+              editor.close(in: store)
+              return drag.followed
+            }, drop: { drop(stand, at: $0) })
+        }
+        .gesture(change(stand, top: top, height: height, column: column) { _ in open() })
+        .contextMenu {
+          Button("Delete", role: .destructive) {
+            editor.close(in: store, save: false)
+            store.delete(event)
+          }
+        }
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
+        .help(item.label + " · " + range).taskPopover(place)
+      } else {
+        EventButton(event: event) { label }.opacity(event.isFree ? 0.6 : 1)
+          .help(item.label + " · " + range)
+      }
     case .block(let block, let name):
       // Moves and resizes like a task.
       let stand = WorkItem(
@@ -604,6 +672,11 @@ private struct DayColumn: View {
         $0.duration = result.length
       }
     }
+    if let result, let event = store.event(task.id) {
+      let moved = store.move(event, to: result.start, length: result.length)
+      if editor.selected == event.id, let moved { editor.select(moved.id) }
+      return
+    }
     // The task may have been edited or synced while it was being dragged.
     guard let result, let latest = store.task(task.id) else { return }
     var draft = TaskDraft(latest, store: store)
@@ -613,6 +686,16 @@ private struct DayColumn: View {
   }
   /// Goes on editing the new task at its new time. A click without a drag finishes it.
   private func dropNew(at result: BlockDrag.Preview?) {
+    if var event = drag.event {
+      let moved = drag.preview != nil
+      (drag.event, drag.preview) = (nil, nil)
+      guard moved else {
+        if let saved = store.save(event) { editor.select(saved.id) }
+        return
+      }
+      if let result { (event.start, event.length) = (result.start, result.length) }
+      return editor.open(event, at: .slot(store.day(0, from: event.start)), in: store)
+    }
     guard var draft = drag.draft else { return }
     let moved = drag.preview != nil
     (drag.draft, drag.preview) = (nil, nil)
