@@ -212,8 +212,8 @@ extension Store {
     guard let old = event else { return }
     var new = switched ?? TaskDraft(start: old.start)
     (new.start, new.title, new.notes) = (old.start, old.title, old.notes)
+    // The estimate follows, unless it was different on purpose.
     new.length = old.length
-    new.estimate = String(old.length)
     new.scheduled = true
     (draft, event, switched) = (new, nil, nil)
   }

@@ -404,6 +404,10 @@ import XCTest
     XCTAssertEqual(editor.draft?.length, 45)
     XCTAssertEqual(editor.draft?.notes, "Ask about the date")
     XCTAssertEqual(editor.draft?.tags, ["phone"])
+    editor.draft?.estimate = "90"
+    editor.makeEvent(in: store)
+    editor.makeTask()
+    XCTAssertEqual(editor.draft?.estimate, "90")
     editor.makeEvent(in: store)
     editor.escape(in: store)
     XCTAssertEqual(fake.events.map(\.title), ["Call"])
