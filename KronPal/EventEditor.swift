@@ -187,7 +187,7 @@ struct CallButton: View {
   }
 }
 
-/// Asks which times of a repeating event a change is for.
+/// Asks which times of a repeating event a change is for, and before undo removes them.
 struct EventQuestion: ViewModifier {
   @Environment(Store.self) private var store
   func body(content: Content) -> some View {
@@ -210,6 +210,22 @@ struct EventQuestion: ViewModifier {
       Text(
         "“\(change.before?.title ?? "")” repeats. A change to all future events includes this one "
           + "and cannot be undone.")
+    }
+    .confirmationDialog(
+      "Undo a repeating event?",
+      isPresented: Binding(
+        get: { store.seriesUndo != nil }, set: { if !$0 { store.seriesUndo = nil } }),
+      presenting: store.seriesUndo
+    ) { change in
+      Button(
+        change.before == nil ? "Delete all its events" : "Delete all later events",
+        role: .destructive
+      ) { store.confirmSeriesUndo() }
+      Button("Cancel", role: .cancel) { store.seriesUndo = nil }
+    } message: { change in
+      Text(
+        "This also deletes later events of “\(change.after?.title ?? "")” that you changed in Apple "
+          + "Calendar.")
     }
   }
 }

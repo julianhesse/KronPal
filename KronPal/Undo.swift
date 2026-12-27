@@ -98,7 +98,12 @@ extension Store {
     history.redo = []
     return result
   }
-  func undo() {
+  /// Asks first when later times of a repeating event would go, unless `agreed`.
+  func undo(agreed: Bool = false) {
+    if !agreed, let change = history.undo.last?.event, change.endsSeriesOnUndo {
+      seriesUndo = change
+      return
+    }
     guard var step = history.undo.popLast() else { return }
     if let event = step.event {
       switch swap(event, undoing: true) {

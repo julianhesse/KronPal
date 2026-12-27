@@ -153,9 +153,31 @@ import XCTest
     draft.repeats = .week
     store.save(draft)
     XCTAssertNil(store.eventQuestion)
+    // A later time may have been edited in Apple Calendar.
     store.undo()
+    XCTAssertEqual(fake.events.count, 1, "Nothing happens before the answer")
+    XCTAssertNotNil(store.seriesUndo)
+    store.seriesUndo = nil
+    XCTAssertTrue(store.canUndo)
+    store.undo()
+    store.confirmSeriesUndo()
     XCTAssertTrue(fake.events.isEmpty)
     XCTAssertEqual(fake.futureChanges, 1)
+    XCTAssertTrue(store.canRedo)
+  }
+
+  func testUndoingARepeatRuleAsksFirst() async {
+    let store = await make()
+    var draft = EventDraft(await add("Rent", store))
+    draft.repeats = .month
+    store.save(draft)
+    store.undo()
+    XCTAssertEqual(fake.events[0].details?.repeats, .month)
+    store.confirmSeriesUndo()
+    XCTAssertNil(fake.events[0].details?.repeats)
+    store.redo()
+    XCTAssertEqual(fake.events[0].details?.repeats, .month)
+    XCTAssertNil(store.seriesUndo)
   }
 
   /// The rest of a series is still there, so one time of it must not become a second series.

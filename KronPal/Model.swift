@@ -336,6 +336,8 @@ private struct TaskIndex {
   @ObservationIgnored var writes: [SyncKind: Int] = [:]
   /// A change to a repeating event, waiting for which ones are meant.
   var eventQuestion: EventChange?
+  /// An undo that would remove the later times of a repeating event, until the user agrees.
+  var seriesUndo: EventChange?
   var lastCompleted: WorkItem?
   /// Where Focus looks for tasks. Nil until something was started or picked there.
   var focusPlace: FocusPlace?

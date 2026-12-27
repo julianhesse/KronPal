@@ -140,6 +140,9 @@ struct EventChange: Equatable {
     setsRepeat = after?.details?.repeats != nil && before?.details?.repeats == nil
   }
 
+  /// Later times may have been edited in Apple Calendar since, which cannot be checked reliably.
+  var endsSeriesOnUndo: Bool { setsRepeat && after?.details?.repeats != nil }
+
   var name: String {
     guard let before else { return "New Event" }
     guard let after else { return "Delete Event" }
@@ -280,6 +283,12 @@ extension Store {
     guard let change = eventQuestion else { return }
     eventQuestion = nil
     perform(change, future: future)
+  }
+  /// The user agreed to remove the later times of a repeating event.
+  func confirmSeriesUndo() {
+    guard let change = seriesUndo else { return }
+    seriesUndo = nil
+    if history.undo.last?.event == change { undo(agreed: true) }
   }
   @discardableResult private func perform(_ change: EventChange, future: Bool = false)
     -> Appointment?
