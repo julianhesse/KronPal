@@ -37,7 +37,8 @@ nonisolated struct Table {
   var ordered = false
   /// Fields only make sense together, so the newest version of the row wins as a whole.
   var whole = false
-  /// Never gets smaller when merging, whatever is newer.
+  /// Never gets smaller when merging, whatever is newer. Only rows marked as `edited` can, and they
+  /// win over all that are not.
   var growing: String?
 
   /// Everything two devices exchange.
@@ -111,6 +112,7 @@ nonisolated enum Schema {
     columns: [
       Column(name: "task_id", kind: .text), Column(name: "day", kind: .text),
       Column(name: "started_at", kind: .text), Column(name: "seconds", kind: .real),
+      Column(name: "countdown_id", kind: .text), Column(name: "edited", kind: .bool),
     ], whole: true, growing: "seconds")
   static let timer = Table(
     name: "timer",
@@ -118,7 +120,7 @@ nonisolated enum Schema {
       Column(name: "task_id", kind: .text), Column(name: "step_id", kind: .text),
       Column(name: "planned_seconds", kind: .real), Column(name: "elapsed_seconds", kind: .real),
       Column(name: "running_since", kind: .text), Column(name: "away_since", kind: .text),
-      Column(name: "device_id", kind: .text),
+      Column(name: "device_id", kind: .text), Column(name: "countdown_id", kind: .text),
     ], whole: true)
   static let setting = Table(name: "setting", columns: [Column(name: "value", kind: .text)])
   static let dismissed = Table(name: "dismissed_day", columns: [])

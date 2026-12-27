@@ -485,6 +485,165 @@ import XCTest
     XCTAssertEqual(again.store.elapsed, 0)
     XCTAssertNil(again.store.storageError)
   }
+  /// Changes the length of the newest entry.
+  private func cut(_ device: Device, to seconds: Double) throws {
+    var log = device.store.data.log
+    let old = try XCTUnwrap(log.popLast())
+    var new = old
+    new.seconds = seconds
+    new.edited = true
+    XCTAssertNotNil(device.store.replaceTime([old], with: [new]))
+  }
+  func testCorrectedTimeIsNotLoggedAgainElsewhere() throws {
+    for isDeleted in [false, true] {
+      for logsFirst in [false, true] {
+        let name = "\(isDeleted)\(logsFirst)"
+        let (a, b) = (device("a" + name), device("b" + name))
+        let write = a.store.addTask("Write")
+        a.store.start(write)
+        try sync(a, b)
+        a.date += 180
+        b.date += 180
+        b.store.pause()
+        if isDeleted { b.store.deleteTime(b.store.data.log[0].id) } else { try cut(b, to: 60) }
+        if logsFirst {
+          // Does not know about the correction yet, and is later.
+          a.date += 120
+          a.store.pause()
+        }
+        try sync(a, b)
+        try sync(a, b)
+        XCTAssertEqual(a.rows, b.rows, name)
+        for device in [a, b] {
+          XCTAssertEqual(device.store.invested(write.id), isDeleted ? 0 : 60, name)
+          XCTAssertEqual(try device.database.load().log.count, isDeleted ? 0 : 1, name)
+        }
+      }
+    }
+  }
+  func testCorrectionElsewhereAlsoCorrectsTheCountdown() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write", estimate: 30)
+    let read = a.store.addTask("Read")
+    a.store.start(write)
+    a.date += 580
+    a.store.pause()
+    try sync(a, b)
+    b.date += 600
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 0)
+    XCTAssertEqual(b.store.elapsed, 0)
+    b.store.undo()
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 580)
+    // Also one that was left for another task here.
+    a.date += 600
+    b.date += 600
+    a.store.start(read)
+    XCTAssertEqual(a.store.data.left[write.id]?.elapsed, 580)
+    try sync(a, b)
+    try cut(b, to: 500)
+    try sync(a, b)
+    a.store.start(write)
+    XCTAssertEqual(a.store.elapsed, 500)
+  }
+  func testCorrectingAnEarlierCountdownLeavesTheNewOneAlone() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 180
+    a.store.pause()
+    try sync(a, b)
+    b.date += 200
+    b.store.toggleDone(write)
+    b.store.toggleDone(try XCTUnwrap(b.store.task(write.id)))
+    b.store.start(try XCTUnwrap(b.store.task(write.id)))
+    b.date += 60
+    a.date += 80
+    b.store.pause()
+    try sync(a, b)
+    XCTAssertEqual(a.store.elapsed, 60)
+    a.store.deleteTime(try XCTUnwrap(a.store.data.log.first { $0.seconds > 100 }).id)
+    XCTAssertEqual(a.store.elapsed, 60)
+    a.store.undo()
+    XCTAssertEqual(a.store.elapsed, 60)
+    XCTAssertEqual(a.store.invested(write.id), 240)
+  }
+  func testUndoDoesNotOverrideCorrectionsElsewhere() throws {
+    let (a, b) = (device("a"), device("b"))
+    let write = a.store.addTask("Write")
+    let read = a.store.addTask("Read")
+    a.date += 7200
+    b.date += 7200
+    func addTime(_ store: Store) {
+      var draft = TimeDraft(now: store.now, calendar: store.calendar)
+      draft.taskID = write.id
+      XCTAssertTrue(store.saveTime(draft))
+    }
+    a.store.tick()
+    addTime(a.store)
+    try sync(a, b)
+    b.store.deleteTime(b.store.data.log[0].id)
+    try sync(a, b)
+    a.store.undo()
+    XCTAssertFalse(a.store.canRedo)
+    a.store.redo()
+    XCTAssertTrue(a.store.data.log.isEmpty)
+    // Moved to another task elsewhere, which keeps its ID.
+    addTime(a.store)
+    try sync(a, b)
+    let open = TimeDraft(a.store.data.log[0])
+    var draft = TimeDraft(b.store.data.log[0])
+    draft.taskID = read.id
+    XCTAssertTrue(b.store.saveTime(draft))
+    try sync(a, b)
+    XCTAssertNotNil(open.problem(in: a.store), "It is no longer what was opened")
+    a.store.undo()
+    XCTAssertEqual(a.store.invested(read.id), 1800)
+    XCTAssertEqual(a.store.data.log.count, 1)
+  }
+  func testRunningTimerFromBeforeCountdownsWereSaved() throws {
+    let a = device("a")
+    let write = a.store.addTask("Write")
+    a.store.start(write)
+    a.date += 120
+    a.store.quit()
+    a.database.close()
+    let sql = try SQLite(a.database.url.path)
+    try sql.run("ALTER TABLE time_entry DROP COLUMN countdown_id")
+    try sql.run("ALTER TABLE time_entry DROP COLUMN edited")
+    try sql.run("ALTER TABLE timer DROP COLUMN countdown_id")
+    sql.close()
+    let new = Device(a.database.url, a.date)
+    XCTAssertNil(new.store.storageError)
+    XCTAssertTrue(new.store.running)
+    new.date += 60
+    new.store.pause()
+    XCTAssertEqual(new.store.elapsed, 180)
+    XCTAssertEqual(new.store.invested(write.id), 180)
+    // Only time from now on is known to belong to the countdown.
+    for entry in new.store.data.log { new.store.deleteTime(entry.id) }
+    XCTAssertEqual(new.store.elapsed, 120)
+    new.store.undo()
+    XCTAssertEqual(new.store.elapsed, 180)
+  }
+  func testOverlapsEnteredByHandAreKept() throws {
+    let a = device("a")
+    let write = a.store.addTask("Write")
+    a.date += 7200
+    a.store.tick()
+    for minutes in [30.0, 20] {
+      var draft = TimeDraft(now: a.store.now, calendar: a.store.calendar)
+      draft.taskID = write.id
+      draft.setStart(draft.end - minutes * 60, calendar: a.store.calendar)
+      XCTAssertTrue(a.store.saveTime(draft))
+    }
+    XCTAssertEqual(a.store.invested(write.id), 3000)
+    a.store.data = try a.database.load()
+    XCTAssertEqual(a.store.invested(write.id), 3000)
+    XCTAssertEqual(a.store.data.log.map(\.seconds).sorted(), [1200, 1800])
+  }
   func testLoggedTimeCanArriveBeforeTheTimer() throws {
     let (a, b) = (device("a"), device("b"))
     let write = a.store.addTask("Write")

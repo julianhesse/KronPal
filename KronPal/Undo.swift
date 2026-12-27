@@ -23,11 +23,15 @@ struct UndoHistory {
     /// When projects and groups were archived, only those that changed.
     var oldArchive: [UUID: Date] = [:]
     var newArchive: [UUID: Date] = [:]
+    /// Steps change either time or everything else.
+    var isTime: Bool { !oldTime.isEmpty || !newTime.isEmpty }
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
     var oldTime: [Entry] = []
     var newTime: [Entry] = []
+    /// What the time changed in each countdown.
+    var timer: [UUID: Double] = [:]
   }
   var undo: [Step] = []
   var redo: [Step] = []
@@ -87,9 +91,15 @@ extension Store {
     history.redo = []
   }
   func undo() {
-    guard let step = history.undo.popLast() else { return }
+    guard var step = history.undo.popLast() else { return }
+    if step.isTime {
+      guard let timer = replaceTime(step.newTime, with: step.oldTime, takingBack: step.timer)
+      else { return }
+      step.timer = timer
+      history.redo.append(step)
+      return
+    }
     savingTogether {
-      replaceTime(step.newTime, with: step.oldTime)
       restore(step.oldArchive, from: step.newArchive)
       restore(step.before, from: step.after)
       restore(step.oldBlocks, from: step.newBlocks)
@@ -103,9 +113,15 @@ extension Store {
     history.redo.append(step)
   }
   func redo() {
-    guard let step = history.redo.popLast() else { return }
+    guard var step = history.redo.popLast() else { return }
+    if step.isTime {
+      guard let timer = replaceTime(step.oldTime, with: step.newTime, takingBack: step.timer)
+      else { return }
+      step.timer = timer
+      history.undo.append(step)
+      return
+    }
     savingTogether {
-      replaceTime(step.oldTime, with: step.newTime)
       if let current, step.checkedOff == current.id {
         checkpoint()
         data.session = nil

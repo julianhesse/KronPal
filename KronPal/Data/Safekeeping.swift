@@ -76,10 +76,13 @@ extension Store {
       if let key = next.tasks[i].reminderID, let list = lists[key] { next.tasks[i].listID = list }
     }
     next.unlinkLostReminders(Set(next.tasks.map(\.id)))
-    // Merging keeps the longer version of an entry, so a corrected one has to be a new entry.
+    // Merging prefers longer and edited versions of an entry, so another one has to be a new entry.
     let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     for i in next.log.indices {
-      if let old = logged[next.log[i].id], old.seconds > next.log[i].seconds {
+      if let old = logged[next.log[i].id],
+        old.seconds > next.log[i].seconds
+          || old.edited && !(next.log[i].edited && next.log[i].isSame(as: old))
+      {
         next.log[i].id = UUID()
       }
     }
@@ -123,9 +126,16 @@ extension Store {
       let old = data.session
       let timerChanged = try database.merge(records)
       var next = keepingDraft(try database.load())
+      // Countdowns left here follow corrections made elsewhere.
+      for (task, var timer) in next.left {
+        guard let id = timer.id else { continue }
+        timer.elapsed = max(
+          0, timer.elapsed + next.log.counted(in: id, of: task) - data.log.counted(in: id, of: task))
+        next.left[task] = timer
+      }
       var isLogging = false
       // The timer was started, paused or ended elsewhere. Keep the time from here up to then.
-      if let old, old.since != nil, ownsTimer,
+      if var old, old.since != nil, ownsTimer,
         next.session?.taskID != old.taskID
           // Saved times are rounded to milliseconds.
           || next.session?.since.map(DateFormat.milliseconds)
@@ -134,7 +144,7 @@ extension Store {
         var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
         // Finished before it was started here, so all of the time was spent afterwards.
         if !timerChanged, let since = old.since, let time = end, time <= since { end = nil }
-        next.add(entries(until: min(now, end ?? now)))
+        log(&old, in: &next, until: min(now, end ?? now))
         isLogging = true
       }
       data = next

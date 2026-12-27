@@ -110,6 +110,10 @@ nonisolated struct Entry: Codable, Equatable, Identifiable {
   var seconds: Double
   /// Nil for time logged before this was saved.
   var start: Date?
+  /// The countdown that logged it, so correcting it also corrects the timer. Nil when added by hand.
+  var countdownID: UUID?
+  /// Added or changed by hand, which wins over what any device logs by itself.
+  var edited = false
   var end: Date? { start?.addingTimeInterval(seconds) }
 }
 nonisolated extension Entry {
@@ -120,6 +124,8 @@ nonisolated extension Entry {
     day = try c.decode(Date.self, forKey: .day)
     seconds = try c.decode(Double.self, forKey: .seconds)
     start = try c.decodeIfPresent(Date.self, forKey: .start)
+    countdownID = try c.decodeIfPresent(UUID.self, forKey: .countdownID)
+    edited = try c.decodeIfPresent(Bool.self, forKey: .edited) ?? false
   }
 }
 nonisolated struct Session: Codable, Equatable {
@@ -135,9 +141,8 @@ nonisolated struct Session: Codable, Equatable {
   var stepID: UUID?
   /// The device it was started or resumed on. Only that one can tell whether the user was away.
   var device: String?
-  /// Entries that are part of `elapsed`, so correcting one also corrects the timer. Only known on the
-  /// device that logged them.
-  var logged: Set<UUID>?
+  /// Tells this countdown from earlier ones of the same task. Nil if it is from before this was saved.
+  var id: UUID? = UUID()
 }
 /// Where the countdown of a task was when the user switched to another one.
 nonisolated struct LeftTimer: Codable, Equatable {
@@ -145,7 +150,8 @@ nonisolated struct LeftTimer: Codable, Equatable {
   var elapsed: Double
   /// The estimate back then, as it can change in the meantime.
   var estimate: Int
-  var logged: Set<UUID>?
+  /// The same as in its session.
+  var id: UUID?
   /// A short look at a task does not count. It starts with its full time again.
   var isWorthKeeping: Bool { elapsed >= 300 && elapsed > planned / 4 }
 }
@@ -196,7 +202,7 @@ nonisolated extension Journal {
   mutating func add(_ entries: [Entry]) {
     for entry in entries {
       if let i = log.lastIndex(where: { $0.id == entry.id }) {
-        if entry.seconds > log[i].seconds { log[i] = entry }
+        if entry.seconds > log[i].seconds, !log[i].edited { log[i] = entry }
       } else {
         log.append(entry)
       }
@@ -385,9 +391,7 @@ private struct TaskIndex {
     let start = max(since, date)
     now = start
     var next = data
-    let new = entries()
-    next.add(new)
-    s.logged = (s.logged ?? []).union(new.map(\.id))
+    log(&s, in: &next)
     s.elapsed += start.timeIntervalSince(since)
     s.since = nil
     s.awaySince = start
@@ -480,7 +484,7 @@ private struct TaskIndex {
       if let current, let session = next.session {
         let timer = LeftTimer(
           planned: session.planned, elapsed: session.elapsed, estimate: current.estimate,
-          logged: session.logged)
+          id: session.id)
         next.left[current.id] = timer.isWorthKeeping ? timer : nil
       }
       var session = Session(
@@ -489,7 +493,7 @@ private struct TaskIndex {
       if let timer = next.left.removeValue(forKey: item.id) {
         session.planned = max(0, timer.planned + Double(item.estimate - timer.estimate) * 60)
         session.elapsed = timer.elapsed
-        session.logged = timer.logged
+        session.id = timer.id ?? session.id
       }
       next.session = session
       data = next
@@ -499,6 +503,17 @@ private struct TaskIndex {
     alarmMemory.silent = alarmMemory.silent.filter { $0.key.taskID != item.id || $0.key.isStart }
     // Going on with one whose time is over is an answer already.
     settleTimeUp()
+  }
+  /// Adds the time since then to the log, unless it was already deleted on another device.
+  func log(_ session: inout Session, in journal: inout Journal, until limit: Date? = nil) {
+    let id = session.id ?? UUID()
+    session.id = id
+    journal.add(
+      entries(until: limit).filter { database?.isDeleted($0) != true }.map {
+        var entry = $0
+        entry.countdownID = id
+        return entry
+      })
   }
   /// The time since the timer was started or last saved, split by day.
   func entries(until limit: Date? = nil) -> [Entry] {
@@ -512,7 +527,7 @@ private struct TaskIndex {
           // Two devices that log the same stretch create the same entry, so it counts once.
           id: UUID(stable: "time:\(s.taskID.uuidString):\(DateFormat.milliseconds(cursor))"),
           taskID: s.taskID, day: calendar.startOfDay(for: cursor),
-          seconds: end.timeIntervalSince(cursor), start: cursor))
+          seconds: end.timeIntervalSince(cursor), start: cursor, countdownID: s.id))
       cursor = end
     }
     return result
@@ -521,9 +536,7 @@ private struct TaskIndex {
     tick()
     guard var s = data.session, let since = s.since else { return }
     var next = data
-    let new = entries()
-    next.add(new)
-    s.logged = (s.logged ?? []).union(new.map(\.id))
+    log(&s, in: &next)
     s.elapsed += live
     s.since = pause ? nil : max(since, now)
     s.seen = now

@@ -39,7 +39,7 @@ import XCTest
     let again = try JSONDecoder().decode([Entry].self, from: JSONEncoder().encode(entries))
     XCTAssertEqual(again, entries)
     let session = Data(#"{"taskID":"\#(task)","planned":60,"elapsed":5}"#.utf8)
-    XCTAssertNil(try JSONDecoder().decode(Session.self, from: session).logged)
+    XCTAssertNil(try JSONDecoder().decode(Session.self, from: session).id)
   }
 
   func testTimePastMidnightCountsOnBothDays() throws {
@@ -206,6 +206,7 @@ import XCTest
     XCTAssertEqual(moved.seconds, 95)
     XCTAssertEqual(moved.day, at(12, 21, 0))
     XCTAssertNil(moved.start)
+    untimed = TimeDraft(moved)
     for text in ["", "0", "-5", "1.5", "99999999999999999"] {
       untimed.minutes = text
       XCTAssertNotNil(untimed.problem(in: store), text)

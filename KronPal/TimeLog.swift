@@ -143,6 +143,10 @@ struct TimeDraft: Equatable {
   /// Why it cannot be saved, nil when it can.
   func problem(in store: Store) -> String? {
     guard let taskID else { return "Choose a task." }
+    if let original, store.data.log.first(where: { $0.id == original.id })?.isSame(as: original) != true
+    {
+      return "This time was changed elsewhere. Close this and open it again."
+    }
     if taskID != original?.taskID, store.task(taskID) == nil {
       return "This task was deleted. Choose another one."
     }
@@ -165,8 +169,7 @@ struct TimeDraft: Equatable {
     guard let taskID else { return nil }
     var entry = original ?? Entry(taskID: taskID, day: start, seconds: 0)
     entry.taskID = taskID
-    // Syncing keeps the longer version of an entry, so a corrected one has to be a new entry.
-    if let original, original.seconds != seconds { entry.id = UUID() }
+    entry.edited = true
     entry.seconds = seconds
     if timed { entry.start = start }
     if start != opened[0] || original == nil { entry.day = calendar.startOfDay(for: start) }
@@ -229,7 +232,6 @@ extension Store {
       changeTime("Add Time", [], [new])
       return true
     }
-    // Time that is gone by now must not come back.
     if draft.changed, let old = data.log.first(where: { $0.id == original.id }) {
       changeTime("Edit Time", [old], [new])
     }
@@ -239,37 +241,62 @@ extension Store {
     if let old = data.log.first(where: { $0.id == id }) { changeTime("Delete Time", [old], []) }
   }
   private func changeTime(_ name: String, _ old: [Entry], _ new: [Entry]) {
-    replaceTime(old, with: new)
-    record(.init(name: name, oldTime: old, newTime: new))
+    guard let timer = replaceTime(old, with: new) else { return }
+    record(.init(name: name, oldTime: old, newTime: new, timer: timer))
   }
-  /// Also corrects the timer when the time is part of its countdown.
-  func replaceTime(_ old: [Entry], with new: [Entry]) {
-    guard !old.isEmpty || !new.isEmpty else { return }
-    let ids = Set(old.map(\.id))
-    // Changed or deleted elsewhere since, which wins over an older edit.
-    guard ids.isSubset(of: Set(data.log.map(\.id))) else { return }
-    /// Edited time stays part of the countdown. Deleted time is remembered, as undo can bring it back.
-    func correct(_ elapsed: inout Double, _ logged: inout Set<UUID>?, of task: UUID) {
-      guard var known = logged else { return }
-      if !known.isDisjoint(with: ids) { known.formUnion(new.map(\.id)) }
-      func counted(_ entries: [Entry]) -> Double {
-        entries.filter { known.contains($0.id) && $0.taskID == task }.reduce(0) { $0 + $1.seconds }
-      }
-      elapsed = max(0, elapsed + counted(new) - counted(old))
-      logged = known
+  /// Also corrects the countdown the time belongs to, and returns by how much. `takingBack` is what an
+  /// earlier change did to it. Nil if the time was changed elsewhere since, which wins.
+  func replaceTime(
+    _ old: [Entry], with new: [Entry], takingBack earlier: [UUID: Double] = [:]
+  ) -> [UUID: Double]? {
+    let ids = Set(old.map(\.id)).union(new.map(\.id))
+    let now = data.log.filter { ids.contains($0.id) }
+    guard now.count == old.count,
+      old.allSatisfy({ entry in now.contains { $0.id == entry.id && $0.isSame(as: entry) } })
+    else { return nil }
+    var applied: [UUID: Double] = [:]
+    func correct(_ elapsed: inout Double, _ id: UUID?, of task: UUID) {
+      guard let id else { return }
+      let change =
+        earlier[id].map { -$0 } ?? new.counted(in: id, of: task) - old.counted(in: id, of: task)
+      let corrected = max(0, elapsed + change)
+      if corrected != elapsed || change != 0 { applied[id] = corrected - elapsed }
+      elapsed = corrected
     }
     var copy = data
     if var session = copy.session {
-      correct(&session.elapsed, &session.logged, of: session.taskID)
+      correct(&session.elapsed, session.id, of: session.taskID)
       copy.session = session
     }
     for (task, var timer) in copy.left {
-      correct(&timer.elapsed, &timer.logged, of: task)
+      correct(&timer.elapsed, timer.id, of: task)
       copy.left[task] = timer
     }
-    let present = ids.union(new.map(\.id))
-    copy.log.removeAll { present.contains($0.id) }
-    copy.log += new
+    copy.log.removeAll { ids.contains($0.id) }
+    copy.log += new.map { entry in
+      // Taking back an edit is a correction too, so it has to win over the edit on other devices.
+      var entry = entry
+      if old.contains(where: { $0.id == entry.id }) { entry.edited = true }
+      return entry
+    }
     data = copy
+    return applied
+  }
+}
+nonisolated extension Entry {
+  /// Saved times are rounded to milliseconds.
+  func isSame(as other: Entry) -> Bool {
+    func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.01 }
+    guard taskID == other.taskID, day == other.day, near(seconds, other.seconds) else {
+      return false
+    }
+    guard let start, let theirs = other.start else { return start == other.start }
+    return near(start.timeIntervalSince(theirs), 0)
+  }
+}
+nonisolated extension [Entry] {
+  /// Seconds that are part of a countdown. Time moved to another task no longer is.
+  func counted(in countdown: UUID, of task: UUID) -> Double {
+    reduce(0) { $1.countdownID == countdown && $1.taskID == task ? $0 + $1.seconds : $0 }
   }
 }

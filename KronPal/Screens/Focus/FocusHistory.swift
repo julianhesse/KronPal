@@ -266,6 +266,7 @@ private struct TaskFinder: View {
 
   var body: some View {
     let tasks = store.findTasks(query)
+    let archive = store.data.archive
     VStack(alignment: .leading, spacing: 6) {
       TextField("Search tasks", text: $query).focused($writing)
         .onAppear { if !opensWithPopover { writing = true } }
@@ -281,6 +282,10 @@ private struct TaskFinder: View {
                 Circle().fill(store.color(task).ink).frame(width: 7, height: 7)
                 Text(task.title).foregroundStyle(task.done ? .secondary : .primary)
                 Spacer(minLength: 0)
+                if archive.contains(task) {
+                  Image(systemName: "archivebox").foregroundStyle(.secondary)
+                    .accessibilityLabel("Archived")
+                }
                 if task.id == selection { Image(systemName: "checkmark") }
               }.lineLimit(1).frame(height: 24).contentShape(Rectangle())
             }.buttonStyle(.plain).help(
