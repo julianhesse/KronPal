@@ -71,12 +71,32 @@ struct Note: Codable, Identifiable {
   var text: String
   var projectID: UUID?
 }
-struct Entry: Codable {
+/// Time spent on a task, from one run of the timer or added by hand.
+struct Entry: Codable, Identifiable, Equatable {
+  var id = UUID()
   var taskID: UUID
   var day: Date
   var seconds: Double
+  /// Unknown for time tracked before KronPal saved it. A run past midnight stays one entry.
+  var start: Date?
+  /// The focus session that wrote it, so that correcting it also corrects the timer.
+  var sessionID: UUID?
+  var end: Date? { start?.addingTimeInterval(seconds) }
+}
+extension Entry {
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+    taskID = try c.decode(UUID.self, forKey: .taskID)
+    day = try c.decode(Date.self, forKey: .day)
+    seconds = try c.decode(Double.self, forKey: .seconds)
+    start = try c.decodeIfPresent(Date.self, forKey: .start)
+    sessionID = try c.decodeIfPresent(UUID.self, forKey: .sessionID)
+  }
 }
 struct Session: Codable {
+  /// Missing in sessions saved by older versions.
+  var id: UUID? = UUID()
   var taskID: UUID
   var planned: Double
   var elapsed: Double = 0
@@ -146,14 +166,13 @@ struct AppClock {
 @Observable final class Store {
   var data: Journal {
     didSet {
-      logTotals = nil
       agendaCache = nil
       if !holdsSaving { save() }
     }
   }
-  /// Seconds per task and day, rebuilt after a change so views never scan the whole log.
   @ObservationIgnored var agendaCache: AgendaCache?
-  @ObservationIgnored private var logTotals: [UUID: [Date: Double]]?
+  /// Rebuilt when the log changes, so views never scan all of it.
+  @ObservationIgnored var timeLogCache: TimeLog?
   var screen: Screen = .overview
   private(set) var now: Date
   let calendar: Calendar
@@ -209,7 +228,7 @@ struct AppClock {
     let start = max(since, date)
     now = start
     var next = data
-    next.log += entries()
+    logLive(for: &s, in: &next)
     s.elapsed += start.timeIntervalSince(since)
     s.since = nil
     s.awaySince = start
@@ -279,24 +298,24 @@ struct AppClock {
       taskID: item.id, planned: Double(item.estimate) * 60, since: now, seen: now)
     update(item.id) { $0.touched = now }
   }
-  private func entries() -> [Entry] {
-    guard let s = data.session, var cursor = s.since else { return [] }
-    var result: [Entry] = []
-    while cursor < now {
-      let end = min(day(1, from: cursor), now)
-      result.append(
-        Entry(
-          taskID: s.taskID, day: calendar.startOfDay(for: cursor),
-          seconds: end.timeIntervalSince(cursor)))
-      cursor = end
-    }
-    return result
+  /// The time since the timer was last started, which is not in the log yet.
+  var liveEntry: Entry? {
+    guard let s = data.session, let since = s.since, since < now else { return nil }
+    return Entry(
+      taskID: s.taskID, day: calendar.startOfDay(for: since), seconds: now.timeIntervalSince(since),
+      start: since, sessionID: s.id)
+  }
+  private func logLive(for session: inout Session, in journal: inout Journal) {
+    guard var entry = liveEntry else { return }
+    session.id = session.id ?? UUID()
+    entry.sessionID = session.id
+    journal.log.append(entry)
   }
   func checkpoint(pause: Bool = false) {
     tick()
     guard var s = data.session, let since = s.since else { return }
     var next = data
-    next.log += entries()
+    logLive(for: &s, in: &next)
     s.elapsed += live
     s.since = pause ? nil : max(since, now)
     s.seen = now
@@ -321,23 +340,10 @@ struct AppClock {
   }
   func invested(_ id: UUID, on date: Date? = nil) -> Double {
     let day = date.map { calendar.startOfDay(for: $0) }
-    let days = totals()[id]
+    let days = timeLog.totals[id]
     let saved = day.map { days?[$0] ?? 0 } ?? days?.values.reduce(0, +) ?? 0
     guard data.session?.taskID == id else { return saved }
-    return entries().filter { day == nil || $0.day == day }.reduce(saved) { $0 + $1.seconds }
-  }
-  private func totals() -> [UUID: [Date: Double]] {
-    let log = data.log  // Read first so views keep observing the data when the cache is warm.
-    if let logTotals { return logTotals }
-    var starts: [Date: Date] = [:]
-    var result: [UUID: [Date: Double]] = [:]
-    for entry in log {
-      let day = starts[entry.day] ?? calendar.startOfDay(for: entry.day)
-      starts[entry.day] = day
-      result[entry.taskID, default: [:]][day, default: 0] += entry.seconds
-    }
-    logTotals = result
-    return result
+    return liveSlices.filter { day == nil || $0.day == day }.reduce(saved) { $0 + $1.seconds }
   }
   func complete() { if let current { toggleDone(current) } }
   func toggleDone(_ item: WorkItem) {

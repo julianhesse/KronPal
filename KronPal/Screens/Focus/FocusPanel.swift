@@ -21,12 +21,47 @@ private func focusRange(_ start: Date, _ end: Date, _ store: Store) -> String {
 }
 
 struct FocusPanel: View {
+  enum Page: String, CaseIterable { case now = "Now", history = "History" }
   @Environment(Store.self) var store
+  @State var page = Page.now
+  /// Kept here with the note draft, so that switching pages loses neither.
+  @State private var timeEditor = TimeEditor()
+  @Namespace private var picker
   @State private var draft = ""
   @State private var linger = DoneLinger()
   @FocusState private var writing: Bool
 
   var body: some View {
+    VStack(spacing: 0) {
+      pages.padding(.horizontal, 20).padding(.top, 21)
+      switch page {
+      case .now: nowPage
+      case .history: FocusHistory().environment(timeEditor)
+      }
+    }.background(KP.surface)
+  }
+
+  private var pages: some View {
+    HStack(spacing: 0) {
+      ForEach(Page.allCases, id: \.self) { p in
+        Button {
+          page = p
+        } label: {
+          Text(p.rawValue).frame(maxWidth: .infinity).frame(height: 26)
+            .foregroundStyle(page == p ? .white : KP.secondary)
+            .background {
+              if page == p {
+                Capsule().fill(KP.control).matchedGeometryEffect(id: "page", in: picker)
+              }
+            }.contentShape(Capsule())
+        }.accessibilityAddTraits(page == p ? .isSelected : [])
+      }
+    }.animation(KP.motion(.snappy(duration: 0.25)), value: page)
+      .padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
+      .font(.system(size: 13, weight: .medium))
+  }
+
+  private var nowPage: some View {
     ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 26) {
@@ -97,7 +132,7 @@ struct FocusPanel: View {
           }
         }.font(.system(size: 15, weight: .regular)).padding(.horizontal, 20).padding(.vertical, 24)
       }
-    }.background(KP.surface)
+    }
   }
 
   private func eventRow(_ event: Appointment) -> some View {

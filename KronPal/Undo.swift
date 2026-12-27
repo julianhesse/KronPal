@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Undo for task changes. Each step stores only the tasks it touched, so undoing never rolls back
-/// the timer, logged time or anything synced from Apple in the meantime.
+/// Undo for changes to tasks and tracked time. Each step stores only what it touched, so undoing
+/// never rolls back the timer, time logged since or anything synced from Apple in the meantime.
 struct UndoHistory {
   struct Slot {
     let id: UUID
@@ -11,8 +11,10 @@ struct UndoHistory {
   }
   struct Step {
     let name: String
-    let before: [Slot]
-    let after: [Slot]
+    var before: [Slot] = []
+    var after: [Slot] = []
+    var oldTime: [Entry] = []
+    var newTime: [Entry] = []
   }
   var undo: [Step] = []
   var redo: [Step] = []
@@ -44,22 +46,27 @@ extension Store {
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
     guard !changed.isEmpty else { return result }
     let none = { UndoHistory.Slot(id: $0, index: 0, item: nil) }
-    history.undo.append(
+    record(
       .init(
         name: name, before: changed.map { from[$0] ?? none($0) },
         after: changed.map { to[$0] ?? none($0) }))
+    return result
+  }
+  func record(_ step: UndoHistory.Step) {
+    history.undo.append(step)
     if history.undo.count > 100 { history.undo.removeFirst() }
     history.redo = []
-    return result
   }
   func undo() {
     guard let step = history.undo.popLast() else { return }
-    restore(step.before, from: step.after)
+    if !step.before.isEmpty { restore(step.before, from: step.after) }
+    replaceTime(step.newTime, with: step.oldTime)
     history.redo.append(step)
   }
   func redo() {
     guard let step = history.redo.popLast() else { return }
-    restore(step.after, from: step.before)
+    if !step.after.isEmpty { restore(step.after, from: step.before) }
+    replaceTime(step.oldTime, with: step.newTime)
     history.undo.append(step)
   }
 

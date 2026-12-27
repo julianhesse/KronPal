@@ -56,21 +56,24 @@ extension Store {
       s.data.tasks.append(item)
       return item.id
     }
-    func log(_ id: UUID, _ offset: Int, _ minutes: Int) {
-      s.data.log.append(Entry(taskID: id, day: at(offset), seconds: Double(minutes) * 60))
+    func log(_ id: UUID, _ offset: Int, _ minutes: Int, from start: Int? = nil) {
+      s.data.log.append(
+        Entry(
+          taskID: id, day: at(offset), seconds: Double(minutes) * 60,
+          start: start.map { at(offset, $0) }))
     }
     log(add("Chapter 1: Descriptive statistics", 110, exam, nil, 0, true), -6, 110)
-    log(add("Chapter 2: Probability", 125, exam, nil, 0, true), -4, 125)
-    log(add("Chapter 3: Distributions", 94, exam, nil, 0, true), -3, 94)
+    log(add("Chapter 2: Probability", 125, exam, nil, 0, true), -4, 125, from: 845)
+    log(add("Chapter 3: Distributions", 94, exam, nil, 0, true), -3, 94, from: 560)
     let chapter = add("Chapter 4: Estimation", 75, exam, at(0, 540))
     s.data.session = Session(taskID: chapter, planned: 4500, since: at(0, 540))
     add("Read sections 4.1–4.3", 36, exam, nil, 0, true, nil, chapter)
     add("List key formulas", 20, exam, nil, 0, false, nil, chapter)
     add("Make flashcards", 15, exam, nil, 0, false, nil, chapter)
     add("Chapter 5: Testing", 90, exam, at(1, 540))
-    log(add("Practice problems, set 1", 80, exam, at(-1, 540), 1, true), -1, 80)
+    log(add("Practice problems, set 1", 80, exam, at(-1, 540), 1, true), -1, 80, from: 540)
     let practice = add("Practice problems, set 2", 90, exam, nil, 1, false, at(-2))
-    log(practice, -1, 25)
+    log(practice, -1, 25, from: 855)
     add("Set 2, part 1", 25, exam, at(-1, 855), 1, true, nil, practice)
     add("Practice problems, set 3", 90, exam, at(0, 780), 1)
     add("Practice problems, set 4", 90, exam, at(5, 600), 1)

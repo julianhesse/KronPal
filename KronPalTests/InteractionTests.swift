@@ -535,6 +535,50 @@
       XCTAssertEqual(outline(project), ["A1", "C", "B"])
       image("outline-away")
     }
+    func testFocusHistoryPopover() async throws {
+      window.contentView = HostView(
+        rootView: FocusPanel(page: .history).frame(width: 320)
+          .frame(maxWidth: .infinity, alignment: .trailing).environment(store)
+          .preferredColorScheme(.dark).foregroundStyle(.white).background(.black))
+      await settle()
+      let count = store.data.log.count
+      func add() async { await click(1176, 86) }
+      // Return picks the found task first. Escape then drops the finished form.
+      await add()
+      XCTAssertNotNil(popover)
+      await type("groceries\r")
+      image("history-add")
+      XCTAssertNotNil(popover)
+      await type("\u{1b}")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count)
+      // A second Return adds the time.
+      await add()
+      await type("groceries\r")
+      await type("\r")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 1)
+      XCTAssertEqual(store.task(store.data.log.last?.taskID)?.title, "Groceries")
+      // Clicking away keeps an unfinished form for later and saves a finished one.
+      await add()
+      await click(300, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 1)
+      await add()
+      await type("wrap\r")
+      await click(300, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.log.count, count + 2)
+      // Rows open the same form, and closing it unchanged is not an edit.
+      let steps = store.history.undo.count
+      await click(1000, 145)
+      XCTAssertNil(popover, "The running timer cannot be edited")
+      await click(1000, 340)
+      image("history-row")
+      XCTAssertNotNil(popover)
+      await click(300, 700)
+      XCTAssertEqual(store.history.undo.count, steps)
+    }
     func testCalendarEventsCannotBeDragged() async {
       let before = store.data.events.map(\.start)
       await drag(CGPoint(x: 230, y: 390), CGPoint(x: 587, y: 600), name: "event-drag")

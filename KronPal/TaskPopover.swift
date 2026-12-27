@@ -327,7 +327,7 @@ struct EventPopover: View {
 }
 
 /// Stays readable when the window is inactive, unlike the system's prominent style.
-private struct FocusButtonStyle: ButtonStyle {
+struct FocusButtonStyle: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
   func makeBody(configuration: Configuration) -> some View {
     configuration.label.fontWeight(.medium).foregroundStyle(.black)
@@ -337,7 +337,7 @@ private struct FocusButtonStyle: ButtonStyle {
   }
 }
 
-private struct PopoverCard: ViewModifier {
+struct PopoverCard: ViewModifier {
   func body(content: Content) -> some View {
     content.padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: .leading)
       .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 10))
