@@ -98,21 +98,27 @@ extension ProjectDraft {
       store.data.projects[i] = p
     case .note: store.addNote(clean, projectID: project.id)
     case .group(let group):
-      if let j = project.groups.firstIndex(where: { $0.id == group?.id }) {
+      if let j = store.data.projects[i].groups.firstIndex(where: { $0.id == group?.id }) {
         store.data.projects[i].groups[j].name = clean
       } else {
         store.data.projects[i].groups.append(TaskGroup(name: clean))
       }
     case .remove(let group):
-      var groups = project.groups.filter { $0.id != group.id }
-      if groups.isEmpty { groups.append(TaskGroup(name: "Tasks")) }
       var data = store.data
-      data.projects[i].groups = groups
+      data.projects[i].groups.removeAll { $0.id == group.id }
+      // Archived groups are no place for its tasks.
+      if data.projects[i].withoutArchive.groups.isEmpty {
+        data.projects[i].groups.append(TaskGroup(name: "Tasks"))
+      }
+      let target = data.projects[i].mainGroup!.id
       for j in data.tasks.indices where data.tasks[j].groupID == group.id {
-        data.tasks[j].groupID = groups[0].id
+        data.tasks[j].groupID = target
+      }
+      for j in data.blocks.indices where data.blocks[j].groupID == group.id {
+        data.blocks[j].groupID = target
       }
       store.data = data
-      reveal(groups[0].id)
+      reveal(target)
     }
   }
 }

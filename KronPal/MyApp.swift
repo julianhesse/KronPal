@@ -21,23 +21,58 @@ struct MyApp: App {
   #if os(macOS)
     private let termination: AnyCancellable
     private let calendarChanges: AnyCancellable
+    private let switches: [AnyCancellable]
+    private let travels: AnyCancellable
   #endif
   init() {
     let initial = Store.launch()
     _store = State(initialValue: initial)
     initial.onComplete = { [weak initial] in
-      Feedback.completed($0, sound: initial?.data.sounds ?? false)
+      guard let data = initial?.data else { return }
+      Feedback.completed($0, finished: $1?.milestone, style: data.sounds ? data.soundStyle : nil)
     }
-    ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { _ in
-      initial.tick()
+    initial.onReminder = { [weak initial] in
+      if let sound = initial?.data.reminderSound { Feedback.play(sound) }
+    }
+    ticker = Timer.publish(every: 1, tolerance: 0.1, on: .main, in: .common)
+      .autoconnect().sink { _ in
+        initial.tick()
+        initial.checkAlarm()
+      }
+    initial.onAlarm = { [weak initial] ringing in
+      guard let initial else { return }
+      if !ringing {
+        Feedback.stopAlarm()
+      } else if initial.data.alarmSounds {
+        Feedback.play(initial.data.alarmSound)
+      }
+      #if os(macOS)
+        if ringing { FocusPip.shared.alarmRang(initial) }
+      #endif
     }
     #if os(macOS)
       termination = NotificationCenter.default.publisher(
         for: NSApplication.willTerminateNotification
-      ).sink { _ in initial.checkpoint() }
+      ).sink { _ in
+        initial.quit()
+        initial.openFolder.finish()
+      }
       calendarChanges = NotificationCenter.default.publisher(for: .EKEventStoreChanged)
         .debounce(for: .seconds(1), scheduler: RunLoop.main)
         .sink { _ in Task { @MainActor in await initial.refreshConnection() } }
+      let center = NotificationCenter.default
+      travels = center.publisher(for: .NSSystemTimeZoneDidChange).receive(on: RunLoop.main)
+        .sink { _ in
+          NSTimeZone.resetSystemTimeZone()
+          initial.use(.current)
+          Task { @MainActor in await initial.refreshConnection() }
+        }
+      switches = [
+        center.publisher(for: NSApplication.didResignActiveNotification)
+          .sink { _ in FocusPip.shared.leftApp(initial) },
+        center.publisher(for: NSApplication.didBecomeActiveNotification)
+          .sink { _ in FocusPip.shared.cameBack() },
+      ]
       Task { @MainActor in await initial.refreshConnection() }
       if initial.isSaved {
         AssistantLink.listen(at: AssistantLink.path()) { AssistantTools(store: initial).answer($0) }
@@ -93,7 +128,7 @@ struct MyApp: App {
       }
       SettingsLink { Text("Settings") }
       Button("Quit") {
-        store.checkpoint()
+        store.quit()
         NSApp.terminate(nil)
       }
     }

@@ -1,0 +1,131 @@
+import Foundation
+
+/// How the inbox is sorted. All but the first also split it into sections.
+nonisolated enum InboxOrder: String, Codable, CaseIterable {
+  case newest, scheduled, deadline, untouched, shortest, list
+
+  var name: String {
+    switch self {
+    case .newest: "Newest"
+    case .scheduled: "Scheduled"
+    case .deadline: "Deadline"
+    case .untouched: "Longest untouched"
+    case .shortest: "Shortest"
+    case .list: "Reminders list"
+    }
+  }
+  var icon: String {
+    switch self {
+    case .newest: "clock"
+    case .scheduled: "calendar"
+    case .deadline: "flag"
+    case .untouched: "hourglass"
+    case .shortest: "bolt"
+    case .list: "list.bullet"
+    }
+  }
+}
+
+struct InboxSection: Identifiable, Equatable {
+  let title: String
+  var tasks: [WorkItem]
+  var id: String { title }
+}
+
+extension Store {
+  /// Sorts open top-level tasks. A task counts with its open subtasks, so one with a step planned
+  /// for today is under Today. `held` has the tasks ticked off a moment ago with the time they were
+  /// last touched before that, which keeps them in place.
+  func inboxSections(
+    _ tasks: [WorkItem], in inbox: Inbox, by order: InboxOrder, held: [UUID: Date] = [:]
+  ) -> [InboxSection] {
+    // Sections come in the order of their rank, tasks inside them in the order of their key.
+    typealias Place = (rank: Int, title: String, key: Double)
+    func open(_ task: WorkItem) -> [WorkItem] {
+      inbox.rows(of: task).map(\.item).filter { !$0.done || held[$0.id] != nil }
+    }
+    let (today, tomorrow, dayAfter, nextWeek) = (day(0), day(1), day(2), day(7))
+    func place(_ date: Date?, none: String) -> Place {
+      guard let date else { return (5, none, 0) }
+      let key = date.timeIntervalSinceReferenceDate
+      if date < today { return (0, "Overdue", key) }
+      if date < tomorrow { return (1, "Today", key) }
+      if date < dayAfter { return (2, "Tomorrow", key) }
+      return date < nextWeek ? (3, "Next 7 days", key) : (4, "Later", key)
+    }
+
+    let find: (WorkItem) -> Place
+    switch order {
+    case .newest:
+      return tasks.isEmpty ? [] : [InboxSection(title: "", tasks: tasks)]
+    case .scheduled:
+      find = { place(open($0).compactMap(\.start).min(), none: "Not scheduled") }
+    case .deadline:
+      find = { place(open($0).compactMap(self.dueDate).min(), none: "No deadline") }
+    case .untouched:
+      // Three weeks is also when a task starts to need attention.
+      let stale = calendar.date(byAdding: .day, value: -21, to: minute)!
+      let recent = calendar.date(byAdding: .day, value: -7, to: minute)!
+      find = {
+        // Finishing a step means the task was worked on, so done ones count here.
+        let date = inbox.rows(of: $0).map { held[$0.item.id] ?? $0.item.touched }.max()!
+        let key = date.timeIntervalSinceReferenceDate
+        if date <= stale { return (0, "Three weeks or longer", key) }
+        return date <= recent ? (1, "One to three weeks", key) : (2, "Less than a week", key)
+      }
+    case .shortest:
+      find = {
+        let key = Double($0.minutes)
+        if key <= 15 { return (0, "Up to 15 minutes", key) }
+        if key <= 30 { return (1, "Up to 30 minutes", key) }
+        return key <= 60 ? (2, "Up to an hour", key) : (3, "More than an hour", key)
+      }
+    case .list:
+      let titles = Dictionary(
+        data.sync.sources.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+      find = {
+        if let title = $0.listID.flatMap({ titles[$0] }) { return (0, title, 0) }
+        // Which list it is in is only known on the device that syncs it.
+        return $0.reminderID == nil ? (2, "Added in KronPal", 0) : (1, "Other reminders", 0)
+      }
+    }
+
+    // Tasks in the same place stay newest first.
+    let sorted = tasks.enumerated().map { (index: $0, task: $1, place: find($1)) }.sorted {
+      let (a, b) = ($0.place, $1.place)
+      if a.rank != b.rank { return a.rank < b.rank }
+      if a.title != b.title {
+        let order = a.title.localizedStandardCompare(b.title)
+        return order == .orderedSame ? a.title < b.title : order == .orderedAscending
+      }
+      return (a.key, $0.index) < (b.key, $1.index)
+    }
+    var sections: [InboxSection] = []
+    var rank: Int?
+    for item in sorted {
+      if rank == item.place.rank, sections.last?.title == item.place.title {
+        sections[sections.count - 1].tasks.append(item.task)
+      } else {
+        sections.append(InboxSection(title: item.place.title, tasks: [item.task]))
+        rank = item.place.rank
+      }
+    }
+    return sections
+  }
+
+  /// The line below a task's title, about what the inbox is sorted by.
+  func inboxDetail(_ task: WorkItem, by order: InboxOrder) -> String? {
+    guard !task.done, current?.id != task.id else { return status(task) }
+    // An overdue task has its line in red, which needs the reason next to it.
+    let overdue = overdue(task) ? deadlineLabel(task).map { " · " + $0 } ?? "" : ""
+    switch order {
+    case .scheduled: return slotLabel(task).map { $0 + overdue } ?? status(task)
+    case .deadline: return deadlineLabel(task) ?? status(task)
+    case .untouched:
+      let sameYear = calendar.isDate(task.touched, equalTo: today, toGranularity: .year)
+      let format = Date.FormatStyle.dateTime.month().day()
+      return "Last changed " + task.touched.formatted(sameYear ? format : format.year()) + overdue
+    case .newest, .shortest, .list: return status(task)
+    }
+  }
+}

@@ -1,7 +1,7 @@
 import Foundation
 
 /// What AI apps may do. Kept per journal and off until the user turns it on.
-struct AssistantSettings: Codable, Equatable {
+nonisolated struct AssistantSettings: Codable, Equatable {
   var enabled = false
   /// When off, events only show up as busy time without their name.
   var eventNames = false
@@ -51,8 +51,8 @@ struct AssistantTools {
   // MARK: Reading
 
   private func projects() -> JSON {
-    let list = store.data.projects.map { p -> JSON in
-      let progress = store.progress(p)
+    let list = store.activeProjects.map { p -> JSON in
+      let progress = store.progress(p, without: store.draftID)
       var json: JSON = [
         "id": p.id.uuidString, "name": p.name,
         "groups": p.groups.map { ["id": $0.id.uuidString, "name": $0.name] },
@@ -68,7 +68,7 @@ struct AssistantTools {
 
   private func tasks(_ input: AssistantInput) throws -> JSON {
     let project = try input.id("project_id")
-    if let project, store.project(project) == nil { throw unknown("project", project) }
+    if let project { try check(project) }
     let status = try input.string("status") ?? "open"
     guard ["open", "done", "all"].contains(status) else {
       throw AssistantError("status must be open, done or all.")
@@ -78,8 +78,9 @@ struct AssistantTools {
     let flagged = attention ? Set(store.attention.map(\.id)) : []
     let search = try input.string("search") ?? ""
     let limit = try input.int("limit", in: 1...500) ?? 200
+    let archive = store.data.archive
     let found = store.data.tasks.filter { t in
-      t.id != store.draftID && (project == nil || t.projectID == project)
+      t.id != store.draftID && !archive.contains(t) && (project == nil || t.projectID == project)
         && (status == "all" || t.done == (status == "done"))
         && (!unscheduled || t.start == nil) && (!attention || flagged.contains(t.id))
         && (search.isEmpty || t.title.localizedStandardContains(search))
@@ -92,9 +93,10 @@ struct AssistantTools {
     let count = try input.int("days", in: 1...31) ?? 7
     let days = (0..<count).map { offset -> JSON in
       let date = store.day(offset, from: from)
-      let capacity = store.capacity(on: date)
+      let capacity = store.capacity(on: date, without: store.draftID)
       var json: JSON = [
-        "date": dates.day(date), "items": store.agenda(on: date).map(json),
+        "date": dates.day(date),
+        "items": store.agenda(on: date).filter { $0.id != store.draftID }.map(json),
         "planned_minutes": capacity.minutes, "recommended_max_minutes": capacity.limit,
       ]
       let loaded = store.connected(.calendar) ? store.data.sync.eventsUntil : nil
@@ -117,32 +119,8 @@ struct AssistantTools {
     return result
   }
 
-  /// Gaps within working hours that are still ahead.
   func free(on date: Date) -> [DateInterval] {
-    func at(_ minute: Int) -> Date {
-      store.calendar.date(
-        bySettingHour: minute / 60, minute: minute % 60, second: 0, of: store.day(0, from: date))!
-    }
-    // Round up, so a suggested start is never already in the past.
-    let step = 300.0
-    let soon = Date(
-      timeIntervalSinceReferenceDate: (store.now.timeIntervalSinceReferenceDate / step)
-        .rounded(.up) * step)
-    var cursor = max(at(store.data.openMinute), soon)
-    let close = at(store.data.closeMinute)
-    var result: [DateInterval] = []
-    func add(until end: Date) {
-      if end.timeIntervalSince(cursor) >= step {
-        result.append(DateInterval(start: cursor, end: end))
-      }
-    }
-    for item in store.agenda(on: date) {
-      if case .event(let e) = item, e.allDay { continue }
-      add(until: min(item.start, close))
-      cursor = max(cursor, item.end)
-    }
-    add(until: close)
-    return result
+    store.free(on: date, except: store.draftID)
   }
 
   // MARK: Changing
@@ -175,12 +153,10 @@ struct AssistantTools {
       created.append(item.id)
       for subtask in draft.subtasks { add(subtask, to: item.id) }
     }
-    let saved = store.savingOnce {
-      store.undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
-        for draft in drafts { add(draft, to: draft.parent) }
-      }
+    store.undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
+      for draft in drafts { add(draft, to: draft.parent) }
     }
-    return changed("created", created, saved: saved)
+    return changed("created", created)
   }
 
   private func draft(_ input: AssistantInput, nested: Bool = false) throws -> Draft {
@@ -196,18 +172,20 @@ struct AssistantTools {
     draft.group = try input.id("group_id")
     draft.parent = try input.id("parent_id")
     if let id = draft.parent {
-      guard store.task(id) != nil else { throw unknown("task", id) }
+      guard let parent = task(id) else { throw unknown("task", id) }
+      try check(parent)
       guard draft.project == nil, draft.group == nil else {
         throw AssistantError("Leave out project_id and group_id when parent_id is set.")
       }
     }
-    if let id = draft.project, store.project(id) == nil { throw unknown("project", id) }
+    if let id = draft.project { try check(id) }
     if let id = draft.group {
       guard let owner = store.data.projects.first(where: { $0.groups.contains { $0.id == id } })
       else { throw unknown("group", id) }
       guard draft.project == nil || draft.project == owner.id else {
         throw AssistantError("The group \(id.uuidString) belongs to a different project.")
       }
+      guard !store.data.archive.contains(owner.id, id) else { throw archived("group", id) }
       draft.project = owner.id
     }
     draft.subtasks = try input.objects("subtasks", in: 0...50).map {
@@ -220,7 +198,8 @@ struct AssistantTools {
     let changes = try input.objects("changes", in: 1...100).map {
       change -> (id: UUID, start: Date?, minutes: Int?) in
       guard let id = try change.id("task_id") else { throw AssistantError("task_id is missing.") }
-      guard let task = store.task(id) else { throw unknown("task", id) }
+      guard let task = task(id) else { throw unknown("task", id) }
+      try check(task)
       guard !task.done else { throw AssistantError("\"\(task.title)\" is already done.") }
       guard change.has("start") else {
         throw AssistantError("start is missing. Use null to take a task off the calendar.")
@@ -231,28 +210,26 @@ struct AssistantTools {
     guard Set(changes.map(\.id)).count == changes.count else {
       throw AssistantError("Each task can only appear once per request.")
     }
-    let saved = store.savingOnce {
-      store.undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
-        for change in changes {
-          store.update(change.id) {
-            $0.start = change.start
-            if change.start == nil {
-              $0.duration = nil
-            } else if let minutes = change.minutes {
-              $0.duration = minutes == $0.estimate ? nil : minutes
-            }
+    store.undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
+      for change in changes {
+        store.update(change.id) {
+          $0.start = change.start
+          if change.start == nil {
+            $0.duration = nil
+          } else if let minutes = change.minutes {
+            $0.duration = minutes == $0.estimate ? nil : minutes
           }
         }
       }
     }
-    return changed("updated", changes.map(\.id), saved: saved)
+    return changed("updated", changes.map(\.id))
   }
 
   /// The tasks as they are now, with gentle notes about the plan. Notes never block a change.
-  private func changed(_ key: String, _ ids: [UUID], saved: Bool) -> JSON {
+  private func changed(_ key: String, _ ids: [UUID]) -> JSON {
     let items = ids.compactMap { store.task($0) }
     var notes: [String] = []
-    if !saved {
+    if store.storageError != nil {
       notes.append(
         "KronPal shows this change but could not save it to disk. Tell the user, and do not repeat "
           + "the change.")
@@ -267,10 +244,14 @@ struct AssistantTools {
       }
       var seen: Set<UUID> = [item.id]
       for other in store.agenda(on: start) + store.agenda(on: end)
-      where other.start < end && other.end > start && seen.insert(other.id).inserted {
+      where other.start < end && other.end > start && other.id != store.draftID
+        && seen.insert(other.id).inserted
+      {
         if case .event(let e) = other, e.allDay { continue }
         // Subtasks are often planned inside their parent's block.
         if case .task(let t) = other, t.parentID == item.id || item.parentID == t.id { continue }
+        // Time set aside is there to be filled.
+        if case .block(let block, _) = other, block.covers(item) { continue }
         overlaps += 1
         guard overlaps <= Self.overlapLimit else { continue }
         notes.append(
@@ -282,7 +263,7 @@ struct AssistantTools {
       notes.append("There are \(overlaps - Self.overlapLimit) more overlaps.")
     }
     for day in Set(items.compactMap(\.start).map { store.day(0, from: $0) }).sorted() {
-      let capacity = store.capacity(on: day)
+      let capacity = store.capacity(on: day, without: store.draftID)
       guard capacity.over else { continue }
       notes.append(
         "\(dates.day(day)) now has \(capacity.minutes) planned minutes, above the recommended "
@@ -295,6 +276,21 @@ struct AssistantTools {
 
   // MARK: Output
 
+  /// One that is still being typed in the outline does not exist for the AI yet.
+  private func task(_ id: UUID) -> WorkItem? { id == store.draftID ? nil : store.task(id) }
+  private func check(_ project: UUID) throws {
+    guard let found = store.project(project) else { throw unknown("project", project) }
+    guard found.archived == nil else { throw archived("project", project) }
+  }
+  private func check(_ task: WorkItem) throws {
+    if store.data.archive.contains(task) {
+      throw AssistantError("\"\(task.title)\" is archived. The user can restore it in KronPal.")
+    }
+  }
+  private func archived(_ kind: String, _ id: UUID) -> AssistantError {
+    AssistantError(
+      "The \(kind) \(id.uuidString) is archived. The user can restore it in KronPal.")
+  }
   private func unknown(_ kind: String, _ id: UUID) -> AssistantError {
     AssistantError("There is no \(kind) with the id \(id.uuidString).")
   }
@@ -302,6 +298,7 @@ struct AssistantTools {
     switch item {
     case .task(let t): t.title
     case .event(let e): store.data.assistant.eventNames ? e.title : "Busy"
+    case .block(_, let name): name
     }
   }
   private func json(_ t: WorkItem) -> JSON {
@@ -316,6 +313,13 @@ struct AssistantTools {
     if let start = t.start {
       json["start"] = dates.time(start)
       json["scheduled_minutes"] = t.minutes
+    }
+    if let habit = store.habit(t) {
+      json["repeats"] = habit.rhythm.text
+      json["next_due"] = habit.due.text
+      json["last_done"] = habit.last?.text
+      json["health_percent"] = Int((habit.health * 100).rounded())
+      json["consistency"] = habit.consistency
     }
     if store.overdue(t) { json["overdue"] = true }
     if store.current?.id == t.id { json["in_focus"] = true }
@@ -333,6 +337,10 @@ struct AssistantTools {
     case .event(let e):
       json["type"] = "event"
       if e.allDay { json["all_day"] = true }
+    case .block(let b, _):
+      json["type"] = "project_time"
+      json["project_id"] = b.projectID.uuidString
+      json["group_id"] = b.groupID?.uuidString
     }
     return json
   }

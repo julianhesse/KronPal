@@ -63,7 +63,7 @@ struct FocusHistory: View {
             ForEach(days) { day in
               VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                  Text(store.dayName(day.day))
+                  Text(store.trackedDayName(day.day))
                   Spacer()
                   Text(KP.tracked(day.seconds)).monospacedDigit()
                 }.font(.system(size: 13)).foregroundStyle(KP.secondary)
@@ -198,7 +198,7 @@ struct TimePopover: View {
         }.contentShape(Rectangle())
       }.buttonStyle(.plain).help("Choose a task")
       if choosing {
-        TaskFinder(selection: draft.taskID) {
+        TaskFinder(selection: draft.taskID, opensWithPopover: searching == nil) {
           editor.draft?.taskID = $0
           searching = false
         }
@@ -258,6 +258,8 @@ struct TimePopover: View {
 private struct TaskFinder: View {
   @Environment(Store.self) private var store
   let selection: UUID?
+  /// Then the popover focuses the field itself. Asking for it as well can leave it without focus.
+  let opensWithPopover: Bool
   let pick: (UUID) -> Void
   @State private var query = ""
   @FocusState private var writing: Bool
@@ -265,7 +267,8 @@ private struct TaskFinder: View {
   var body: some View {
     let tasks = store.findTasks(query)
     VStack(alignment: .leading, spacing: 6) {
-      TextField("Search tasks", text: $query).focused($writing).task { writing = true }
+      TextField("Search tasks", text: $query).focused($writing)
+        .onAppear { if !opensWithPopover { writing = true } }
         .onSubmit { if let first = tasks.first { pick(first.id) } }
       if tasks.isEmpty { Text("No tasks found").foregroundStyle(.secondary) }
       ScrollView {
@@ -296,7 +299,7 @@ extension KP {
   }
 }
 extension Store {
-  func dayName(_ date: Date) -> String {
+  func trackedDayName(_ date: Date) -> String {
     if date == today { return "Today" }
     if date == day(-1) { return "Yesterday" }
     let style = Date.FormatStyle.dateTime.weekday(.wide).month().day()

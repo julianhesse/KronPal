@@ -39,10 +39,10 @@ import XCTest
     let again = try JSONDecoder().decode([Entry].self, from: JSONEncoder().encode(entries))
     XCTAssertEqual(again, entries)
     let session = Data(#"{"taskID":"\#(task)","planned":60,"elapsed":5}"#.utf8)
-    XCTAssertNil(try JSONDecoder().decode(Session.self, from: session).id)
+    XCTAssertNil(try JSONDecoder().decode(Session.self, from: session).logged)
   }
 
-  func testTimerRunPastMidnightIsOneEntryOnTwoDays() throws {
+  func testTimePastMidnightCountsOnBothDays() throws {
     let store = makeStore(at: at(12, 22, 23, 50))
     let task = store.addTask("Write")
     store.start(task)
@@ -50,8 +50,16 @@ import XCTest
     XCTAssertEqual(store.timeDays.map { $0.live?.seconds }, [1200, 600])
     XCTAssertEqual(store.invested(task.id, on: at(12, 22, 0)), 600)
     store.pause()
+    XCTAssertEqual(store.data.log.map(\.start), [at(12, 22, 23, 50), at(12, 23, 0)])
+    XCTAssertEqual(store.timeDays.map(\.seconds), [1200, 600])
+    // Edited by hand, one entry can cover both days.
+    store.deleteTime(store.data.log[1].id)
+    XCTAssertEqual(store.elapsed, 600)
+    var draft = TimeDraft(store.data.log[0])
+    draft.setEnd(at(12, 23, 0, 20), calendar: berlin)
+    XCTAssertTrue(store.saveTime(draft))
     XCTAssertEqual(store.data.log.count, 1)
-    XCTAssertEqual(store.data.log[0].start, at(12, 22, 23, 50))
+    XCTAssertEqual(store.elapsed, 1800)
     XCTAssertEqual(store.timeDays.map(\.seconds), [1200, 600])
     XCTAssertEqual(store.invested(task.id, on: at(12, 23, 0)), 1200)
     XCTAssertEqual(store.invested(task.id), 1800)
@@ -100,7 +108,8 @@ import XCTest
     store.redo()
     XCTAssertEqual(store.elapsed, 900)
 
-    var moved = TimeDraft(try XCTUnwrap(store.data.log.first { $0.id == entry.id }))
+    var moved = TimeDraft(
+      try XCTUnwrap(store.data.log.first { $0.start == entry.start }))
     moved.taskID = other.id
     store.saveTime(moved)
     XCTAssertEqual(store.elapsed, 300)
@@ -108,7 +117,7 @@ import XCTest
     store.undo()
     XCTAssertEqual(store.elapsed, 900)
 
-    store.deleteTime(entry.id)
+    store.deleteTime(try XCTUnwrap(store.data.log.first { $0.start == entry.start }).id)
     XCTAssertEqual(store.elapsed, 300)
     store.undo()
     XCTAssertEqual(store.elapsed, 900)
@@ -120,7 +129,7 @@ import XCTest
     let task = store.addTask("Write")
     let other = store.addTask("Read")
     store.start(task)
-    work(store, minutes: 10)
+    work(store, minutes: 4)
     store.start(other)
     store.deleteTime(try XCTUnwrap(store.data.log.first).id)
     store.start(task)
@@ -128,7 +137,22 @@ import XCTest
     XCTAssertEqual(store.elapsed, 180)
     store.undo()
     XCTAssertEqual(store.elapsed, 180)
-    XCTAssertEqual(store.invested(task.id), 780)
+    XCTAssertEqual(store.invested(task.id), 420)
+  }
+
+  func testCorrectingTimeOfALeftCountdown() throws {
+    let store = makeStore()
+    let task = store.addTask("Write", estimate: 60)
+    store.start(task)
+    work(store, minutes: 30)
+    store.start(store.addTask("Read"))
+    var draft = TimeDraft(try XCTUnwrap(store.data.log.first))
+    draft.setEnd(at(12, 22, 10, 20), calendar: berlin)
+    store.saveTime(draft)
+    store.start(task)
+    XCTAssertEqual(store.elapsed, 1200)
+    store.undo()
+    XCTAssertEqual(store.elapsed, 1800)
   }
 
   func testAddingTime() throws {

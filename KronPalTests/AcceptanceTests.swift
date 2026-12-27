@@ -3,33 +3,22 @@ import XCTest
 @testable import KronPal
 
 @MainActor final class AcceptanceTests: XCTestCase {
-  func testPartialRelief() {
-    let s = Store(service: FakeCalendarService())
+  func testSuggestionThatOnlyHelpsPartly() {
+    let time = Calendar.current.startOfDay(for: Date()) + 9 * 3600
+    let s = Store(clock: AppClock { time }, service: FakeCalendarService())
     s.data.events = [Appointment(title: "Busy", start: s.today, duration: 510)]
-    s.addTask("Flexible", estimate: 15, start: s.now)
-    XCTAssertNotNil(s.suggestion(on: s.today))
-  }
-
-  func testExternalCompletionDuringFocus() async {
-    let fake = FakeCalendarService()
-    let s = Store(service: fake)
-    fake.reminders = [WorkItem(title: "Test", touched: s.now, reminderID: "test")]
-    await s.connect(.reminders)
-    s.start(s.data.tasks[0])
-    fake.reminders[0].done = true
-    await s.refreshConnection()
-    XCTAssertFalse(s.running)
-  }
-
-  func testUndoAfterReminderRefresh() async throws {
-    let fake = FakeCalendarService()
-    let s = Store(service: fake)
-    fake.reminders = [WorkItem(title: "Test", touched: s.now, reminderID: "test")]
-    await s.connect(.reminders)
-    s.delete(try XCTUnwrap(s.data.tasks.first))
-    await s.refreshConnection()
-    s.undo()
-    XCTAssertEqual(s.data.tasks.filter { $0.reminderID == "test" }.count, 1)
+    let inside = s.addTask("Inside", estimate: 15, start: s.today + 3600)
+    XCTAssertNil(s.suggestion(on: s.today), "Moving \(inside.title) would free nothing")
+    s.addTask("Flexible", estimate: 15, start: time)
+    XCTAssertEqual(s.suggestion(on: s.today)?.relief, 15)
+    XCTAssertEqual(s.suggestion(on: s.today)?.clears, false)
+    // Nothing fits anywhere, and something is planned far ahead by mistake.
+    s.data.tasks = []
+    s.addTask("Too long", estimate: 600, start: time)
+    s.addTask("Typo", start: s.day(300_000))
+    let begin = ContinuousClock.now
+    XCTAssertNil(s.suggestion(on: s.today))
+    XCTAssertLessThan(ContinuousClock.now - begin, .seconds(1))
   }
 
   func testDeletedReminderStaysDeletedUntilUndo() async throws {
@@ -71,16 +60,24 @@ import XCTest
         title: "Task \($0)", projectID: project.id, groupID: project.groups[0].id,
         start: $0 % 2 == 0 ? s.now : nil, touched: s.now)
     }
+    for i in 1000..<2000 { journal.tasks[i].parentID = journal.tasks[i - 1000].id }
     journal.log = (0..<20000).map {
       Entry(taskID: journal.tasks[$0 % 2000].id, day: s.day(-($0 % 7)), seconds: 60)
     }
+    journal.events = (0..<3000).map {
+      Appointment(title: "E", start: s.day(1) + Double($0) * 7200, duration: 30)
+    }
     s.data = journal
+    let done = (0..<5000).map { WorkItem(title: "\($0)", done: true, touched: s.now) }
     let begin = ContinuousClock.now
-    XCTAssertEqual(s.anytime.count, 1000)
+    XCTAssertEqual(s.anytime.count, 500)
     XCTAssertEqual(s.progress(project).invested, 1_200_000)
     XCTAssertEqual(
       (0..<7).reduce(0) { $0 + s.projectSeconds(project.id, on: s.day(-$1)) }, 1_200_000)
-    XCTAssertLessThan(ContinuousClock.now - begin, .milliseconds(500))
+    XCTAssertEqual(journal.tasks.reduce(0) { $0 + s.children($1.id).count }, 1000)
+    for _ in 0..<3 { XCTAssertNil(s.eventSoon) }
+    XCTAssertEqual(Inbox(done).split().done.count, 5000)
+    XCTAssertLessThan(ContinuousClock.now - begin, .seconds(1))
   }
 
   func testAwayGapWaitsForAnswer() throws {

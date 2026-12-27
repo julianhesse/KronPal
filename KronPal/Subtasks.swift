@@ -18,7 +18,21 @@ struct StepProgress {
   let total: Int
 }
 
+/// How many of the steps right below a task are done.
+struct StepCount: Equatable {
+  let done: Int
+  let total: Int
+  var part: Double { Double(done) / Double(total) }
+}
+
 extension Store {
+  /// Only for open tasks at the top level that have subtasks.
+  func stepCount(of task: WorkItem) -> StepCount? {
+    guard task.parentID == nil, !task.done else { return nil }
+    let steps = children(task.id)
+    return steps.isEmpty ? nil : StepCount(done: steps.count(where: \.done), total: steps.count)
+  }
+
   /// Nil for a task without subtasks. Nested subtasks come before the subtask that holds them.
   func steps(of task: WorkItem) -> StepProgress? {
     var rows: [StepProgress.Row] = []
@@ -43,6 +57,17 @@ extension Store {
 
   /// Works on this subtask now. Afterwards the first open one is next again.
   func pickStep(_ item: WorkItem) { data.session?.stepID = item.id }
+
+  /// Breaks down a task. A blank title adds nothing.
+  func addStep(_ title: String, to task: WorkItem) { addSteps([title], to: task) }
+  func addSteps(_ titles: [String], to task: WorkItem) {
+    let clean = titles.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+    guard !clean.isEmpty, self.task(task.id) != nil else { return }
+    undoable(clean.count == 1 ? "Add subtask" : "Add subtasks") {
+      for title in clean { addTask(title, parentID: task.id) }
+    }
+  }
 
   /// Completes the open subtask, or the task itself when none is left.
   func completeStep() {
@@ -92,8 +117,9 @@ private struct Reorderable: ViewModifier {
             .allowsHitTesting(false)
         }
       }
-      .onDrag {
+      .planDrag(.task(task.id)) {
         Self.dragged = task.id
+        PlanDrag.item = .task(task.id)
         return .outlineItem
       }
       .onDrop(
@@ -142,8 +168,13 @@ extension View {
 struct MoveButtons: View {
   @Environment(Store.self) private var store
   let task: WorkItem
+  var beforeMove: () -> Void = {}
   var body: some View {
-    Button("Move Up") { store.shift(task, -1) }.disabled(store.neighbor(task, -1) == nil)
-    Button("Move Down") { store.shift(task, 1) }.disabled(store.neighbor(task, 1) == nil)
+    Button("Move Up") { move(-1) }.disabled(store.neighbor(task, -1) == nil)
+    Button("Move Down") { move(1) }.disabled(store.neighbor(task, 1) == nil)
+  }
+  private func move(_ step: Int) {
+    beforeMove()
+    store.shift(task, step)
   }
 }

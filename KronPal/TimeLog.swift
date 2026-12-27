@@ -30,11 +30,14 @@ struct TimeLog {
   /// What this was built from.
   let log: [Entry]
   private(set) var totals: [UUID: [Date: Double]] = [:]
+  /// Of each entry.
+  let seconds: [UUID: Double]
   /// Newest first.
   private(set) var days: [TimeDay] = []
 
   init(_ log: [Entry], calendar: Calendar) {
     self.log = log
+    seconds = Dictionary(log.map { ($0.id, $0.seconds) }, uniquingKeysWith: max)
     var slices: [Date: [TimeSlice]] = [:]
     var near: DateInterval?
     for entry in log {
@@ -162,6 +165,8 @@ struct TimeDraft: Equatable {
     guard let taskID else { return nil }
     var entry = original ?? Entry(taskID: taskID, day: start, seconds: 0)
     entry.taskID = taskID
+    // Syncing keeps the longer version of an entry, so a corrected one has to be a new entry.
+    if let original, original.seconds != seconds { entry.id = UUID() }
     entry.seconds = seconds
     if timed { entry.start = start }
     if start != opened[0] || original == nil { entry.day = calendar.startOfDay(for: start) }
@@ -178,9 +183,22 @@ extension Store {
     timeLogCache = result
     return result
   }
+  /// The time since the timer was last started or saved, which is not in the log yet.
+  var liveEntries: [Entry] {
+    let logged = timeLog.seconds
+    return entries().compactMap { entry in
+      // Another device may have logged a part of it already.
+      guard let saved = logged[entry.id] else { return entry }
+      guard entry.seconds > saved else { return nil }
+      var rest = entry
+      rest.start = entry.start?.addingTimeInterval(saved)
+      rest.seconds -= saved
+      return rest
+    }
+  }
   var liveSlices: [TimeSlice] {
     var near: DateInterval?
-    return liveEntry.map { TimeLog.slices($0, calendar: calendar, near: &near) } ?? []
+    return liveEntries.flatMap { TimeLog.slices($0, calendar: calendar, near: &near) }
   }
   /// All tracked time including the running timer, newest day first.
   var timeDays: [TimeDay] {
@@ -199,7 +217,7 @@ extension Store {
       guard let start = entry.start, let end = entry.end else { return false }
       return entry.id != draft.original?.id && start < draft.end && end > draft.start
     }
-    return liveEntry.flatMap { overlaps($0) ? $0 : nil } ?? data.log.first(where: overlaps)
+    return liveEntries.first(where: overlaps) ?? data.log.first(where: overlaps)
   }
 
   /// False when the draft is not valid.
@@ -224,19 +242,33 @@ extension Store {
     replaceTime(old, with: new)
     record(.init(name: name, oldTime: old, newTime: new))
   }
-  /// Also corrects the timer when the time belongs to the current session.
+  /// Also corrects the timer when the time is part of its countdown.
   func replaceTime(_ old: [Entry], with new: [Entry]) {
     guard !old.isEmpty || !new.isEmpty else { return }
-    var copy = data
-    if let session = copy.session, let id = session.id {
-      func counted(_ entries: [Entry]) -> Double {
-        entries.filter { $0.sessionID == id && $0.taskID == session.taskID }
-          .reduce(0) { $0 + $1.seconds }
-      }
-      copy.session?.elapsed = max(0, session.elapsed + counted(new) - counted(old))
-    }
     let ids = Set(old.map(\.id))
-    copy.log.removeAll { ids.contains($0.id) }
+    // Changed or deleted elsewhere since, which wins over an older edit.
+    guard ids.isSubset(of: Set(data.log.map(\.id))) else { return }
+    /// Edited time stays part of the countdown. Deleted time is remembered, as undo can bring it back.
+    func correct(_ elapsed: inout Double, _ logged: inout Set<UUID>?, of task: UUID) {
+      guard var known = logged else { return }
+      if !known.isDisjoint(with: ids) { known.formUnion(new.map(\.id)) }
+      func counted(_ entries: [Entry]) -> Double {
+        entries.filter { known.contains($0.id) && $0.taskID == task }.reduce(0) { $0 + $1.seconds }
+      }
+      elapsed = max(0, elapsed + counted(new) - counted(old))
+      logged = known
+    }
+    var copy = data
+    if var session = copy.session {
+      correct(&session.elapsed, &session.logged, of: session.taskID)
+      copy.session = session
+    }
+    for (task, var timer) in copy.left {
+      correct(&timer.elapsed, &timer.logged, of: task)
+      copy.left[task] = timer
+    }
+    let present = ids.union(new.map(\.id))
+    copy.log.removeAll { present.contains($0.id) }
     copy.log += new
     data = copy
   }

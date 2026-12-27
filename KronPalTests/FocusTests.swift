@@ -23,11 +23,119 @@ import XCTest
     XCTAssertEqual(store.fraction, 0)
   }
 
-  func testEventOfferIncludesTravel() {
-    let store = Store.demo()
+  func testSwitchingBackContinuesTheCountdown() throws {
+    var instant = Date(timeIntervalSince1970: 1_798_000_000)
+    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    func open() -> Store {
+      Store(
+        clock: AppClock { instant }, file: url.appending(path: "test.sqlite"),
+        service: FakeCalendarService())
+    }
+    var store = open()
+    let other = store.addTask("Other")
+    // Estimate, minutes spent, minutes left after coming back.
+    for (estimate, spent, left) in [(40, 10, 40), (40, 11, 29), (10, 4, 10), (10, 5, 5)] {
+      let task = store.addTask("Write", estimate: estimate)
+      store.start(task)
+      for _ in 0..<spent {
+        instant += 60
+        store.tick()
+      }
+      store.start(other)
+      instant += 60
+      store.start(task)
+      XCTAssertEqual(store.remaining, Double(left) * 60, accuracy: 0.1, "\(spent) of \(estimate)")
+      XCTAssertEqual(store.invested(task.id), Double(spent) * 60, accuracy: 0.1)
+    }
+    // Also after a restart, and with an estimate changed in between.
+    let task = try XCTUnwrap(store.current)
+    store.start(other)
+    store.update(task.id) { $0.estimate = 30 }
+    store.quit()
+    store = open()
+    store.start(task)
+    XCTAssertEqual(store.remaining, 25 * 60, accuracy: 0.1)
+    // Finishing it ends that round.
+    store.start(other)
+    store.toggleDone(task)
+    store.toggleDone(task)
+    store.start(task)
+    XCTAssertEqual(store.remaining, 30 * 60, accuracy: 0.1)
+  }
+
+  func testFinishingLateStillOffersTodaysTasksInOrder() {
+    var instant = Calendar.current.date(
+      from: DateComponents(year: 2026, month: 12, day: 22, hour: 9))!
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    store.addTask("Yesterday", start: store.day(-1))
+    let later = store.addTask("Later", start: instant + 7200)
+    let second = store.addTask("Second", start: instant + 3900)
+    let first = store.addTask("First", estimate: 5, start: instant + 3600)
+    store.start(store.addTask("Write", estimate: 60, start: instant))
+    for _ in 0..<13 {
+      instant += 300
+      store.tick()
+    }
     store.complete()
-    guard case .event(let event) = store.next else { return XCTFail("Missing appointment") }
-    XCTAssertEqual(event.focusTime(store), "10:45–11:45 · Leave at 10:25")
+    XCTAssertEqual(store.upcoming.map(\.id), [later.id])
+    XCTAssertEqual(store.nextItems.map(\.id), [first.id, second.id, later.id])
+    XCTAssertEqual(store.next?.id, first.id)
+    store.start(first)
+    XCTAssertEqual(store.next?.id, second.id)
+    store.complete()
+    store.toggleDone(second)
+    XCTAssertEqual(store.next?.id, later.id)
+  }
+
+  func testLeaveAlertFindsEventBehindTasks() throws {
+    let store = Store.demo()
+    let event = Appointment(title: "Train", start: store.now + 1800, duration: 30)
+    store.data.events = [
+      Appointment(title: "Travel", start: store.now + 900, duration: 15, kind: .travel), event,
+    ]
+    store.addTask("Later", start: store.now + 300)
+    XCTAssertEqual(store.pipRow, .leave)
+    let late = store.addTask("Late", start: store.now - 300)
+    XCTAssertEqual(store.pipRow, .leave)
+    XCTAssertEqual(store.nextItems.prefix(2).map(\.id), [event.id, late.id])
+    let item = try XCTUnwrap(store.next)
+    XCTAssertEqual(item.id, event.id)
+    XCTAssertEqual(store.pipDetail(item), "Leave in 15m")
+    store.data.events[0].start -= 900
+    store.data.events[0].duration = 30
+    XCTAssertEqual(store.pipDetail(try XCTUnwrap(store.next)), "Leave now")
+  }
+
+  func testLeaveAlertFindsTheEarliestDeparture() throws {
+    let midnight = Calendar.current.startOfDay(for: Store.demo().now)
+    let instant = midnight - 600
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    let train = Appointment(title: "Train", start: midnight + 1200, duration: 30)
+    store.data.events = [
+      Appointment(title: "Call", start: midnight + 600, duration: 5),
+      Appointment(title: "Travel", start: midnight - 600, duration: 30, kind: .travel), train,
+    ]
+    XCTAssertEqual(store.pipRow, .leave)
+    let item = try XCTUnwrap(store.next)
+    XCTAssertEqual(item.id, train.id)
+    XCTAssertEqual(store.pipDetail(item), "Leave now")
+    XCTAssertEqual(Set(store.nextItems.map(\.id)).count, store.nextItems.count)
+  }
+
+  func testNextSkipsTheStepsOfTheFocusedTask() {
+    let day = Calendar.current.startOfDay(for: Store.demo().now)
+    let store = Store(clock: AppClock { day + 900 }, service: FakeCalendarService())
+    let parent = store.addTask("Trip", estimate: 90, start: day - 1800)
+    let step = store.addTask("Pack", parentID: parent.id, start: day)
+    // The parent started yesterday, so its step is what is left of today.
+    XCTAssertEqual(store.next?.id, step.id)
+    let middle = store.addTask("Middle", parentID: parent.id)
+    let inner = store.addTask("Inner", parentID: middle.id, estimate: 5, start: day + 60)
+    XCTAssertEqual(store.stillOpen.map(\.id), [parent.id])
+    store.update(inner.id) { $0.start = day + 7200 }
+    store.start(parent)
+    XCTAssertNil(store.next)
   }
 
   func testStepsFollowTheChosenOrderUntilTheTaskIsLeft() throws {
@@ -133,11 +241,19 @@ import XCTest
   #if os(macOS)
     func testPipKeepsItsSizeWithLongTitles() {
       let store = Store.demo()
-      let title = String(repeating: "Very long title ", count: 20)
-      store.start(store.addTask(title, estimate: 600))
-      let view = NSHostingView(rootView: PipView(pip: FocusPip()).environment(store))
-      view.layoutSubtreeIfNeeded()
-      XCTAssertEqual(view.fittingSize, FocusPip.full)
+      store.start(store.addTask(String(repeating: "Very long title ", count: 20), estimate: 600))
+      for alarming in [false, true] {
+        if alarming {
+          store.extendFocus(0)
+          store.checkAlarm()
+          XCTAssertNotNil(store.alarm)
+        }
+        let pip = FocusPip()
+        pip.setAlarming(alarming)
+        let view = NSHostingView(rootView: PipView(pip: pip).environment(store))
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.fittingSize, FocusPip.full)
+      }
     }
 
     func testPipWindowWorksWithRealClicksAndKeys() async throws {
@@ -278,17 +394,34 @@ import XCTest
       XCTAssertEqual(store.screen, .focus)
     }
 
-    func testMinimumSizeWithLongTitlesAndSubtasks() {
-      let store = Store.demo()
+    func testScreensFitTheSmallestWindow() {
+      let store = Store(service: FakeCalendarService())
       let title = String(repeating: "Very long title ", count: 40)
-      let task = store.addTask(title)
-      for _ in 0..<45 { _ = store.addTask(title, parentID: task.id) }
-      store.start(task)
-      let view = NSHostingView(rootView: FocusScreen().environment(store))
-      view.frame = NSRect(x: 0, y: 0, width: 848, height: 680)
-      view.layoutSubtreeIfNeeded()
-      XCTAssertLessThanOrEqual(view.fittingSize.width, 848)
-      XCTAssertLessThanOrEqual(view.fittingSize.height, 680)
+      let project = Project(name: title, color: .green, deadline: store.day(-10))
+      store.data.projects = [project]
+      store.data.inboxOrder = .untouched
+      func check(_ name: String) {
+        let size = CGSize(width: 848, height: 680)
+        let screens: [(String, AnyView)] = [
+          ("focus", AnyView(FocusScreen())), ("inbox", AnyView(InboxScreen())),
+          ("project", AnyView(ProjectScreen(projectID: project.id))),
+        ]
+        for (screen, content) in screens {
+          let fitted = NSHostingController(rootView: content.environment(store))
+            .sizeThatFits(in: size)
+          XCTAssertLessThanOrEqual(fitted.width, size.width, "\(screen) \(name)")
+          XCTAssertLessThanOrEqual(fitted.height, size.height, "\(screen) \(name)")
+        }
+      }
+      check("empty")
+      for id in [project.id, nil] {
+        let task = store.addTask(title, projectID: id)
+        for _ in 0..<45 { store.addTask(title, parentID: task.id) }
+        var parent = task
+        for _ in 0..<5 { parent = store.addTask(title, parentID: parent.id) }
+        store.start(task)
+      }
+      check("full")
     }
   #endif
 }

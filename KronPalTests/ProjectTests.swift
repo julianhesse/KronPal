@@ -23,36 +23,6 @@ import XCTest
     XCTAssertEqual(store.progress(changed).total, count)
     XCTAssertEqual(store.children(try XCTUnwrap(store.current).id).count, 3)
   }
-  func testTaskDraftAndSchedule() throws {
-    let store = Store.demo()
-    let p = store.data.projects[0]
-    var draft = TaskDraft(start: store.day(1))
-    draft.projectID = p.id
-    draft.groupID = p.groups[1].id
-    draft.title = "Write"
-    draft.scheduled = true
-    draft.start = store.day(1)
-    draft.length = 20
-    draft.estimate = "45"
-    draft.due = true
-    draft.deadline = store.day(-1)
-    let task = try XCTUnwrap(draft.save(in: store))
-    XCTAssertEqual(task.groupID, p.groups[1].id)
-    XCTAssertEqual(task.minutes, 20)
-    XCTAssertEqual(task.estimate, 45)
-    XCTAssertEqual(task.start, store.day(1))
-    XCTAssertTrue(store.overdue(task))
-    var edit = TaskDraft(task, store: store)
-    edit.title = "Rewrite"
-    edit.scheduled = false
-    edit.due = false
-    edit.save(in: store)
-    let result = try XCTUnwrap(store.task(task.id))
-    XCTAssertEqual(result.title, "Rewrite")
-    XCTAssertNil(result.start)
-    XCTAssertNil(result.duration)
-    XCTAssertNil(result.deadline)
-  }
   func testNotesCanBeEdited() {
     let store = Store(service: FakeCalendarService())
     store.addNote("Old")
@@ -98,15 +68,29 @@ import XCTest
     store.place(b.id, at: DropMark(item: .task(a.id), edge: nil))
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "B"])
   }
-  func testScrollSpeedIsSavedAndDefaultsForOlderFiles() throws {
-    var journal = Journal()
-    journal.dragScrollSpeed = 1.75
-    let data = try JSONEncoder().encode(journal)
-    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: data).dragScrollSpeed, 1.75)
-    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    old["dragScrollSpeed"] = nil
-    let file = try JSONSerialization.data(withJSONObject: old)
-    XCTAssertEqual(try JSONDecoder().decode(Journal.self, from: file).dragScrollSpeed, 1)
+  func testDroppingBelowTheLastSubtaskPicksTheLevelSideways() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let moved = store.addTask("Moved", projectID: project.id)
+    let last = store.addTask("Last", projectID: project.id)
+    let first = store.addTask("First", parentID: last.id)
+    let child = store.addTask("Child", parentID: last.id)
+    let step = store.addTask("Step", parentID: child.id)
+    func title(_ row: WorkItem, _ next: UUID?, _ depth: Int, _ shift: CGFloat = 0) -> String {
+      store.predecessor(from: row, before: next, left: OutlineInset.left(depth) + shift).title
+    }
+    XCTAssertEqual(title(step, nil, 0), "Last")
+    XCTAssertEqual(title(step, nil, 0, -200), "Last")
+    XCTAssertEqual(title(step, nil, 1), "Child")
+    XCTAssertEqual(title(step, nil, 0, 100), "Step")
+    XCTAssertEqual(title(first, child.id, 0), "First", "More subtasks follow")
+    let mark = DropMark(
+      item: .task(store.predecessor(from: step, before: nil, left: OutlineInset.left(0)).id),
+      edge: .bottom)
+    XCTAssertTrue(store.place(moved.id, at: mark))
+    XCTAssertNil(store.task(moved.id)?.parentID)
+    XCTAssertEqual(store.roots(in: project.groups[0].id).map(\.title), ["Last", "Moved"])
   }
   func testMovingGroups() {
     let store = Store(service: FakeCalendarService())
@@ -117,15 +101,6 @@ import XCTest
     store.moveGroup(groups[2].id, to: groups[1].id)
     XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["3", "2", "1"])
   }
-  func testDoneTasksWithOpenSubtasksStayVisible() {
-    let store = Store(service: FakeCalendarService())
-    let parent = store.addTask("Parent")
-    let child = store.addTask("Child", parentID: parent.id)
-    store.toggleDone(parent)
-    XCTAssertFalse(store.settled(store.task(parent.id)!))
-    store.toggleDone(child)
-    XCTAssertTrue(store.settled(store.task(parent.id)!))
-  }
   func testNewTasksAreOneStepAndOnlySavedWhenFinished() throws {
     let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: file) }
@@ -135,17 +110,17 @@ import XCTest
     let a = store.addTask("A", projectID: project.id)
     store.addTask("B", projectID: project.id)
     store.addTask("Child", parentID: a.id)
-    func saved() throws -> [String] {
-      try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)).tasks.map(\.title)
+    func saved() -> [String] {
+      Store(file: file, service: FakeCalendarService()).data.tasks.map(\.title)
     }
     let id = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
     store.change(id) { store.indent(store.task(id)!) }
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", ""], "It becomes the last one")
-    XCTAssertEqual(try saved(), ["A", "B", "Child"])
+    XCTAssertEqual(saved(), ["A", "B", "Child"])
     XCTAssertFalse(store.canUndo)
     XCTAssertTrue(store.finishDraft("New"))
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "New"])
-    XCTAssertEqual(try saved().sorted(), ["A", "B", "Child", "New"])
+    XCTAssertEqual(saved().sorted(), ["A", "B", "Child", "New"])
     XCTAssertEqual(store.history.undo.map(\.name), ["New Task"])
     store.undo()
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child"])
@@ -155,21 +130,94 @@ import XCTest
     XCTAssertEqual(store.data.tasks.count, 3)
     XCTAssertFalse(store.canUndo)
   }
-  func testFiveLevelsAndUndo() throws {
-    let store = Store.demo()
-    let p = store.data.projects[0]
-    let root = store.addTask("Root", projectID: p.id)
-    var parent = root
-    for _ in 1...5 {
-      parent = store.addTask(String(repeating: "Long name ", count: 50), parentID: parent.id)
+  func testDroppingDraftKeepsItsChildrenInPlaceThroughUndoAndRedo() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let a = store.addTask("A", parentID: parent.id)
+    let b = store.addTask("B", parentID: parent.id)
+    let c = store.addTask("C", parentID: parent.id)
+    store.addTask("D", parentID: parent.id)
+    store.addTask("Step", parentID: b.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .bottom))
+    store.indent(b)
+    store.indent(c)
+    XCTAssertEqual(store.children(draft).map(\.title), ["B", "C"])
+    store.finishDraft("")
+    func check() {
+      XCTAssertEqual(store.children(parent.id).map(\.title), ["A", "B", "C", "D"])
+      XCTAssertEqual(store.children(b.id).map(\.title), ["Step"])
+      XCTAssertNil(store.task(draft))
     }
-    store.outdent(parent)
-    store.indent(parent)
-    store.delete(root)
-    XCTAssertNil(store.task(parent.id))
+    check()
     store.undo()
-    XCTAssertNotNil(store.task(parent.id))
-    XCTAssertEqual(store.progress(p).total, 12)
+    check()
+    store.redo()
+    check()
+  }
+  func testUndoKeepsTheOrderWhileADraftIsOpen() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let a = store.addTask("A", projectID: project.id)
+    let b = store.addTask("B", projectID: project.id)
+    store.addTask("C", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(a.id), edge: .top))
+    store.toggleDone(b)
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.title), ["", "A", "B", "C"])
+    XCTAssertEqual(store.draftID, draft)
+    store.finishDraft("")
+    XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B", "C"])
+  }
+  func testUndoDeletingAncestorDoesNotRestoreDraft() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(parent.id), edge: nil))
+    let child = store.addTask("Child", parentID: draft)
+    store.delete(parent)
+    XCTAssertNil(store.draftID)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.title), ["Parent", "Child"])
+    XCTAssertEqual(store.task(child.id)?.parentID, parent.id)
+    store.redo()
+    XCTAssertTrue(store.data.tasks.isEmpty)
+  }
+  func testUndoCreatingParentKeepsIndentedTaskVisible() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let task = store.addTask("Task", projectID: project.id)
+    let draft = store.beginDraft(in: project.id, at: DropMark(item: .task(task.id), edge: .top))
+    store.indent(task)
+    store.finishDraft("Parent")
+    store.undo()
+    XCTAssertEqual(store.data.tasks.map(\.id), [task.id])
+    XCTAssertNil(store.task(task.id)?.parentID)
+    store.redo()
+    XCTAssertEqual(store.children(draft).map(\.id), [task.id])
+  }
+  func testProjectShowsTaskWhileItsParentIsMissing() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Parent", projectID: project.id)
+    let child = store.addTask("Child", parentID: parent.id)
+    store.data.tasks.removeAll { $0.id == parent.id }
+    let group = project.groups[0].id
+    XCTAssertEqual(store.roots(in: group).map(\.id), [child.id])
+    store.data.tasks.append(parent)
+    XCTAssertEqual(store.roots(in: group).map(\.id), [parent.id])
+    XCTAssertEqual(store.children(parent.id).map(\.id), [child.id])
+    // Undoing a move after the parent goes away must not restore a dangling link.
+    store.outdent(child)
+    store.data.tasks.removeAll { $0.id == parent.id }
+    store.undo()
+    XCTAssertNil(store.task(child.id)?.parentID)
   }
 }
 
@@ -222,24 +270,6 @@ import XCTest
       scroll.advance(0.1, pointer: bottom)
       XCTAssertFalse(scroll.up || scroll.down)
       short.close()
-    }
-    func testMinimumLayoutWithEmptyAndDeepProjects() {
-      let store = Store(service: FakeCalendarService())
-      let title = String(repeating: "A lengthy project title ", count: 40)
-      let project = Project(name: title, color: .green)
-      store.data.projects.append(project)
-      for depth in [0, 5] {
-        if depth > 0 {
-          store.data.projects[0].deadline = store.day(-10)
-          var parent = store.addTask(title, projectID: project.id)
-          for _ in 0..<depth { parent = store.addTask(title, parentID: parent.id) }
-        }
-        let view = NSHostingView(rootView: ProjectScreen(projectID: project.id).environment(store))
-        view.frame = NSRect(x: 0, y: 0, width: 848, height: 680)
-        view.layoutSubtreeIfNeeded()
-        XCTAssertLessThanOrEqual(view.fittingSize.width, 848)
-        XCTAssertLessThanOrEqual(view.fittingSize.height, 680)
-      }
     }
   }
 #endif

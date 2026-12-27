@@ -25,6 +25,32 @@ extension Store {
     }
     return false
   }
+  /// How many tasks are above this one.
+  func depth(of task: WorkItem) -> Int {
+    var depth = 0
+    var seen: Set<UUID> = [task.id]
+    var next = self.task(task.parentID)
+    while let parent = next, parent.groupID == task.groupID, seen.insert(parent.id).inserted {
+      depth += 1
+      next = self.task(parent.parentID)
+    }
+    return depth
+  }
+  /// The task a dragged one should follow when it lands below the last row of one or more
+  /// branches: the row itself, or one of its parents if the dragged row is further to the left.
+  func predecessor(from row: WorkItem, before next: UUID?, left: CGFloat) -> WorkItem {
+    var result = row
+    var level = depth(of: row)
+    while level > 0, let parent = task(result.parentID),
+      left < (OutlineInset.left(level) + OutlineInset.left(level - 1)) / 2,
+      // More of this branch follows, so a task can only leave it further down.
+      next.map({ contains($0, in: parent.id) }) != true
+    {
+      result = parent
+      level -= 1
+    }
+    return result
+  }
   /// Moves a task with its subtasks next to or into another task, or to the end of a group.
   @discardableResult func place(_ id: UUID, at mark: DropMark) -> Bool {
     guard var item = task(id) else { return false }
@@ -78,10 +104,21 @@ extension Store {
   }
 }
 
+/// How far rows are indented at each depth.
+enum OutlineInset {
+  static func step(_ depth: Int) -> CGFloat { depth < 5 ? 38 : 8 }
+  static func left(_ depth: Int) -> CGFloat { (0...max(0, depth)).reduce(0) { $0 + step($1) } }
+}
+
 extension ProjectDetail {
   func drag(_ item: OutlineItem) -> NSItemProvider {
     endEditing()
     dragging = item
+    dragStart = nil
+    switch item {
+    case .task(let id): PlanDrag.item = .task(id)
+    case .group(let id): PlanDrag.item = .group(id)
+    }
     dragCount += 1
     let count = dragCount
     autoscroll.begin(factor: store.data.dragScrollSpeed) {
@@ -96,7 +133,10 @@ extension ProjectDetail {
     return .outlineItem
   }
   /// The result of dropping at a height, given as a fraction of the row. Nil when not possible.
-  func mark(over item: OutlineItem?, group: UUID, at fraction: CGFloat) -> DropMark? {
+  /// The shift is how far the pointer moved sideways since the drag began.
+  func mark(over item: OutlineItem?, group: UUID, at fraction: CGFloat, shift: CGFloat)
+    -> DropMark?
+  {
     switch dragging {
     case nil: return nil
     case .group(let id):
@@ -108,10 +148,10 @@ extension ProjectDetail {
     case .task(let id):
       guard let item, let moved = store.task(id) else { return nil }
       guard case .task(let other) = item else { return DropMark(item: item, edge: nil) }
+      guard let target = store.task(other), !store.contains(other, in: id) else { return nil }
       // Open tasks cannot go among the finished ones, they would show up elsewhere.
-      guard let target = store.task(other), !store.contains(other, in: id),
-        !store.settled(target) || store.settled(moved)
-      else { return nil }
+      func fits(_ task: WorkItem) -> Bool { !store.settled(task) || store.settled(moved) }
+      if fraction <= 0.625, !fits(target) { return nil }
       // With both neighbours, the space between two tasks is three times as tall as the middle.
       if fraction < 0.375 { return DropMark(item: item, edge: .top) }
       if fraction <= 0.625 { return DropMark(item: item, edge: nil) }
@@ -119,9 +159,14 @@ extension ProjectDetail {
       if !folded.contains(other) || !query.isEmpty,
         let first = split(store.children(other)).rest.first(where: { $0.id != id })
       {
-        return DropMark(item: .task(first.id), edge: .top)
+        return fits(target) ? DropMark(item: .task(first.id), edge: .top) : nil
       }
-      return DropMark(item: item, edge: .bottom)
+      // Below the last subtask, the dragged row keeps its level unless it is moved sideways.
+      let rows = visibleRows.filter { !store.contains($0, in: id) }
+      let next = rows.firstIndex(of: other).flatMap { rows.dropFirst($0 + 1).first }
+      let previous = store.predecessor(
+        from: target, before: next, left: OutlineInset.left(store.depth(of: moved)) + shift)
+      return fits(previous) ? DropMark(item: .task(previous.id), edge: .bottom) : nil
     }
   }
   func drop(_ mark: DropMark) {
@@ -138,10 +183,16 @@ extension ProjectDetail {
 
 extension NSItemProvider {
   /// Carries no data. The view that starts the drag remembers what is dragged.
-  static var outlineItem: NSItemProvider {
+  static var outlineItem: NSItemProvider { marker(.outlineItem) }
+  /// Can only be dropped on the calendar.
+  static func planItem(_ item: PlanDrag) -> NSItemProvider {
+    PlanDrag.item = item
+    return marker(.planItem)
+  }
+  private static func marker(_ type: UTType) -> NSItemProvider {
     let provider = NSItemProvider()
     provider.registerDataRepresentation(
-      forTypeIdentifier: UTType.outlineItem.identifier, visibility: .ownProcess
+      forTypeIdentifier: type.identifier, visibility: .ownProcess
     ) { done in
       done(Data(), nil)
       return nil
@@ -153,6 +204,8 @@ extension UTType {
   /// Only used inside the app, so nothing dragged in from elsewhere matches it.
   static let outlineItem = UTType(
     exportedAs: "com.julianhesse.kronpal.outline-item", conformingTo: .data)
+  static let planItem = UTType(
+    exportedAs: "com.julianhesse.kronpal.plan-item", conformingTo: .data)
 }
 
 /// Fills the gap between two rows, where the dragged item will go.
@@ -220,9 +273,13 @@ private struct OutlineDrop: DropDelegate {
   let group: UUID
   let height: CGFloat
   private func mark(_ info: DropInfo) -> DropMark? {
-    detail.mark(over: item, group: group, at: info.location.y / max(1, height))
+    // Every drop area starts at the left edge of the outline, so the positions are comparable.
+    detail.mark(
+      over: item, group: group, at: info.location.y / max(1, height),
+      shift: info.location.x - (detail.dragStart ?? info.location.x))
   }
   func dropUpdated(info: DropInfo) -> DropProposal? {
+    if detail.dragStart == nil { detail.dragStart = info.location.x }
     let next = mark(info)
     if detail.dropMark != next { detail.dropMark = next }
     return DropProposal(operation: next == nil ? .forbidden : .move)

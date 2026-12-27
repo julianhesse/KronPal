@@ -5,10 +5,12 @@ import SwiftUI
     var body: some View {
       TabView {
         Tab("General", systemImage: "gearshape") { GeneralPreferences() }
+        Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
         Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
         Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
+        Tab("Data", systemImage: "externaldrive") { DataPreferences() }
         Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
-      }.frame(width: 460, height: 460)
+      }.frame(width: 520, height: 460)
     }
   }
   private struct GeneralPreferences: View {
@@ -36,8 +38,13 @@ import SwiftUI
           DatePicker("Start", selection: time(true), displayedComponents: .hourAndMinute)
           DatePicker("End", selection: time(false), displayedComponents: .hourAndMinute)
         }
-        Section("Tasks") {
-          Toggle("Play a sound when you complete a task", isOn: $store.data.sounds)
+        Section {
+          Toggle("Open picture in picture when I switch apps", isOn: $store.data.autoPip)
+        } header: {
+          Text("Focus")
+        } footer: {
+          Text("Shows your timer while a task is in focus, and closes when you come back.")
+            .foregroundStyle(.secondary)
         }
         Section {
           LabeledContent("Scroll speed while dragging") {
@@ -84,8 +91,9 @@ import SwiftUI
           Text(
             kind == .calendar
               ? "Shows your events next to your tasks. KronPal never changes them."
-              : "Imports open reminders as tasks and syncs completion both ways. Tasks you planned "
-                + "or worked on stay when you turn off their list."
+              : "Imports open reminders as tasks and syncs completion both ways. Change titles "
+                + "and deadlines in Apple Reminders. Tasks you planned or worked on stay when "
+                + "you turn off their list."
           ).foregroundStyle(.secondary)
         }
         if on {

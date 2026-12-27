@@ -30,6 +30,22 @@ struct OverviewScreen: View {
   /// The day that decides which month is named: the middle of a visible week.
   private var date: Date { span == .week ? store.day(3, from: first) : first }
 
+  /// The selected task, as long as it is on screen.
+  private var selected: WorkItem? {
+    guard span != .month, editor.draft == nil, let task = store.task(editor.selected),
+      !store.data.archive.contains(task),
+      let start = task.start
+    else { return nil }
+    let end = start.addingTimeInterval(Double(task.minutes) * 60)
+    let hours = editor.visibleHours
+    let shown = (0..<(span == .day ? 1 : 7)).contains {
+      let day = store.day($0, from: first)
+      return start < min(day.addingTimeInterval(hours.upperBound * 3600), store.day(1, from: day))
+        && end > max(day.addingTimeInterval(hours.lowerBound * 3600), day)
+    }
+    return shown ? task : nil
+  }
+
   private func start(of span: CalendarSpan, for date: Date) -> Date {
     span == .month ? date : span.dates(date, calendar: store.calendar)[0]
   }
@@ -53,7 +69,20 @@ struct OverviewScreen: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         TodayPanel().frame(width: compact ? 270 : 320)
       }
-    }.environment(editor).onDisappear { editor.close(in: store) }
+    }.environment(editor).finishesEditing { editor.close(in: store) }
+      .deletesTask { if let task = selected { editor.delete(task, in: store) } }
+      .task(id: store.revealed) {
+        guard let block = store.block(store.revealed) else { return }
+        if span == .month { span = .week }
+        let day = store.day(0, from: block.start)
+        let days = span == .day ? 1 : 7
+        if day < first || day >= store.day(days, from: first) { anchor = start(of: span, for: day) }
+        // The day has to be on screen before the popover can point to it.
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        store.revealed = nil
+        editor.showBlock(block.id, on: day, in: store)
+      }
   }
 
   func show(_ new: CalendarSpan) {
@@ -61,7 +90,7 @@ struct OverviewScreen: View {
     let count = span == .week ? 7 : 1
     let visible = store.today >= first && store.today < store.day(count, from: first)
     let sameMonth = store.calendar.isDate(first, equalTo: store.today, toGranularity: .month)
-    let focus = (span == .month ? sameMonth : visible) ? store.today : first
+    let focus = (span == .month ? sameMonth : visible) ? store.today : new == .month ? date : first
     anchor = start(of: new, for: focus)
     span = new
   }
@@ -100,7 +129,7 @@ struct OverviewScreen: View {
       PillButton(title: "Today") { anchor = start(of: span, for: store.today) }
       PillButton(title: "", icon: "chevron.right") { step(1) }.help("Next")
       PillButton(title: "New", icon: "plus", fill: KP.focus, ink: .black) {
-        editor.open(TaskDraft(start: store.nextSlot), at: .button, in: store)
+        editor.open(TaskDraft(start: store.freeSlot(WorkItem.defaultEstimate)), at: .button, in: store)
       }.keyboardShortcut("n").taskPopover(.button, edge: .bottom)
     }.padding(.leading, compact ? 12 : 24).padding(.trailing, compact ? 8 : 16)
       .padding(.top, 8).frame(height: 68)

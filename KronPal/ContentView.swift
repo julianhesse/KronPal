@@ -3,6 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
   @Environment(Store.self) private var store
+  #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+  #endif
   var body: some View {
     HStack(spacing: 0) {
       Sidebar()
@@ -14,6 +17,8 @@ struct ContentView: View {
         case .project(let id): ProjectScreen(projectID: id)
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The days on screen are midnights of the time zone.
+        .id(store.calendar.timeZone)
     }.foregroundStyle(.white).background(.black).ignoresSafeArea()
       .frame(minWidth: 1080, minHeight: 680)
       .overlay(alignment: .bottom) {
@@ -21,15 +26,18 @@ struct ContentView: View {
         ZStack {
           if store.screen != .focus, store.lastCompleted != nil, let next = store.next {
             HStack(spacing: 14) {
+              let today = store.calendar.isDate(next.start, inSameDayAs: store.today)
+              let when =
+                today ? " at " + KP.time(next.start) : " · " + store.sessionLabel(next.start)
               switch next {
               case .task(let task):
-                Text("Next: " + task.title)
-                PillButton(title: "Start", fill: KP.focus, ink: .black) {
-                  store.start(task)
-                  store.screen = .focus
-                }
+                Text("Next: " + task.title + when)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: task) }
+              case .block(let block, let name):
+                Text("Next: " + name + when)
+                PillButton(title: "Start", fill: KP.focus, ink: .black) { store.focus(on: block) }
               case .event(let event):
-                Text("Next: " + event.title + " at " + KP.time(event.start))
+                Text("Next: " + event.title + when)
                 if store.leaveTime(event) < event.start {
                   Text("Leave at " + KP.time(store.leaveTime(event))).foregroundStyle(KP.focus)
                 }
@@ -60,29 +68,41 @@ struct ContentView: View {
       } message: { _ in
         Text(store.awayMessage)
       }
+      .overlay { CelebrationOverlay() }
       .overlay(alignment: .top) {
-        if let message = store.errorMessage {
-          HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
-            Text(message).lineLimit(3)
-            Button {
-              store.errorMessage = nil
-            } label: {
-              Image(systemName: "xmark")
-            }.buttonStyle(.plain).help("Dismiss")
-          }.font(.system(size: 13)).padding(14)
-            .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14)).padding(20)
-            .frame(maxWidth: 640)
-        }
+        VStack(spacing: 10) {
+          AlarmBanner()
+          errorBanner
+        }.padding(20)
+          .animation(KP.motion(.spring(duration: 0.4, bounce: 0.2)), value: store.alarm)
       }
-
+      #if os(macOS)
+        .onAppear { FocusPip.shared.openMain = { openWindow(id: "main") } }
+      #endif
+  }
+  @ViewBuilder private var errorBanner: some View {
+    if let message = store.storageError ?? store.errorMessage {
+      HStack(spacing: 12) {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
+        Text(message).lineLimit(3)
+        if store.storageError == nil {
+          Button {
+            store.errorMessage = nil
+          } label: {
+            Image(systemName: "xmark")
+          }.buttonStyle(.plain).help("Dismiss")
+        }
+      }.font(.system(size: 13)).padding(14)
+        .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: 600)
+    }
   }
 }
 extension Store {
   var awayMessage: String {
     guard let start = awaySince, let current else { return "" }
     let day =
-      calendar.isDate(start, inSameDayAs: now)
+      calendar.isDate(start, inSameDayAs: today)
       ? "" : start.formatted(.dateTime.weekday(.wide)) + ", "
     return "KronPal was closed or your Mac was asleep since \(day)\(KP.time(start)), while "
       + "“\(current.title)” was running. The time before that is saved."
@@ -91,7 +111,8 @@ extension Store {
 struct Sidebar: View {
   @Environment(Store.self) var store
   @State private var adding = false
-  @State private var deleting: Project?
+  @State fileprivate var archiveShown = false
+  @State fileprivate var deleting: Project?
   @State private var name = ""
   @State private var color = Hue.blue
   @State private var due = false
@@ -100,10 +121,7 @@ struct Sidebar: View {
     _ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil,
     count: Int? = nil
   ) -> some View {
-    Button {
-      store.screen = screen
-    } label: {
-      HStack(spacing: 10) {
+    HStack(spacing: 10) {
         if let icon {
           Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundStyle(
             store.screen == screen ? KP.focus : .white
@@ -122,12 +140,15 @@ struct Sidebar: View {
       }.padding(.horizontal, 9).frame(height: 32).background(
         store.screen == screen ? KP.control : .clear, in: RoundedRectangle(cornerRadius: 8)
       ).contentShape(Rectangle())
-    }
+      // Not a button, because a button would swallow the drag.
+      .onTapGesture { store.screen = screen }
+      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityAction { store.screen = screen }
   }
   var body: some View {
     VStack(spacing: 2) {
-      row("Overview", .overview, "calendar")
-      let waiting = store.inbox.openCount
+      row("Overview", .overview, "calendar").modifier(OpensCalendar())
+      let waiting = store.inbox.split().open.count(where: store.waits)
       row("Inbox", .inbox, "tray", count: waiting > 0 ? waiting : nil)
       row("Focus", .focus, "timer")
       HStack {
@@ -144,42 +165,20 @@ struct Sidebar: View {
       ).padding(.bottom, 4)
       ScrollView {
         VStack(spacing: 2) {
-          ForEach(store.data.projects) { p in
-            let progress = store.progress(p)
-            row(p.name, .project(p.id), nil, p, count: progress.total - progress.done).contextMenu {
+          ForEach(store.activeProjects) { p in
+            let open = store.tasks(in: p).count { $0.parentID == nil && store.waits($0) }
+            row(p.name, .project(p.id), nil, p, count: open).planDrag(.project(p.id))
+              .contextMenu {
+              Button("Start focus…") { store.chooseFocus(in: FocusPlace(projectID: p.id)) }
+              Button("Reserve time") { store.reserveAndShow(p.id) }
+              Button("Archive project") { store.archive(p.id) }
               Button("Delete project…", role: .destructive) { deleting = p }
             }
           }
+          archive
         }
       }
-      if store.screen != .focus, let t = store.current {
-        VStack(alignment: .leading, spacing: 9) {
-          HStack {
-            Text(store.timerText).font(.system(size: 24, weight: .bold)).monospacedDigit()
-              .foregroundStyle(KP.focus)
-            Spacer()
-            Button {
-              store.toggleTimer()
-            } label: {
-              Image(systemName: store.running ? "pause.fill" : "play.fill").frame(
-                width: 24, height: 24)
-            }.help(store.running ? "Pause" : "Resume")
-            Button {
-              store.complete()
-            } label: {
-              Image(systemName: "checkmark").bold().frame(width: 24, height: 24)
-            }.help("Complete")
-          }
-          Text(t.title).lineLimit(1)
-          GeometryReader { g in
-            Capsule().fill(KP.control).overlay(alignment: .leading) {
-              Capsule().fill(KP.focus).frame(width: g.size.width * (1 - store.fraction))
-                .animation(KP.motion(.smooth(duration: 0.4)), value: store.planned)
-            }
-          }.frame(height: 4)
-        }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture
-        { store.screen = .focus }
-      }
+      SidebarTimer()
     }.buttonStyle(.plain).font(.system(size: 14)).padding(.horizontal, 12).padding(.bottom, 12)
       .padding(.top, 56).frame(width: 232).background(KP.surface)
       .confirmationDialog(
@@ -220,6 +219,69 @@ struct Sidebar: View {
           }
         }.padding(24).frame(width: 410)
       }
+  }
+}
+extension Sidebar {
+  /// Archived projects, behind one line below the others.
+  @ViewBuilder fileprivate var archive: some View {
+    let projects = store.archivedProjects
+    if !projects.isEmpty {
+      Button {
+        archiveShown.toggle()
+      } label: {
+        HStack(spacing: 10) {
+          Image(systemName: archiveShown ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold)).frame(width: 18)
+          Text("Archived")
+          Spacer()
+          Text("\(projects.count)").font(.system(size: 12))
+        }.font(.system(size: 13)).foregroundStyle(KP.secondary).padding(.horizontal, 9)
+          .frame(height: 32).contentShape(Rectangle())
+      }.help(archiveShown ? "Hide archived projects" : "Show archived projects")
+      if archiveShown {
+        ForEach(projects) { p in
+          row(p.name, .project(p.id), nil, p).opacity(store.screen == .project(p.id) ? 1 : 0.6)
+            .contextMenu {
+              Button("Restore project") { store.unarchive(p.id) }
+              Button("Delete project…", role: .destructive) { deleting = p }
+            }
+        }
+      }
+    }
+  }
+}
+private struct SidebarTimer: View {
+  @Environment(Store.self) var store
+  var body: some View {
+    if store.screen != .focus, let t = store.current {
+      VStack(alignment: .leading, spacing: 9) {
+        HStack {
+          Text(store.timerText).font(.system(size: 24, weight: .bold)).monospacedDigit()
+            .foregroundStyle(KP.focus)
+          Spacer()
+          Button {
+            store.toggleTimer()
+          } label: {
+            Image(systemName: store.running ? "pause.fill" : "play.fill").frame(
+              width: 24, height: 24)
+          }.help(store.running ? "Pause" : "Resume")
+          Button {
+            store.complete()
+          } label: {
+            Image(systemName: "checkmark").bold().frame(width: 24, height: 24)
+          }.help("Complete")
+        }
+        Text(t.title).lineLimit(1)
+        GeometryReader { g in
+          Capsule().fill(KP.control).overlay(alignment: .leading) {
+            Capsule().fill(KP.focus).frame(width: g.size.width * (1 - store.fraction))
+              .animation(KP.motion(.smooth(duration: 0.4)), value: store.planned)
+          }
+        }.frame(height: 4)
+      }.padding(14).background(KP.focusTint, in: RoundedRectangle(cornerRadius: 14)).onTapGesture {
+        store.screen = .focus
+      }
+    }
   }
 }
 #if os(macOS) && DEBUG

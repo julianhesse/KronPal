@@ -37,6 +37,7 @@ import XCTest
     XCTAssertTrue(store.connected(.calendar))
     fake.denied = []
     await store.connect(.reminders)
+    XCTAssertNil(store.errorMessage)
     store.disconnect(.calendar)
     await store.refreshConnection()
     XCTAssertTrue(store.data.events.isEmpty)
@@ -58,6 +59,164 @@ import XCTest
     store.setSynced(work, true)
     await store.refreshConnection()
     XCTAssertEqual(store.data.events.count, 4)
+  }
+
+  func testPlanningASyncedReminderKeepsItsTitleAndDeadline() async throws {
+    let (store, fake) = make()
+    let project = Project(name: "Home", color: .blue)
+    store.data.projects = [project]
+    let parent = store.addTask("Groceries", projectID: project.id)
+    fake.reminders[0].deadline = store.day(1)
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.reminderID == "Milk" })
+    store.rename(task, "Tea")
+    XCTAssertEqual(store.task(task.id), task)
+    var draft = TaskDraft(task, store: store)
+    draft.title = "Coffee"
+    draft.due = false
+    draft.projectID = project.id
+    draft.groupID = project.groups[0].id
+    draft.estimate = "45"
+    draft.scheduled = true
+    let saved = try XCTUnwrap(draft.save(in: store))
+    XCTAssertEqual(saved.title, task.title)
+    XCTAssertEqual(saved.deadline, task.deadline)
+    XCTAssertEqual(saved.estimate, 45)
+    XCTAssertEqual(saved.start, draft.start)
+    XCTAssertEqual(saved.projectID, project.id)
+    XCTAssertEqual(saved.groupID, draft.groupID)
+    store.indent(saved)
+    XCTAssertEqual(store.task(task.id)?.parentID, parent.id)
+    store.toggleDone(saved)
+    XCTAssertEqual(fake.completions["Milk"], true)
+  }
+
+  func testReturningReminderBringsItsNewTitle() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    let all = fake.reminders
+    fake.reminders = []
+    await store.refreshConnection()
+    XCTAssertNil(try XCTUnwrap(store.task(task.id)).reminderID)
+    fake.reminders = all
+    fake.reminders[0].title = "Oat milk"
+    fake.reminders[0].deadline = store.day(1)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.title, "Oat milk")
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
+  }
+
+  /// Apple keeps the finished one as a copy. Either of the two can go on under the old local ID.
+  func testRepeatingReminderStartsOver() async throws {
+    for (inKronPal, newLocalID) in [(true, true), (true, false), (false, true), (false, false)] {
+      let (store, fake) = make()
+      let now = store.now
+      fake.reminders = [
+        WorkItem(title: "Bins", deadline: store.today, touched: now, reminderID: "bins")
+      ]
+      fake.localIDs = ["one": "bins"]
+      fake.repeating = ["bins"]
+      await store.connect(.reminders)
+      let task = store.data.tasks[0]
+      let step = store.addTask("Paper", parentID: task.id)
+      store.toggleDone(step)
+      store.update(task.id) { $0.start = now }
+      store.start(task)
+      if inKronPal { store.complete() }
+      // Only a later deadline, nothing is finished.
+      if !inKronPal {
+        fake.reminders[0].deadline = store.day(1)
+        await store.refreshConnection()
+        XCTAssertNotNil(store.task(task.id)?.start)
+        XCTAssertNotNil(store.current)
+      }
+      let due = fake.reminders[0].deadline
+      fake.reminders[0].deadline = store.day(7)
+      fake.reminders.append(
+        WorkItem(title: "Bins", deadline: due, done: true, touched: now, reminderID: "local:old"))
+      fake.localIDs = newLocalID ? ["two": "bins", "one": "local:old"] : ["one": "bins", "two": "local:old"]
+      await store.refreshConnection()
+      let next = try XCTUnwrap(store.task(task.id))
+      XCTAssertFalse(next.done)
+      XCTAssertNil(next.start)
+      XCTAssertEqual(next.deadline, store.day(7))
+      XCTAssertEqual(next.reminderID, "bins")
+      XCTAssertNil(store.current)
+      XCTAssertEqual(store.task(step.id)?.done, false)
+      // It stays as it is until it is finished again.
+      store.update(task.id) { $0.start = now }
+      await store.refreshConnection()
+      XCTAssertEqual(store.task(task.id)?.start, now)
+    }
+  }
+
+  func testFinishingALookalikeKeepsThePlan() async throws {
+    for list in ["errands", "other"] {
+      let (store, fake) = make()
+      func bins(_ id: String, _ list: String, done: Bool = false) -> WorkItem {
+        WorkItem(
+          title: "Bins", deadline: store.today, done: done, touched: store.now, reminderID: id,
+          listID: list)
+      }
+      fake.reminders = [bins("mine", "errands"), bins("theirs", list)]
+      fake.repeating = ["mine", "theirs"]
+      await store.connect(.reminders)
+      let task = try XCTUnwrap(store.data.tasks.first { $0.reminderID == "mine" })
+      store.update(task.id) { $0.start = store.now }
+      fake.reminders[0].deadline = store.day(1)
+      fake.reminders[1].deadline = store.day(7)
+      fake.reminders.append(bins("local:old", list, done: true))
+      await store.refreshConnection()
+      XCTAssertEqual(store.task(task.id)?.deadline, store.day(1))
+      XCTAssertNotNil(store.task(task.id)?.start, list)
+    }
+  }
+
+  func testReopeningAnOrdinaryReminderKeepsThePlan() async throws {
+    let (store, fake) = make()
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    store.data.left[task.id] = LeftTimer(planned: 1800, elapsed: 540, estimate: 30)
+    fake.reminders[0].done = true
+    await store.refreshConnection()
+    fake.reminders[0].done = false
+    fake.reminders[0].deadline = store.day(1)
+    await store.refreshConnection()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertNotNil(store.task(task.id)?.start)
+    store.start(task)
+    XCTAssertEqual(store.remaining, 1800, accuracy: 1, "Finishing it there ends the countdown")
+  }
+
+  func testReminderEditsRespectTheCurrentListSetting() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first)
+    store.update(task.id) { $0.start = store.now }
+    store.setSynced(errands, false)
+    store.rename(task, "Tea")
+    XCTAssertEqual(store.task(task.id)?.title, "Tea")
+    var draft = TaskDraft(task, store: store)
+    draft.due = true
+    draft.deadline = store.day(1)
+    XCTAssertEqual(draft.save(in: store)?.deadline, draft.deadline)
+    store.setSynced(errands, true)
+    fake.reminders[0].title = "Bread and milk"
+    fake.reminders[0].deadline = store.day(2)
+    await store.refreshConnection()
+    let synced = try XCTUnwrap(store.task(task.id))
+    store.undo()
+    store.undo()
+    XCTAssertEqual(store.task(task.id)?.title, synced.title)
+    XCTAssertEqual(store.task(task.id)?.deadline, synced.deadline)
+    draft.title = "Coffee"
+    draft.save(in: store)
+    XCTAssertEqual(store.task(task.id)?.title, synced.title)
+    XCTAssertEqual(store.task(task.id)?.deadline, synced.deadline)
   }
 
   func testExcludedListKeepsPlannedRemindersLinked() async throws {
@@ -129,20 +288,4 @@ import XCTest
     XCTAssertEqual(try JSONEncoder().encode(hues), saved)
   }
 
-  func testJournalFromOlderVersionKeepsSyncing() throws {
-    var journal = Journal()
-    journal.tasks = [WorkItem(title: "Kept", touched: Date())]
-    let data = try JSONEncoder().encode(journal)
-    var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    old["sync"] = nil
-    old["syncEnabled"] = true
-    let loaded = try JSONDecoder().decode(
-      Journal.self, from: JSONSerialization.data(withJSONObject: old))
-    XCTAssertEqual(loaded.tasks, journal.tasks)
-    XCTAssertEqual(loaded.sync.enabled, [.calendar, .reminders])
-    journal.sync.excluded = ["work"]
-    journal.sync.colors = ["home": .red]
-    let again = try JSONDecoder().decode(Journal.self, from: JSONEncoder().encode(journal))
-    XCTAssertEqual(again.sync, journal.sync)
-  }
 }

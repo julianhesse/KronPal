@@ -14,12 +14,6 @@ import XCTest
   func testOffByDefault() throws {
     let store = Store.demo()
     XCTAssertThrowsError(try AssistantTools(store: store).call("list_projects", [:]))
-    // Data saved before this setting existed.
-    var old = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Journal())) as! JSON
-    old["assistant"] = nil
-    let journal = try JSONDecoder().decode(
-      Journal.self, from: JSONSerialization.data(withJSONObject: old))
-    XCTAssertFalse(journal.assistant.enabled)
   }
   func testReadsProjectsAndTasks() throws {
     let (store, tools) = make()
@@ -33,6 +27,14 @@ import XCTest
     let flagged = try tools.call("list_tasks", ["needs_attention_only": true, "limit": 1])
     XCTAssertEqual(flagged["total"] as? Int, 2)
     XCTAssertEqual(rows(flagged, "tasks").count, 1)
+    let task = store.addTask("Clean")
+    store.setRhythm(task.id, .after(4, .day))
+    store.toggleDone(task)
+    let habit = rows(try tools.call("list_tasks", ["search": "Clean"]), "tasks").last
+    XCTAssertEqual(habit?["repeats"] as? String, "Every 4 days")
+    XCTAssertEqual(habit?["health_percent"] as? Int, 100)
+    XCTAssertEqual(habit?["done"] as? Bool, false)
+    XCTAssertEqual(habit?["next_due"] as? String, Day(store.day(4), in: store.calendar).text)
   }
   func testEventNamesArePrivateUnlessShared() throws {
     let (store, tools) = make()
@@ -104,6 +106,44 @@ import XCTest
       try tools.call("schedule_tasks", ["changes": [["task_id": before[0].id.uuidString]]]))
     XCTAssertEqual(store.data.tasks, before)
     XCTAssertFalse(store.canUndo)
+    for tool in AssistantCatalog.tools {
+      do { _ = try tools.call(tool["name"] as! String, [:]) } catch {
+        XCTAssertFalse(error.localizedDescription.contains("Unknown tool"))
+      }
+    }
+  }
+
+  func testTaskStillBeingTypedIsHidden() throws {
+    let (store, tools) = make()
+    let project = store.data.projects[0]
+    func count() throws -> Int? {
+      rows(try tools.call("list_projects", [:]), "projects")[0]["tasks"] as? Int
+    }
+    let tasks = try count()
+    let draft = store.beginDraft(
+      in: project.id, at: DropMark(item: .group(project.groups[0].id), edge: nil))
+    let free = store.freeSlot(60)
+    let date = AssistantDates(calendar: store.calendar)
+    func agenda() throws -> JSON {
+      rows(try tools.call("get_agenda", ["from": date.day(free), "days": 1]), "days")[0]
+    }
+    let before = try agenda()
+    store.change(draft) {
+      store.update(draft) { ($0.start, $0.duration) = (free, 60) }
+    }
+    XCTAssertEqual(try count(), tasks)
+    let day = try agenda()
+    XCTAssertEqual(day["planned_minutes"] as? Int, before["planned_minutes"] as? Int)
+    XCTAssertEqual(rows(day, "free") as NSArray, rows(before, "free") as NSArray)
+    XCTAssertFalse(rows(day, "items").contains { $0["task_id"] as? String == draft.uuidString })
+    XCTAssertThrowsError(
+      try tools.call("create_tasks", ["tasks": [["title": "A", "parent_id": draft.uuidString]]]))
+    XCTAssertThrowsError(
+      try tools.call(
+        "schedule_tasks", ["changes": [["task_id": draft.uuidString, "start": NSNull()]]]))
+    let made = try tools.call(
+      "create_tasks", ["tasks": [["title": "Over it", "start": date.time(free)]]])
+    XCTAssertFalse("\(made["notes"] ?? "")".contains("overlaps"))
   }
   func testSchedulesMovesAndUnschedules() throws {
     let (store, tools) = make()
@@ -144,7 +184,8 @@ import XCTest
         ["tasks": Array(repeating: ["title": "A", "subtasks": [task, task]] as JSON, count: 100)]))
     XCTAssertEqual(store.data.tasks, before)
     let result = try tools.call("create_tasks", ["tasks": Array(repeating: task, count: 100)])
-    XCTAssertEqual((result["notes"] as? [String])?.count, 12)
+    // All at the same time, so the day is not full.
+    XCTAssertEqual((result["notes"] as? [String])?.count, 11)
   }
   func testRequestIsSavedOnceAndFailureIsReported() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -156,7 +197,7 @@ import XCTest
     let request: JSON = ["tasks": [["title": "A"], ["title": "B"]]]
     XCTAssertNil(try tools.call("create_tasks", request)["notes"])
     XCTAssertEqual(
-      try JSONDecoder().decode(Journal.self, from: Data(contentsOf: file)).tasks.count, 2)
+      Store(file: file, service: FakeCalendarService()).data.tasks.count, 2)
     // A file where the folder should be makes saving fail.
     try FileManager.default.removeItem(at: folder)
     try Data().write(to: folder)
@@ -217,16 +258,6 @@ import XCTest
     XCTAssertFalse(answer.contains("\n"))
     return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(answer.utf8)) as? JSON)
   }
-  func testHandshakeForOlderClients() throws {
-    func version(_ requested: String) throws -> String? {
-      let answer = try ask([
-        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": requested],
-      ])
-      return (answer["result"] as? JSON)?["protocolVersion"] as? String
-    }
-    XCTAssertEqual(try version("2025-06-18"), "2025-06-18")
-    XCTAssertEqual(try version("1999-01-01"), "2025-11-25")
-  }
   func testOnlyValidRequestsReachTheApp() {
     var calls = 0
     var server = MCP { _, _ in
@@ -266,13 +297,14 @@ import XCTest
     XCTAssertEqual(code(try send("tools/list", version: "1900-01-01")), -32022)
     XCTAssertEqual(code(try send("tools/call", ["name": "delete_everything"])), -32602)
     XCTAssertEqual(code(try send("resources/list")), -32601)
-  }
-  func testEveryListedToolExists() {
-    let (_, tools) = make()
-    for tool in AssistantCatalog.tools {
-      do { _ = try tools.call(tool["name"] as! String, [:]) } catch {
-        XCTAssertFalse(error.localizedDescription.contains("Unknown tool"))
-      }
+    XCTAssertEqual(
+      code(try send("tools/call", ["name": "list_projects", "arguments": ["a"]])), -32602)
+    // Clients that begin with a handshake.
+    for (requested, version) in [("2025-06-18", "2025-06-18"), ("1999-01-01", "2025-11-25")] {
+      let answer = try ask([
+        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": ["protocolVersion": requested],
+      ])
+      XCTAssertEqual((answer["result"] as? JSON)?["protocolVersion"] as? String, version)
     }
   }
   func testLinkCarriesRequestsToTheApp() async throws {

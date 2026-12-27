@@ -123,7 +123,7 @@
     private static let keyCodes: [Character: UInt16] = [
       "\r": 36, "\u{1b}": 53, "\t": 48, "\u{19}": 48, "\u{7f}": 51,
     ]
-    private func type(_ text: String) async {
+    private func type(_ text: String, pause: Double = 0.03) async {
       for character in text {
         for kind in [NSEvent.EventType.keyDown, .keyUp] {
           NSApp.postEvent(
@@ -135,9 +135,9 @@
               isARepeat: false, keyCode: Self.keyCodes[character] ?? 0)!,
             atStart: false)
         }
-        await settle(0.03)
+        if pause > 0 { await settle(pause) }
       }
-      await settle()
+      await settle(pause > 0 ? 0.3 : 1)
     }
 
     func testClickTypeReturnCreatesTask() async throws {
@@ -215,7 +215,17 @@
       XCTAssertEqual(store.data.tasks.last?.title, "Long walk")
       XCTAssertEqual(store.data.tasks.last?.minutes, 90)
     }
-    func testClickAwayAndEscapeCreateNothing() async {
+    private func pressCommandD() async {
+      let window = popover ?? window!
+      let event = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: false,
+        keyCode: 2)!
+      XCTAssertTrue(window.performKeyEquivalent(with: event))
+      await settle()
+    }
+    func testClickAwayAndEscapeWithoutATitleCreateNothing() async {
       let count = store.data.tasks.count
       await click(600, 380)
       await click(600, 600)
@@ -223,9 +233,87 @@
       XCTAssertNil(popover, "Clicking away closes and must not start another task")
       await click(600, 380)
       XCTAssertNotNil(popover)
-      await type("Never mind\u{1b}")
+      await type("\u{1b}")
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testEscapeKeepsANewTaskAndCommandDDeletes() async throws {
+      let count = store.data.tasks.count
+      await click(600, 380)
+      await type("Keep me\u{1b}")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Keep me")
+      // It stays selected.
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count)
+      store.undo()
+      await settle()
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      await click(600, 380)
+      XCTAssertNotNil(popover)
+      await pressCommandD()
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+      // A new one is dropped.
+      await settle(0.4)
+      await click(600, 380)
+      await type("Never mind")
+      await pressCommandD()
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testCommandDLeavesATaskThatIsScrolledAway() async throws {
+      let count = store.data.tasks.count
+      await click(600, 250)
+      await type("Early\u{1b}")
+      XCTAssertEqual(store.data.tasks.last?.title, "Early")
+      await swipe(0, -40, steps: 30, flick: false)
+      await settle(0.5)
+      image("scrolled-away")
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      await swipe(0, 40, steps: 10, flick: false)
+      await settle(0.5)
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.count, count)
+    }
+    func testEscapeKeepsATaskTypedInFocus() async throws {
+      store.screen = .focus
+      await show(FocusScreen())
+      store.chooseFocus(in: FocusPlace(projectID: store.data.projects[0].id))
+      await settle(0.6)
+      XCTAssertNotNil(store.current)
+      await click(250, 857)
+      await type("During")
+      // Escape reaches the Back button as a shortcut.
+      let escape = NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+        context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53)!
+      XCTAssertTrue(window.performKeyEquivalent(with: escape))
+      await settle(0.6)
+      XCTAssertFalse(store.choosing)
+      XCTAssertEqual(store.data.tasks.filter { $0.title == "During" }.count, 1)
+      store.complete()
+      await settle(0.6)
+      XCTAssertNil(store.current)
+      await click(250, 857)
+      await type("Without\u{1b}")
+      XCTAssertEqual(store.data.tasks.filter { $0.title == "Without" }.count, 1)
+    }
+    func testCommandDInTheOutline() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("\rC\u{1b}")
+      XCTAssertEqual(outline(project), ["A", "C", "B"])
+      await pressCommandD()
+      XCTAssertEqual(outline(project), ["A", "B"])
+      await doubleClick(200, 233)
+      await pressCommandD()
+      XCTAssertEqual(outline(project), ["B"], "Also while typing")
+      store.undo()
+      XCTAssertEqual(outline(project), ["A", "B"])
     }
     func testBlockOpensPopoverAndSavesOnClickAway() async throws {
       let id = try XCTUnwrap(
@@ -255,6 +343,167 @@
       await click(230, 594)
       XCTAssertNotNil(popover, "The rest of the block still opens the task")
       XCTAssertEqual(store.task(id)?.done, false)
+    }
+    /// What the pointer carries, and where the pointer was when the drag began.
+    private static var carried: (frame: NSRect, pointer: NSPoint)?
+    private static let watchDrags: Void = {
+      // SwiftUI begins drags with an event or, on newer systems, with a gesture.
+      for (name, isEvent) in [("event", true), ("gesture", false)] {
+        let selector = NSSelectorFromString("beginDraggingSessionWithItems:\(name):source:")
+        guard let method = class_getInstanceMethod(NSView.self, selector) else { continue }
+        typealias Begin = @convention(c) (
+          NSView, Selector, [NSDraggingItem], NSObject, AnyObject
+        ) -> NSDraggingSession
+        let original = unsafeBitCast(method_getImplementation(method), to: Begin.self)
+        let replacement:
+          @convention(block) (NSView, [NSDraggingItem], NSObject, AnyObject) -> NSDraggingSession =
+            { view, items, origin, source in
+              let pointer =
+                isEvent
+                ? (origin as? NSEvent)?.locationInWindow
+                : (origin as? NSGestureRecognizer)?.location(in: nil)
+              if let item = items.first, let pointer, let picture = item.imageComponents?.first {
+                let row = view.convert(item.draggingFrame, to: nil)
+                carried = (picture.frame.offsetBy(dx: row.minX, dy: row.minY), pointer)
+              }
+              return original(view, selector, items, origin, source)
+            }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+      }
+    }()
+
+    private func show(_ view: some View) async {
+      window.contentView = HostView(
+        rootView: view.environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.6)
+    }
+    func testPickingATaskInFocus() async throws {
+      let project = store.data.projects[0]
+      store.screen = .focus
+      await show(FocusScreen())
+      image("focus-timer")
+      store.chooseFocus(in: FocusPlace(projectID: project.id))
+      await settle(0.6)
+      image("focus-pick")
+      let first = try XCTUnwrap(store.current)
+      await type(" ")
+      XCTAssertTrue(store.running, "The space bar belongs to the timer only")
+      XCTAssertEqual(store.current?.id, first.id)
+      // The field at the bottom.
+      await click(250, 857)
+      await type("Read notes\r")
+      let added = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(added.title, "Read notes")
+      XCTAssertEqual(added.groupID, project.groups[0].id)
+      XCTAssertEqual(store.current?.id, first.id)
+      image("focus-added")
+      await type("\r")
+      XCTAssertEqual(store.current?.id, added.id, "Return without a title starts it")
+      XCTAssertFalse(store.choosing)
+      await type(" ")
+      XCTAssertFalse(store.running)
+      store.complete()
+      await settle(0.6)
+      image("focus-completed")
+      window.setContentSize(NSSize(width: 848, height: 680))
+      store.start(first)
+      await settle(0.6)
+      image("focus-small")
+    }
+    func testPickingATime() async throws {
+      await click(1000, 340)
+      XCTAssertNotNil(popover)
+      image("time-closed")
+      // Add time, below the title.
+      let height = try XCTUnwrap(popover).frame.height
+      try await clickPopover(80, 95)
+      await settle(0.4)
+      image("time-options")
+      XCTAssertGreaterThan(try XCTUnwrap(popover).frame.height, height + 100)
+      // Tomorrow opens and today closes.
+      try await clickPopover(80, 274)
+      await settle(0.4)
+      image("time-tomorrow")
+      try await clickPopover(80, 184)
+      image("time-picked")
+      await click(500, 860)
+      let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
+      XCTAssertEqual(
+        task.start, store.day(1).addingTimeInterval(Double(store.data.openMinute) * 60))
+    }
+    /// Points from the top left of the open popover.
+    private func clickPopover(_ x: CGFloat, _ y: CGFloat) async throws {
+      let popover = try XCTUnwrap(popover)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        NSApp.postEvent(
+          NSEvent.mouseEvent(
+            with: type, location: NSPoint(x: x, y: popover.frame.height - y), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: popover.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!, atStart: false)
+        await settle(0.05)
+      }
+      await settle()
+    }
+
+    func testSidePanelRowsCanBePickedUp() async throws {
+      _ = Self.watchDrags
+      let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Reply to landlord" })
+      // Near the top and near the bottom of the row.
+      for y in [CGFloat(325), 355] {
+        Self.carried = nil
+        PlanDrag.item = nil
+        // The system does not track the pointer for an inactive app, so tell the view directly.
+        window.contentView?.mouseMoved(
+          with: NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        await settle(0.1)
+        mouse(.leftMouseDown, 1000, y)
+        await settle(0.05)
+        for x in stride(from: 995, through: 940, by: -5) {
+          mouse(.leftMouseDragged, CGFloat(x), y)
+          await settle(0.02)
+        }
+        mouse(.leftMouseUp, 940, y)
+        await settle(0.6)
+        XCTAssertEqual(PlanDrag.item, .task(task.id))
+        let carried = try XCTUnwrap(Self.carried)
+        XCTAssertEqual(
+          carried.frame.maxY - carried.pointer.y, 38, accuracy: 4, "Stays above the pointer")
+      }
+      PlanDrag.item = nil
+    }
+    func testTimeBlockOpensMovesAndResizes() async throws {
+      let project = store.data.projects[2]
+      // Friday, 11:00 to 13:00, with a task inside.
+      let start = store.day(3).addingTimeInterval(11 * 3600)
+      let id = store.reserve(project.id, start: start).id
+      store.updateBlock(id) { $0.duration = 120 }
+      let task = store.addTask("Inside", estimate: 30, start: start.addingTimeInterval(3600))
+      await settle()
+      image("block")
+      await click(600, 385)
+      image("block-open")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.id, task.id, "Clicking it creates no task")
+      await click(800, 700)
+      XCTAssertNil(popover)
+      await drag(CGPoint(x: 600, y: 385), CGPoint(x: 600, y: 449), name: "block-drag")
+      XCTAssertEqual(store.block(id)?.start, start.addingTimeInterval(3600))
+      XCTAssertEqual(store.block(id)?.duration, 120)
+      store.undo()
+      await settle()
+      XCTAssertEqual(store.block(id)?.start, start)
+      await click(600, 435)
+      XCTAssertNotNil(popover, "The task inside is on top")
+      await type("\u{1b}")
+      XCTAssertEqual(store.data.blocks.count, 1)
+      store.revealed = id
+      await settle(0.9)
+      XCTAssertNotNil(popover)
+      XCTAssertNil(store.revealed)
     }
     func testEventAndSidePanelOpenPopovers() async {
       await click(230, 390)
@@ -406,6 +655,60 @@
       XCTAssertEqual(store.task(id)?.start, time(14, 3))
       XCTAssertEqual(store.task(id)?.minutes, 120)
     }
+    func testStretchingANewTask() async throws {
+      let count = store.data.tasks.count
+      func time(_ hours: Double, _ day: Int) -> Date {
+        store.day(day).addingTimeInterval(hours * 3600)
+      }
+      // Friday 11:00 to 12:00. 12:00 is at y 428, one hour is 64 points.
+      await click(600, 380)
+      // Without a name yet: pull the bottom edge to 13:00, then the top edge to 10:00.
+      await drag(CGPoint(x: 600, y: 424), CGPoint(x: 600, y: 488), name: "new-stretch")
+      XCTAssertNotNil(popover, "Goes on editing")
+      XCTAssertEqual(store.data.tasks.count, count)
+      await type("Walk")
+      await drag(CGPoint(x: 600, y: 367), CGPoint(x: 600, y: 303), name: "new-stretch-top")
+      image("new-stretched")
+      XCTAssertNotNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count, "Not saved by dragging")
+      // A quick drag of the whole task, one day to the left.
+      mouse(.leftMouseDown, 600, 390)
+      mouse(.leftMouseDragged, 540, 390)
+      mouse(.leftMouseDragged, 481, 390)
+      mouse(.leftMouseUp, 481, 390)
+      await settle(0.8)
+      image("new-moved")
+      XCTAssertNotNil(popover)
+      await type("\r")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, count + 1)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Walk")
+      XCTAssertEqual(task.start, time(10, 2))
+      XCTAssertEqual(task.minutes, 180)
+      XCTAssertEqual(task.estimate, 180)
+      // It stays selected, so its edge still resizes it.
+      XCTAssertNotNil(resizeArea(in: try XCTUnwrap(window.contentView)))
+      // Quickly stretched in place, the popover opens again with the new time.
+      await click(600, 700)
+      await type("Tea")
+      let start = CGPoint(x: 600, y: 744)
+      mouse(.leftMouseDown, start.x, start.y)
+      mouse(.leftMouseDragged, start.x, start.y + 20)
+      mouse(.leftMouseDragged, start.x, start.y + 32)
+      mouse(.leftMouseUp, start.x, start.y + 32)
+      await settle(0.8)
+      XCTAssertNotNil(popover)
+      await type("!\r")
+      XCTAssertEqual(store.data.tasks.last?.minutes, 90)
+      // Clicking a new task finishes it.
+      await click(719, 700)
+      await type("Read")
+      await click(719, 700)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Read")
+      XCTAssertEqual(store.data.tasks.count, count + 3)
+    }
     private func resizeArea(in view: NSView) -> ResizeArea.Area? {
       if let view = view as? ResizeArea.Area, view.area?.active == true { return view }
       return view.subviews.lazy.compactMap { self.resizeArea(in: $0) }.first
@@ -436,7 +739,8 @@
       XCTAssertNil(popover, "Clicking the task again closes its popover")
       XCTAssertNotNil(resizeArea(in: content), "It stays selected")
       await click(600, 700)
-      XCTAssertNil(resizeArea(in: content))
+      await type("\u{1b}")
+      XCTAssertNil(resizeArea(in: content), "Neither the task nor the canceled new one")
       XCTAssertEqual(NSCursor.current, .arrow, "Deselecting takes the pointer back")
     }
     /// Shows a project with the tasks A and B in place of the calendar.
@@ -450,6 +754,74 @@
           .preferredColorScheme(.dark).foregroundStyle(.white).background(.black))
       await settle(0.8)
       return project.id
+    }
+    func testNewTaskRepeats() async throws {
+      _ = await openProject()
+      await doubleClick(200, 270)
+      await type("\r")
+      await type("C")
+      image("repeat-new")
+      // The third button, after the time and the deadline.
+      await click(328, 331)
+      image("repeat-new-open")
+      XCTAssertNotNil(popover)
+      await click(400, 700)
+      XCTAssertNil(popover)
+      await type("lean")
+      image("repeat-new-set")
+      await click(400, 700)
+      let task = try XCTUnwrap(store.data.tasks.last)
+      XCTAssertEqual(task.title, "Clean")
+      XCTAssertEqual(store.habit(task)?.rhythm, .after(1, .week))
+    }
+    func testHabitsInTheOutline() async throws {
+      let id = await openProject()
+      let group = store.data.projects[0].groups[0].id
+      let today = Day(store.today, in: store.calendar)
+      func add(_ title: String, _ rhythm: Rhythm, _ ago: [Int]) -> WorkItem {
+        let task = store.addTask(title, projectID: id, groupID: group)
+        store.data.habits.append(Habit(taskID: task.id, rhythm: rhythm, since: today + -90))
+        store.data.habitLog += ago.map { HabitEntry(taskID: task.id, day: today + -$0) }
+        return task
+      }
+      let clean = add("Clean the kitchen", .after(1, .week), [44, 37, 30, 21, 14, 7, 2])
+      _ = add("Water the plants", .after(10, .day), [16, 6])
+      let vacuum = add("Vacuum", .after(1, .week), [30, 20, 10])
+      _ = add("Checkup", .after(1, .year), [40])
+      _ = add("Run", .on([today.weekday, (today + 3).weekday]), [14, 11, 7])
+      await settle(0.6)
+      image("habits")
+      // The third habit, which is late.
+      let row = 413.0
+      await click(90, row)
+      XCTAssertEqual(store.habitDays(vacuum.id).last, today)
+      XCTAssertEqual(store.task(vacuum.id)?.done, false)
+      image("habits-checked")
+      await click(90, row)
+      XCTAssertEqual(store.habitDays(vacuum.id).last, today + -10)
+      await click(300, row)
+      image("habits-selected")
+
+      let editor = TaskEditor()
+      await show(
+        Color.black.frame(width: 300, height: 100).taskPopover(.row(clean.id), edge: .bottom)
+          .environment(editor))
+      editor.open(TaskDraft(clean, store: store), at: .row(clean.id), in: store)
+      await settle(0.8)
+      image("habit-popover")
+      editor.draft?.rhythm = nil
+      editor.close(in: store)
+      await settle(0.5)
+      var draft = TaskDraft(clean, store: store)
+      draft.rhythm = .on([1, 4])
+      editor.open(draft, at: .row(clean.id), in: store)
+      await settle(0.8)
+      image("habit-weekdays")
+      editor.close(in: store)
+      XCTAssertEqual(store.data.habits.first { $0.taskID == clean.id }?.rhythm, .on([1, 4]))
+      await settle(0.5)
+      await show(TodayPanel().environment(editor).frame(width: 330, height: 880))
+      image("habits-today")
     }
     /// The outline as text, with a dash per level.
     private func outline(_ project: UUID) -> [String] {
@@ -482,13 +854,23 @@
       await type("E\u{19}3\r\r")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
       XCTAssertNil(store.draftID)
-      // Escape drops the row, Backspace in an empty one goes back up.
-      await type("\rNever\u{1b}")
+      // Escape drops an empty row, Backspace in one goes back up.
+      await type("\r\u{1b}")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
       await type("\r\r\u{7f}4\r\r")
       XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
       while store.canUndo { store.undo() }
       XCTAssertEqual(outline(project), ["A", "B"])
+    }
+    func testTypingFasterThanRowsAppear() async throws {
+      let project = await openProject()
+      await doubleClick(200, 233)
+      await type("1\rC\t2\rD\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "-", "B"])
+      await type("E\u{19}3\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E3", "B"])
+      await type("\r\r\u{7f}4\r\r", pause: 0)
+      XCTAssertEqual(outline(project), ["A1", "-C2", "-D", "E34", "B"])
     }
     func testActionButtonsWhileTyping() async throws {
       let project = await openProject()
@@ -497,7 +879,10 @@
       // Plan a time, then go on typing in the same title.
       await click(156, 257)
       image("outline-time")
-      XCTAssertNotNil(popover)
+      XCTAssertNil(task("A")?.start)
+      // Other time, the last entry. How many there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
+      image("outline-time-picked")
       await click(400, 700)
       XCTAssertNil(popover)
       XCTAssertNotNil(task("A")?.start)
@@ -512,7 +897,8 @@
       image("outline-new")
       await click(156, 341)
       image("outline-new-time")
-      XCTAssertNotNil(popover)
+      // Other time, the last entry. How many there are depends on the time of day.
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
       await click(400, 700)
       await type("3")
       await click(400, 700)
@@ -525,6 +911,28 @@
       image("outline-details")
       XCTAssertNotNil(popover)
       XCTAssertEqual(outline(project), ["A1", "B2", "C3"])
+    }
+    func testActionButtonsOnASelectedTask() async throws {
+      let project = await openProject()
+      func task(_ title: String) -> WorkItem? { store.data.tasks.first { $0.title == title } }
+      await click(200, 233)
+      image("outline-selected")
+      await settle(0.4)
+      await click(156, 257)
+      image("outline-selected-time")
+      try await clickPopover(80, XCTUnwrap(popover).frame.height - 39)
+      await click(400, 700)
+      XCTAssertNil(popover)
+      XCTAssertNotNil(task("A")?.start)
+      image("outline-selected-planned")
+      XCTAssertEqual(outline(project), ["A", "B"], "Nothing was typed")
+      // The first click closes A and moves B up. The second one still belongs to B.
+      await settle(0.4)
+      await doubleClick(200, 302)
+      await type("2")
+      await click(400, 700)
+      XCTAssertEqual(outline(project), ["A", "B2"])
+      image("outline-deselected")
     }
     func testClickingAwayFinishesTyping() async throws {
       let project = await openProject()
@@ -542,20 +950,27 @@
           .preferredColorScheme(.dark).foregroundStyle(.white).background(.black))
       await settle()
       let count = store.data.log.count
-      func add() async { await click(1176, 86) }
+      func add() async {
+        await click(1176, 86)
+        await settle(0.6)
+      }
       // Return picks the found task first. Escape then drops the finished form.
       await add()
       XCTAssertNotNil(popover)
       await type("groceries\r")
+      await settle(0.6)
       image("history-add")
       XCTAssertNotNil(popover)
       await type("\u{1b}")
+      await settle(0.6)
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.log.count, count)
       // A second Return adds the time.
       await add()
       await type("groceries\r")
+      await settle(0.6)
       await type("\r")
+      await settle(0.6)
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.log.count, count + 1)
       XCTAssertEqual(store.task(store.data.log.last?.taskID)?.title, "Groceries")
@@ -566,6 +981,7 @@
       XCTAssertEqual(store.data.log.count, count + 1)
       await add()
       await type("wrap\r")
+      await settle(0.6)
       await click(300, 700)
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.log.count, count + 2)

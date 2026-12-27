@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A color for a project or calendar: one from the palette by name, or a custom one as `#rrggbb`.
-struct Hue: RawRepresentable, Codable, Hashable {
+nonisolated struct Hue: RawRepresentable, Codable, Hashable {
   var rawValue: String
   init(rawValue: String) { self.rawValue = rawValue }
   init(rgb: Int) { rawValue = String(format: "#%06x", rgb) }
@@ -37,11 +37,11 @@ struct Hue: RawRepresentable, Codable, Hashable {
   /// The color as picked. Unknown names, such as from a newer version, are shown in blue.
   var rgb: Int { Self.named[self] ?? Self.parse(rawValue) ?? 0x56aff4 }
   /// The color as used in the interface.
-  var tone: Tone {
+  @MainActor var tone: Tone {
     guard let ink = Self.named[self] else { return Tone(rgb: rgb) }
     return Self.tints[self].map { Tone(ink: KP.rgb(ink), tint: KP.rgb($0)) } ?? Tone(rgb: ink)
   }
-  var ink: Color { tone.ink }
+  @MainActor var ink: Color { tone.ink }
 
   /// Reads a six digit hex color, with or without the leading #.
   static func parse(_ text: String) -> Int? {

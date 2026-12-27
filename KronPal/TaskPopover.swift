@@ -18,6 +18,11 @@ struct TaskDraft: Equatable {
   }
   var due = false
   var deadline: Date
+  /// Nil for a task that is done once.
+  var rhythm: Rhythm?
+  var lastDone: Day?
+  private var oldRhythm: Rhythm?
+  private var oldLastDone: Day?
 
   init(start: Date) {
     self.start = start
@@ -32,10 +37,30 @@ struct TaskDraft: Equatable {
     parentID = task.parentID
     estimate = String(task.estimate)
     scheduled = task.start != nil
-    start = task.start ?? store.nextSlot
+    start = task.start ?? store.freeSlot(task.minutes)
     length = task.minutes
     due = task.deadline != nil
     deadline = task.deadline ?? store.today
+    rhythm = store.data.habits.first { $0.taskID == task.id }?.rhythm
+    lastDone = store.habitDays(task.id).last
+    (oldRhythm, oldLastDone) = (rhythm, lastDone)
+  }
+
+  /// Subtasks and tasks from Apple Reminders cannot repeat.
+  func canRepeat(in store: Store) -> Bool {
+    store.task(taskID).map(store.canRepeat) ?? true
+  }
+  /// How the habit is going with what was changed here.
+  func habit(_ rhythm: Rhythm, in store: Store) -> HabitState {
+    let today = Day(store.today, in: store.calendar)
+    var days = taskID.map(store.habitDays) ?? []
+    if lastDone != oldLastDone {
+      days.removeAll { $0 == oldLastDone || $0 == lastDone }
+      if let lastDone { days.append(lastDone) }
+      days.sort()
+    }
+    let since = store.data.habits.first { $0.taskID == taskID && $0.rhythm == rhythm }?.since
+    return HabitState(rhythm, since: since ?? today, days: days, today: today)
   }
 
   var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -44,11 +69,11 @@ struct TaskDraft: Equatable {
 
   /// Sets the end by time of day. An end before the start means the next day.
   mutating func setEnd(_ date: Date, calendar: Calendar) {
-    func minute(_ d: Date) -> Int {
-      calendar.component(.hour, from: d) * 60 + calendar.component(.minute, from: d)
-    }
-    let gap = (minute(date) - minute(start) + 1440) % 1440
-    length = gap == 0 ? 1440 : gap
+    let time = calendar.dateComponents([.hour, .minute], from: date)
+    // Not a difference of two times of day, which is wrong when the clocks change in between.
+    guard let end = calendar.nextDate(after: start, matching: time, matchingPolicy: .nextTime)
+    else { return }
+    length = max(1, Int((end.timeIntervalSince(start) / 60).rounded(.up)))
   }
 
   @discardableResult func save(in store: Store, as action: String? = nil) -> WorkItem? {
@@ -57,22 +82,33 @@ struct TaskDraft: Equatable {
   private func write(to store: Store) -> WorkItem? {
     guard let original else {
       guard !name.isEmpty else { return nil }
+      let place = store.openPlace(projectID, groupID)
+      let parent = store.task(parentID).flatMap { store.data.archive.contains($0) ? nil : $0.id }
       let item = store.addTask(
-        name, projectID: projectID, groupID: groupID, parentID: parentID,
+        name, projectID: place.project, groupID: place.group, parentID: parent,
         estimate: validEstimate ?? length)
       store.update(item.id) { $0 = applied(to: $0, in: store) }
+      saveHabit(item.id, in: store)
       return store.task(item.id)
     }
     // A task deleted while its popover was open must not come back.
     guard let current = store.task(original.id) else { return nil }
     if original.projectID != projectID || original.groupID != groupID {
-      store.assign(current, projectID: projectID, groupID: groupID)
+      // If its new place is archived by now, the task stays where it is.
+      if !store.data.archive.contains(projectID, groupID) {
+        store.assign(current, projectID: projectID, groupID: groupID)
+      }
     }
     // Only what was edited here. The task may have been synced or scheduled in the meantime.
     let old = TaskDraft(original, store: store).applied(to: original, in: store)
     let new = applied(to: original, in: store)
     if old != new { store.update(original.id) { $0.apply(from: old, to: new) } }
+    saveHabit(original.id, in: store)
     return store.task(original.id)
+  }
+  private func saveHabit(_ id: UUID, in store: Store) {
+    if rhythm != oldRhythm { store.setRhythm(id, rhythm) }
+    if lastDone != oldLastDone { store.moveHabitEntry(id, from: oldLastDone, to: lastDone) }
   }
   private func applied(to item: WorkItem, in store: Store) -> WorkItem {
     var item = item
@@ -80,7 +116,9 @@ struct TaskDraft: Equatable {
     item.estimate = validEstimate ?? item.estimate
     item.start = scheduled ? start : nil
     item.duration = scheduled && length != item.estimate ? length : nil
-    item.deadline = due ? store.day(0, from: deadline) : nil
+    // The rhythm says when a habit is due.
+    let repeats = rhythm != nil && canRepeat(in: store)
+    item.deadline = due && !repeats ? store.day(0, from: deadline) : nil
     return item
   }
 }
@@ -88,7 +126,7 @@ struct TaskDraft: Equatable {
 extension Store {
   /// The next quarter hour, a friendly default when a task gets a time.
   var nextSlot: Date {
-    Date(timeIntervalSinceReferenceDate: ceil(now.timeIntervalSinceReferenceDate / 900) * 900)
+    Date(timeIntervalSinceReferenceDate: ceil(clock.read().timeIntervalSinceReferenceDate / 900) * 900)
   }
 }
 
@@ -104,9 +142,15 @@ extension Store {
   }
   var draft: TaskDraft?
   private(set) var anchor: Anchor?
+  /// The time block whose popover is open. Its changes are saved right away.
+  private(set) var openBlock: Anchor?
+  /// Counts openings, so a popover that is still closing notices when it is opened again.
+  private(set) var openings = 0
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
   /// resized, until something else is clicked.
   private(set) var selected: UUID?
+  /// The hours of the day the calendar is scrolled to.
+  @ObservationIgnored var visibleHours: ClosedRange<Double> = 0...24
   @ObservationIgnored private var closedAt: TimeInterval = 0
   /// The click that dismisses a popover must not also create a task.
   var justClosed: Bool { ProcessInfo.processInfo.systemUptime - closedAt < 0.3 }
@@ -118,15 +162,66 @@ extension Store {
     deselect()
     draft = new
     anchor = place
+    openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  func showBlock(_ id: UUID, on day: Date, in store: Store) {
+    close(in: store)
+    selected = id
+    openBlock = .block(id, day)
+  }
+  func select(_ id: UUID) { selected = id }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
+    if openBlock != nil {
+      openBlock = nil
+      noteClosed()
+    }
     guard let old = draft else { return }
+    var new = false
+    if case .slot = anchor { new = true }
     draft = nil
     anchor = nil
     noteClosed()
-    if save { old.save(in: store) }
+    guard save else { return }
+    if new { create(old, in: store) } else { old.save(in: store) }
+  }
+  /// Escape drops what was changed about a task, but keeps a new one that has a name.
+  func escape(in store: Store) { close(in: store, save: draft?.taskID == nil) }
+  /// Deletes a task and closes its popover without saving.
+  func delete(_ task: WorkItem, in store: Store) {
+    close(in: store, save: false)
+    if selected == task.id { deselect() }
+    store.delete(task)
+  }
+  /// Saves a task made on the calendar and selects it, so that it can be resized right away.
+  func create(_ new: TaskDraft, in store: Store) {
+    selected = new.save(in: store)?.id
+  }
+}
+
+/// Saves open edits when the screen goes away, the app quits or the time zone changes.
+private struct FinishesEditing: ViewModifier {
+  @Environment(Store.self) private var store
+  @State private var id = UUID()
+  let finish: () -> Void
+  func body(content: Content) -> some View {
+    content.onAppear { store.editors[id] = finish }.onDisappear {
+      store.editors[id] = nil
+      finish()
+    }
+  }
+}
+extension View {
+  /// Command-D deletes the task that is selected. An open popover has its own button for that.
+  func deletesTask(_ delete: @escaping () -> Void) -> some View {
+    background {
+      Button("Delete task", action: delete).keyboardShortcut("d").opacity(0)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
+  func finishesEditing(_ finish: @escaping () -> Void) -> some View {
+    modifier(FinishesEditing(finish: finish))
   }
 }
 
@@ -141,12 +236,32 @@ private struct TaskPopoverAnchor: ViewModifier {
         get: { editor.anchor == place },
         set: { if !$0 && editor.anchor == place { editor.close(in: store) } }), arrowEdge: edge
     ) {
-      TaskPopover(draft: editor.draft ?? TaskDraft(start: store.now))
+      TaskPopover(place: place, draft: editor.draft ?? TaskDraft(start: store.minute))
         .environment(store).environment(editor)
     }
   }
 }
+private struct BlockPopoverAnchor: ViewModifier {
+  @Environment(Store.self) var store
+  @Environment(TaskEditor.self) var editor
+  let id: UUID
+  let day: Date
+  func body(content: Content) -> some View {
+    let place = TaskEditor.Anchor.block(id, day)
+    content.popover(
+      isPresented: Binding(
+        get: { editor.openBlock == place },
+        set: { if !$0 && editor.openBlock == place { editor.close(in: store) } }),
+      arrowEdge: .trailing
+    ) {
+      TimeBlockPopover(id: id).environment(store).environment(editor)
+    }
+  }
+}
 extension View {
+  func blockPopover(_ id: UUID, on day: Date) -> some View {
+    modifier(BlockPopoverAnchor(id: id, day: day))
+  }
   func taskPopover(_ place: TaskEditor.Anchor, edge: Edge = .trailing) -> some View {
     modifier(TaskPopoverAnchor(place: place, edge: edge))
   }
@@ -155,24 +270,35 @@ extension View {
 struct TaskPopover: View {
   @Environment(Store.self) var store
   @Environment(TaskEditor.self) var editor
+  let place: TaskEditor.Anchor
   @State var draft: TaskDraft
   @FocusState private var titleFocused: Bool
 
   private var hue: Tone { store.color(draft) }
 
   var body: some View {
+    let task = store.task(draft.taskID)
+    let reminder = task.flatMap { store.isSyncedReminder($0) ? $0 : nil }
+    let canRepeat = draft.canRepeat(in: store)
+    let isHabit = canRepeat && draft.rhythm != nil
+    let ticked = task.map(store.ticked) == true
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
-        TextField("New task", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
-          .font(.system(size: 17, weight: .semibold)).lineLimit(1...4).focused($titleFocused)
-          .onSubmit { editor.close(in: store) }
-          .onKeyPress(.return) {
-            editor.close(in: store)
-            return .handled
-          }
-          .padding(.vertical, 10)
-      }.fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
+        if let reminder {
+          Text(reminder.title).textSelection(.enabled).lineLimit(4).padding(.vertical, 10)
+        } else {
+          TextField("New task", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
+            .lineLimit(1...4).focused($titleFocused)
+            .onSubmit { editor.close(in: store) }
+            .onKeyPress(.return) {
+              editor.close(in: store)
+              return .handled
+            }
+            .padding(.vertical, 10)
+        }
+      }.font(.system(size: 17, weight: .semibold))
+        .fixedSize(horizontal: false, vertical: true).modifier(PopoverCard())
       VStack(alignment: .leading, spacing: 8) {
         ScheduleFields(draft: $draft)
       }.padding(.vertical, 10).modifier(PopoverCard())
@@ -194,24 +320,39 @@ struct TaskPopover: View {
           Text("Use whole minutes, for example 45.").font(.system(size: 11))
             .foregroundStyle(KP.urgent).frame(maxWidth: .infinity, alignment: .leading)
         }
-        Divider()
-        HStack {
-          Toggle("Deadline", isOn: $draft.due)
-          Spacer()
-          if draft.due {
-            DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
-              .labelsHidden()
-          }
-        }.frame(minHeight: 22)
+        if !isHabit {
+          Divider()
+          HStack {
+            if let reminder {
+              Text("Deadline")
+              Spacer()
+              Text(reminder.deadline?.formatted(date: .abbreviated, time: .omitted) ?? "None")
+            } else {
+              Toggle("Deadline", isOn: $draft.due)
+              Spacer()
+              if draft.due {
+                DatePicker("Deadline", selection: $draft.deadline, displayedComponents: .date)
+                  .labelsHidden()
+              }
+            }
+          }.frame(minHeight: 22)
+        }
       }.padding(.vertical, 10).modifier(PopoverCard())
+      if canRepeat {
+        VStack(alignment: .leading, spacing: 8) {
+          RepeatFields(draft: $draft)
+        }.padding(.vertical, 10).modifier(PopoverCard())
+      }
+      if reminder != nil {
+        Text("Title and deadline come from Apple Reminders. Change them there.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
       HStack {
-        if let task = store.task(draft.taskID) {
-          Button("Delete", role: .destructive) {
-            editor.close(in: store, save: false)
-            store.delete(task)
-          }
+        if let task {
+          Button("Delete", role: .destructive) { editor.delete(task, in: store) }
+            .keyboardShortcut("d").help("Delete task (⌘D)")
           Spacer()
-          Button(task.done ? "Reopen" : "Complete") {
+          Button(ticked ? "Reopen" : "Complete") {
             editor.close(in: store)
             withAnimation(KP.motion(.smooth(duration: 0.35))) { store.toggleDone(task) }
           }
@@ -224,13 +365,19 @@ struct TaskPopover: View {
           }
         } else {
           Button("Cancel") { editor.close(in: store, save: false) }
+            .keyboardShortcut("d").help("Drop this task (⌘D)")
           Spacer()
           Button("Add task") { editor.close(in: store) }.disabled(draft.name.isEmpty)
             .buttonStyle(FocusButtonStyle())
         }
       }
     }.font(.system(size: 13)).padding(14).frame(width: 320)
-      .onExitCommand { editor.close(in: store, save: false) }
+      #if os(macOS)
+        .onExitCommand { editor.escape(in: store) }
+      #endif
+      .onChange(of: editor.openings) {
+        if editor.anchor == place, let current = editor.draft { draft = current }
+      }
       .onChange(of: draft) { if editor.draft != nil { editor.draft = draft } }
       .onAppear { titleFocused = draft.taskID == nil }
   }
@@ -238,7 +385,7 @@ struct TaskPopover: View {
   private var projectMenu: some View {
     Menu {
       Button("Inbox") { assign(nil, nil) }
-      ProjectChoices(projects: store.data.projects) { assign($0, $1) }
+      ProjectChoices(projects: store.activeProjects) { assign($0, $1) }
     } label: {
       let project = store.project(draft.projectID)
       let group = project?.groups.first { $0.id == draft.groupID }
@@ -257,6 +404,10 @@ struct TaskPopover: View {
 struct ScheduleFields: View {
   @Environment(Store.self) private var store
   @Binding var draft: TaskDraft
+  /// Shows free times to pick from.
+  @State var picking = false
+  /// The day whose times are shown. The others stay closed.
+  @State private var section: TimeSection.Day?
   var body: some View {
     if draft.scheduled {
       HStack {
@@ -284,13 +435,87 @@ struct ScheduleFields: View {
       }
     } else {
       Button {
-        draft.length = draft.validEstimate ?? 30
-        draft.scheduled = true
+        withAnimation(KP.motion(.smooth(duration: 0.2))) { picking.toggle() }
       } label: {
-        Label("Add time", systemImage: "clock").frame(maxWidth: .infinity, alignment: .leading)
-          .contentShape(Rectangle())
+        HStack {
+          Label("Add time", systemImage: "clock")
+          Spacer()
+          Image(systemName: picking ? "chevron.up" : "chevron.down").font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
       }.buttonStyle(.plain)
+      if picking { options }
     }
+  }
+
+  private var options: some View {
+    let minutes = draft.validEstimate ?? 30
+    let sections = store.timeOptions(
+      minutes, project: draft.projectID, group: draft.groupID, except: draft.taskID)
+    // Today, unless it is full already.
+    let open = section ?? sections.first { !$0.options.isEmpty }?.id
+    return VStack(alignment: .leading, spacing: 4) {
+      ForEach(sections) { section in
+        let isOpen = section.id == open && !section.options.isEmpty
+        Button {
+          withAnimation(KP.motion(.smooth(duration: 0.2))) { self.section = section.id }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+              .rotationEffect(.degrees(isOpen ? 90 : 0)).frame(width: 12)
+            Text(section.id.rawValue).fontWeight(.medium)
+            Spacer(minLength: 4)
+            if section.options.isEmpty { Text("No free time") }
+          }.foregroundStyle(isOpen ? .primary : .secondary).frame(height: 26)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(section.options.isEmpty)
+          .accessibilityAddTraits(isOpen ? .isSelected : [])
+        if isOpen {
+          ForEach(section.options, id: \.self) { option in
+            let end = option.start.addingTimeInterval(Double(minutes) * 60)
+            TimeOptionButton(
+              title: KP.time(option.start) + "–" + KP.time(end),
+              day: section.id == .later ? store.dayName(option.start) : nil, block: option.block
+            ) { plan(option.start, minutes) }
+          }
+        }
+      }
+      TimeOptionButton(title: "Other time…") {
+        let free = store.isFree(draft.start, minutes, except: draft.taskID)
+        plan(free ? draft.start : store.freeSlot(minutes, except: draft.taskID), minutes)
+      }.padding(.top, 4)
+    }
+  }
+  private func plan(_ start: Date, _ minutes: Int) {
+    draft.length = minutes
+    draft.start = start
+    draft.scheduled = true
+    picking = false
+  }
+}
+
+private struct TimeOptionButton: View {
+  let title: String
+  var day: String?
+  var block: String?
+  let action: () -> Void
+  @State private var hovering = false
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        if let day {
+          Text(day)
+          Spacer(minLength: 4)
+        }
+        if let block { Text(block).foregroundStyle(.secondary) }
+        Text(title).monospacedDigit().layoutPriority(1)
+        if day == nil { Spacer(minLength: 0) }
+      }.lineLimit(1).padding(.horizontal, 9).frame(height: 26)
+        .background(
+          .quaternary.opacity(hovering ? 1 : 0.5), in: RoundedRectangle(cornerRadius: 6)
+        ).contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { hovering = $0 }
+      .help(block.map { "In the time set aside for " + $0 } ?? "")
   }
 }
 
