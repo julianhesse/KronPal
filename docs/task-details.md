@@ -70,6 +70,7 @@ The same in projects and in the inbox. One click selects a task, a double click 
 - Open tasks first, finished ones behind a line as in the inbox. Tasks ticked off here keep their place for a moment, as elsewhere.
 - Rows open the usual popover. "Show in project" goes to where the task is.
 - The search inside a project follows the same rules, plus group names as before.
+- Tasks in archived projects and groups are left out, and so are tags that only they have. The archived project itself still shows their notes and tags.
 
 ### Important
 

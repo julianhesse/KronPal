@@ -41,7 +41,7 @@ extension Store {
     finishDraft("")
     return quietly {
       let item = WorkItem(
-        title: "", projectID: project, groupID: self.project(project)?.groups.first?.id,
+        title: "", projectID: project, groupID: self.project(project)?.mainGroup?.id,
         touched: clock.read())
       draftID = item.id
       data.tasks.append(item)
@@ -87,6 +87,10 @@ extension Store {
     undoable("New Task") {
       draftID = nil
       data.tasks[i] = item
+      if data.archive.contains(item) {
+        let place = openPlace(item.projectID, item.groupID)
+        assign(item, projectID: place.project, groupID: place.group)
+      }
     }
     return true
   }

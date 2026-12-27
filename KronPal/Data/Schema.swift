@@ -58,11 +58,14 @@ nonisolated enum Schema {
     name: "project",
     columns: [
       Column(name: "name", kind: .text), Column(name: "color", kind: .text),
-      Column(name: "deadline", kind: .text),
+      Column(name: "deadline", kind: .text), Column(name: "archived_at", kind: .text),
     ], ordered: true)
   static let group = Table(
     name: "task_group",
-    columns: [Column(name: "project_id", kind: .text), Column(name: "name", kind: .text)],
+    columns: [
+      Column(name: "project_id", kind: .text), Column(name: "name", kind: .text),
+      Column(name: "archived_at", kind: .text),
+    ],
     ordered: true)
   static let task = Table(
     name: "task",

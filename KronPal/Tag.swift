@@ -69,12 +69,15 @@ struct TagCount: Identifiable, Equatable {
 }
 
 extension Store {
-  /// All tags in use, in alphabetical order. One that is still being typed does not count yet.
+  /// All tags in use, in alphabetical order. One that is still being typed does not count yet, and
+  /// neither do those that only archived tasks have.
   var tags: [TagCount] {
     let tasks = data.tasks  // Read first so views keep observing the data when the cache is warm.
     if let tagCache, tagCache.draft == draftID { return tagCache.tags }
     var found: [String: TagCount] = [:]
-    for task in tasks where task.id != draftID && !task.tags.isEmpty {
+    let archive = data.archive
+    for task in tasks
+    where task.id != draftID && !task.tags.isEmpty && !archive.contains(task) {
       for (name, key) in zip(task.tags, searchIndex.text(of: task).tags) {
         found[key, default: TagCount(name: name, open: 0)].open += task.done ? 0 : 1
       }

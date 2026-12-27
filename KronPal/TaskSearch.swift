@@ -80,7 +80,7 @@ struct TaskSearch: Equatable {
 
 extension Store {
   /// The best results first: found by title, then important ones, then the newest. In any other
-  /// order the newest come first, to be sorted from there.
+  /// order the newest come first, to be sorted from there. Archived tasks are left out.
   func found(_ search: TaskSearch, by order: TaskOrder = .match) -> [WorkItem] {
     guard !search.isEmpty else { return [] }
     let words = SearchWords(search.text)
@@ -88,9 +88,10 @@ extension Store {
     let names = Dictionary(
       data.projects.map { ($0.id, SearchText.fold($0.name)) }, uniquingKeysWith: { first, _ in first })
     let inbox = SearchText.fold("Inbox")
+    let archive = data.archive
     searchIndex.keep(data.tasks)
     return data.tasks.enumerated().compactMap { index, task -> (task: WorkItem, index: Int, rank: Int)? in
-      guard task.id != draftID else { return nil }
+      guard task.id != draftID, !archive.contains(task) else { return nil }
       let text = searchIndex.text(of: task)
       guard key == nil || text.tags.contains(where: { $0 == key }),
         words.match(text, project: task.projectID.map { names[$0] ?? [] } ?? inbox)

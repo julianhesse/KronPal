@@ -19,13 +19,16 @@ nonisolated extension DateFormat {
       id: p.id.uuidString,
       values: [
         "name": .text(p.name), "color": .text(p.color.rawValue),
-        "deadline": text(p.deadline.map(deadline)),
+        "deadline": text(p.deadline.map(deadline)), "archived_at": moment(p.archived),
       ])
   }
   func row(_ g: OwnedGroup) -> Row {
     Row(
       id: g.group.id.uuidString,
-      values: ["project_id": text(g.projectID), "name": .text(g.group.name)])
+      values: [
+        "project_id": text(g.projectID), "name": .text(g.group.name),
+        "archived_at": moment(g.group.archived),
+      ])
   }
   func row(_ t: WorkItem) -> Row {
     Row(
@@ -169,9 +172,8 @@ nonisolated extension Journal {
   }
   mutating func endFinishedSession() {
     forgetFinishedCountdowns()
-    guard let id = session?.taskID, tasks.first(where: { $0.id == id })?.done != false else {
-      return
-    }
+    guard let id = session?.taskID else { return }
+    if let task = tasks.first(where: { $0.id == id }), !archive.hides(task), !task.done { return }
     session = nil
   }
 
@@ -190,13 +192,17 @@ nonisolated extension Journal {
     let groups = Dictionary(
       grouping: list(Schema.group) { key, row in
         id(row["project_id"]).map {
-          OwnedGroup(group: TaskGroup(id: key, name: row["name"].text ?? ""), projectID: $0)
+          OwnedGroup(
+            group: TaskGroup(
+              id: key, name: row["name"].text ?? "", archived: moment(row["archived_at"])),
+            projectID: $0)
         }
       }, by: \.projectID)
     projects = list(Schema.project) { key, row in
       Project(
         id: key, name: row["name"].text ?? "",
         color: Hue(rawValue: row["color"].text ?? "blue"), deadline: local(row["deadline"]),
+        archived: moment(row["archived_at"]),
         // Two devices can each remove a different group, which leaves none.
         groups: groups[key]?.map(\.group)
           ?? [TaskGroup(id: UUID(stable: "group:\(key.uuidString)"), name: "Tasks")])
@@ -338,7 +344,7 @@ nonisolated extension Journal {
         !owner.groups.contains(where: { $0.id == group })
       else { continue }
       // Where the tasks of a removed group go, too.
-      blocks[i].groupID = owner.groups.first?.id
+      blocks[i].groupID = owner.mainGroup?.id
     }
     for i in notes.indices where notes[i].projectID.map({ owners[$0] == nil }) == true {
       notes[i].projectID = nil
@@ -362,7 +368,7 @@ nonisolated extension Journal {
       if placed.insert(top).inserted {
         if let owner = tasks[top].projectID.flatMap({ owners[$0] }) {
           if !owner.groups.contains(where: { $0.id == tasks[top].groupID }) {
-            tasks[top].groupID = owner.groups.first?.id
+            tasks[top].groupID = owner.mainGroup?.id
           }
         } else {
           tasks[top].projectID = nil

@@ -33,6 +33,7 @@ struct OverviewScreen: View {
   /// The selected task, as long as it is on screen.
   private var selected: WorkItem? {
     guard span != .month, editor.draft == nil, let task = store.task(editor.selected),
+      !store.data.archive.contains(task),
       let start = task.start
     else { return nil }
     let end = start.addingTimeInterval(Double(task.minutes) * 60)

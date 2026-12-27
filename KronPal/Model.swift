@@ -10,11 +10,14 @@ nonisolated struct Project: Codable, Identifiable, Equatable {
   var name: String
   var color: Hue
   var deadline: Date?
+  /// When it was archived, nil while it is in use.
+  var archived: Date?
   var groups: [TaskGroup] = [TaskGroup(name: "Tasks")]
 }
 nonisolated struct TaskGroup: Codable, Identifiable, Equatable {
   var id = UUID()
   var name: String
+  var archived: Date?
 }
 nonisolated struct WorkItem: Codable, Identifiable, Equatable {
   var id = UUID()
@@ -332,7 +335,8 @@ private struct TaskIndex {
       // change share their storage, so comparing them takes no time.
       if data.log != oldValue.log { logTotals = nil }
       let sameTasks = data.tasks == oldValue.tasks
-      if !sameTasks { (taskIndex, tagCache) = (nil, nil) }
+      if !sameTasks { taskIndex = nil }
+      if !sameTasks || data.projects != oldValue.projects { tagCache = nil }
       if !sameTasks || data.events != oldValue.events || data.blocks != oldValue.blocks
         || data.projects != oldValue.projects
       {
@@ -546,7 +550,7 @@ private struct TaskIndex {
     return (remaining < 0 ? "+" : "") + String(format: "%02d:%02d", n / 60, n % 60)
   }
   func start(_ item: WorkItem) {
-    guard let item = task(item.id), !item.done else { return }
+    guard let item = task(item.id), !item.done, !data.archive.contains(item) else { return }
     choosing = false
     if focusPlace?.covers(item) != true { focusPlace = place(of: item) }
     if current?.id == item.id {
@@ -745,7 +749,7 @@ private struct TaskIndex {
     let pid = parent?.projectID ?? projectID
     let item = WorkItem(
       title: title, projectID: pid,
-      groupID: parent?.groupID ?? groupID ?? project(pid)?.groups.first?.id, parentID: parentID,
+      groupID: parent?.groupID ?? groupID ?? project(pid)?.mainGroup?.id, parentID: parentID,
       estimate: max(1, estimate), start: start, deadline: deadline, touched: clock.read())
     data.tasks.append(item)
     return item
@@ -760,7 +764,7 @@ private struct TaskIndex {
     while let id = queue.popLast() {
       for child in children(id) where ids.insert(child.id).inserted { queue.append(child.id) }
     }
-    let group = groupID ?? project(projectID)?.groups.first?.id
+    let group = groupID ?? project(projectID)?.mainGroup?.id
     var copy = data
     for i in copy.tasks.indices where ids.contains(copy.tasks[i].id) {
       copy.tasks[i].projectID = projectID

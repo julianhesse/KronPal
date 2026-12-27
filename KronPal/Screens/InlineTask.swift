@@ -254,14 +254,14 @@ private struct TaskChips: View {
         chip("timer", labels ? KP.duration(task.estimate) : nil)
       }.allowsHitTesting(opensMenus).help("Estimate").accessibilityLabel("Estimate")
       Menu {
-        ProjectChoices(projects: store.data.projects) { project, group in
+        ProjectChoices(projects: store.activeProjects) { project, group in
           end()
           store.file(task, projectID: project, groupID: group)
         }
       } label: {
         // In the inbox this is what a task is waiting for.
         chip("folder", labels && task.projectID == nil ? "Move to" : nil)
-      }.disabled(isUnnamed || store.data.projects.isEmpty).allowsHitTesting(opensMenus)
+      }.disabled(isUnnamed || store.activeProjects.isEmpty).allowsHitTesting(opensMenus)
         .help("Move to a project")
         .accessibilityLabel("Move to a project")
       Button {

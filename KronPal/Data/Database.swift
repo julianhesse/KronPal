@@ -187,8 +187,9 @@ final class Database {
     }
     saved = journal
     self.positions = positions
-    // A task that was finished or deleted elsewhere cannot keep running. This is not in `saved`, so
-    // the next commit ends the timer everywhere.
+    // None of this is in `saved`, so the next commit does it everywhere.
+    journal.keepGroups()
+    // A task that was finished, deleted or archived elsewhere cannot keep running.
     journal.endFinishedSession()
     return journal
   }

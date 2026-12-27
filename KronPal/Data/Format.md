@@ -5,10 +5,10 @@ KronPal keeps this folder up to date with a copy of everything you have in it. T
 | File | Content |
 |---|---|
 | `kronpal.json` | Everything, for moving to another app or back into KronPal (Settings > Data > Import) |
-| `projects/*.md` | Each project as an outline with its tasks, their notes and tags, and the project's notes |
+| `projects/*.md` | Each project as an outline with its tasks, their notes and tags, and the project's notes, also archived ones |
 | `inbox.md` | Tasks and notes without a project |
 | `time.csv` | Logged time, for spreadsheets |
-| `plan.ics` | Planned tasks and time blocks, for calendar apps |
+| `plan.ics` | Planned tasks and time blocks, for calendar apps. Open tasks and time blocks of archived projects and groups are left out. |
 
 Events from Apple Calendar are not included, as they belong to your calendar.
 
@@ -25,12 +25,14 @@ The file has `"format": "kronpal"`, a `"version"` (currently 2) and a list for e
 - `name` (required)
 - `color`: a name such as `blue`, or `#rrggbb`
 - `deadline`: a day
+- `archived_at`: exact time, empty while the project is in use
 
 ### task_group
 
 A section inside a project.
 
 - `project_id`, `name` (required)
+- `archived_at`: exact time, empty while the group is in use
 
 ### task
 
