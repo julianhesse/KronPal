@@ -149,6 +149,8 @@ final class Notifier {
   private func failed(_ notice: Notice) {
     guard waiting?[notice.id] == notice else { return }
     waiting?[notice.id] = nil
+    // It could still have the one this was meant to replace.
+    service.remove([notice.id])
     next = min(next, store.now + 300)
   }
 }

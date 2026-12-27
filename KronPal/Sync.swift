@@ -131,12 +131,16 @@ extension Store {
     guard let id = item.reminderID, isSyncedReminder(item) else { return }
     writes[.reminders, default: 0] += 1
     do {
-      try service.setCompleted(id, item.done)
+      try service.setCompleted(id, local: localID(id), item.done)
       if data.sync.unsent?.contains(id) == true { setUnsent(id, false) }
     } catch {
       setUnsent(id, true)
       errorMessage = CalendarFailure.unsent(item.title).localizedDescription
     }
+  }
+  /// As of the last refresh whose answer counted, like everything else that is shown.
+  private func localID(_ id: String) -> String? {
+    data.sync.reminderIDs?.first { $0.value == id }?.key
   }
   private func setUnsent(_ id: String, _ on: Bool) {
     var ids = data.sync.unsent ?? []
@@ -158,7 +162,7 @@ extension Store {
       else { continue }
       // It moved on to the next time elsewhere, which is not the one that was completed here.
       if repeating.contains(id), task.done, task.deadline != reminders[i].deadline { continue }
-      do { try service.setCompleted(id, task.done) } catch {
+      do { try service.setCompleted(id, local: localID(id), task.done) } catch {
         rest.insert(id)
         failed = failed ?? task.title
       }

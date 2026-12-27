@@ -124,6 +124,11 @@ import XCTest
     system.isBroken = false
     notifier.finish()
     XCTAssertEqual(system.titles, ["Write"])
+    // The old one must not stay when its replacement is refused.
+    system.isBroken = true
+    store.rename(store.data.tasks[0], "Read")
+    notifier.update()
+    XCTAssertTrue(system.waiting.isEmpty)
   }
 
   func testThoseThatAreDueLeaveRoomForAllOthers() {

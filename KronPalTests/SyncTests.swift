@@ -153,6 +153,16 @@ import XCTest
     }
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.title, "Oat milk")
+    // The same reminder has another ID on this device by then.
+    fake.localIDs = ["old": "Milk"]
+    fake.onAnswer = {
+      fake.localIDs = ["new": "Milk"]
+      await store.refreshConnection()
+      fake.localIDs = ["old": "Milk"]
+    }
+    await store.refreshConnection()
+    store.toggleDone(task)
+    XCTAssertEqual(fake.completedLocalID, "new")
   }
 
   func testFreeEventsLeaveTheirTimeOpen() async throws {
