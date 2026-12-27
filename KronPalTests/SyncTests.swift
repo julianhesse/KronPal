@@ -107,12 +107,34 @@ import XCTest
     fake.failure = nil
     await store.refreshConnection()
     XCTAssertEqual(fake.completions, ["Milk": true])
+    XCTAssertEqual(fake.completionDates["Milk"], completed, "Not when it was sent")
     XCTAssertEqual(store.task(task.id)?.done, true)
     XCTAssertNil(store.errorMessage)
     XCTAssertFalse(store.hasUnsent)
     // From now on Apple Reminders decides again.
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, false)
+  }
+
+  func testUndoWorksAfterALateCompletion() async throws {
+    var instant = Date(timeIntervalSince1970: 1_800_000_000)
+    let fake = make().1
+    let store = Store(clock: AppClock { instant }, service: fake)
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    fake.failure = nil
+    instant += 600
+    store.tick()
+    await store.refreshConnection()
+    // Apple Reminders has it with the time it was given.
+    let i = try XCTUnwrap(fake.reminders.firstIndex { $0.reminderID == "Milk" })
+    fake.reminders[i].setDone(true, at: fake.completionDates["Milk"] ?? instant)
+    await store.refreshConnection()
+    store.undo()
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(fake.completions["Milk"], false)
   }
 
   func testFailedCompletionDoesNotFinishTheNextRound() async throws {
