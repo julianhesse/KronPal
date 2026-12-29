@@ -46,12 +46,13 @@ struct ProjectDetail: View, RowEditing {
   var tasks: [WorkItem] { store.tasks(in: project) }
   var body: some View {
     GeometryReader { geo in
+      let margin: CGFloat = geo.size.width < 1000 ? 18 : 32
       HStack(spacing: 0) {
         VStack(spacing: 0) {
           header.padding(.bottom, 24)
           progress.padding(.bottom, 30)
-          outline
-        }.padding(.horizontal, geo.size.width < 1000 ? 18 : 32).padding(.top, 20)
+          outline(margin: margin)
+        }.padding(.horizontal, margin).padding(.top, 20)
         ProjectPanel(project: project) { editor = ProjectDraft(.note, store: store) }
           .frame(width: min(320, max(260, geo.size.width * 0.30)))
       }

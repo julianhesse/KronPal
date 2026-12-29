@@ -166,7 +166,7 @@ struct Sidebar: View {
       .font(.system(size: 13)).foregroundStyle(KP.secondary).padding(.horizontal, 7).padding(
         .top, 18
       ).padding(.bottom, 4)
-      ScrollView {
+      MarginScroll(margin: 12) {
         VStack(spacing: 2) {
           ForEach(store.activeProjects) { p in
             let open = store.tasks(in: p).count { $0.parentID == nil && store.waits($0) }
