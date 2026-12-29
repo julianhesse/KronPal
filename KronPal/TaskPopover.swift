@@ -454,6 +454,7 @@ struct TaskPopover: View {
       }
       .onChange(of: draft) { if editor.draft != nil { editor.draft = draft } }
       .onAppear { if draft.taskID == nil { line = .title } }
+      .continuesTitle(draft.taskID == nil ? draft.title : "", $titleSelection, line: line)
   }
 
   private var projectMenu: some View {

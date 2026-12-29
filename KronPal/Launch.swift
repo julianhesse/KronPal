@@ -62,7 +62,11 @@ extension Store {
     }
     let store: Store
     if args.contains("--demo") || args.contains("--demo-over-limit") {
-      store = demo(over: args.contains("--demo-over-limit"))
+      store = demoWithCalendar(over: args.contains("--demo-over-limit"))
+      #if !os(macOS)
+        // The Mac app loads events at launch anyway.
+        Task { [store] in await store.refreshConnection() }
+      #endif
     } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
       || NSClassFromString("XCTestCase") != nil
     {
@@ -95,15 +99,18 @@ extension Store {
     }
     return store
   }
-  static func demo(over: Bool = false) -> Store {
-    let cal = Calendar.current
-    let anchor = cal.date(
+  static var demoTime: Date {
+    Calendar.current.date(
       from: DateComponents(year: 2026, month: 12, day: 22, hour: 9, minute: 41))!
+  }
+  static func demo(over: Bool = false, service: CalendarService? = nil) -> Store {
+    let cal = Calendar.current
+    let anchor = demoTime
     func at(_ offset: Int, _ minute: Int = 0) -> Date {
       cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: anchor))!.addingTimeInterval(
         Double(minute) * 60)
     }
-    let s = Store(clock: .anchored(anchor), service: FakeCalendarService())
+    let s = Store(clock: .anchored(anchor), service: service ?? FakeCalendarService())
     let exam = Project(
       name: "Statistics exam", color: .blue, deadline: at(23),
       groups: ["Chapter summaries", "Practice problems", "Mock exams"].map { TaskGroup(name: $0) })

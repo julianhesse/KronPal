@@ -47,7 +47,8 @@ struct EventEditor: View {
   @Environment(TaskEditor.self) private var editor
   let place: TaskEditor.Anchor
   @State var draft: EventDraft
-  @FocusState private var titleFocused: Bool
+  @FocusState private var line: TaskLine?
+  @State private var titleSelection: TextSelection?
 
   var body: some View {
     let original = draft.original
@@ -56,8 +57,8 @@ struct EventEditor: View {
       if original == nil { EntryKind() }
       HStack(spacing: 10) {
         Capsule().fill(hue.ink).frame(width: 4)
-        TextField("New event", text: $draft.title, axis: .vertical).textFieldStyle(.plain)
-          .lineLimit(1...4).focused($titleFocused)
+        TextField("New event", text: $draft.title, selection: $titleSelection, axis: .vertical)
+          .textFieldStyle(.plain).lineLimit(1...4).focused($line, equals: .title)
           .onSubmit { editor.close(in: store) }
           .onKeyPress(.return) {
             editor.close(in: store)
@@ -91,10 +92,9 @@ struct EventEditor: View {
           // One time of a repeating event cannot be in another calendar than the others.
           if original?.details?.repeats != nil {
             Text(store.source(draft.calendarID)?.title ?? "").foregroundStyle(.secondary)
+              .lineLimit(1).truncationMode(.middle)
           } else {
-            Picker("Calendar", selection: $draft.calendarID) {
-              ForEach(store.writableCalendars) { Text($0.title).tag(String?.some($0.id)) }
-            }.labelsHidden().fixedSize()
+            calendarMenu
           }
         }
         Divider()
@@ -105,15 +105,15 @@ struct EventEditor: View {
             Text("None").tag(Int?.none)
             Divider()
             ForEach(alerts, id: \.self) {
-              Text($0 == 0 ? "At the start" : KP.duration($0) + " before").tag(Int?.some($0))
+              Text($0 == 0 ? "At the start" : leadName($0) + " before").tag(Int?.some($0))
             }
           }.labelsHidden().fixedSize()
         }.help("Apple Calendar shows it, also on your iPhone")
         Divider()
-        TextField("Location or video link", text: $draft.location).textFieldStyle(.plain)
+        TextField("Location or video link", text: $draft.location, axis: .vertical)
+          .textFieldStyle(.plain).lineLimit(1...3)
         Divider()
-        TextField("Notes", text: $draft.notes, axis: .vertical).textFieldStyle(.plain)
-          .lineLimit(1...6)
+        NotesField(text: $draft.notes, line: $line)
       }.padding(.vertical, 10).modifier(PopoverCard())
       HStack {
         if let original {
@@ -133,6 +133,8 @@ struct EventEditor: View {
         }
       }
     }.font(.system(size: 13)).padding(14).frame(width: 320)
+      // Otherwise the popover keeps its height when the text grows, and squeezes the notes.
+      .fixedSize(horizontal: false, vertical: true)
       #if os(macOS)
         .onExitCommand { editor.escape(in: store) }
       #endif
@@ -140,7 +142,39 @@ struct EventEditor: View {
         if editor.anchor == place, let current = editor.event { draft = current }
       }
       .onChange(of: draft) { if editor.event != nil { editor.event = draft } }
-      .onAppear { titleFocused = draft.original == nil }
+      .onAppear {
+        if draft.original == nil { line = .title }
+      }
+      .continuesTitle(draft.original == nil ? draft.title : "", $titleSelection, line: line)
+  }
+  /// A menu and not a picker, which would be as wide as the longest name of any calendar.
+  private var calendarMenu: some View {
+    let calendars = store.writableCalendars
+    let accounts = calendars.map(\.account).reduce(into: [String]()) {
+      if !$0.contains($1) { $0.append($1) }
+    }
+    return Menu {
+      Picker("Calendar", selection: $draft.calendarID) {
+        ForEach(accounts, id: \.self) { account in
+          // Calendars of different accounts often have the same name.
+          Section(account) {
+            ForEach(calendars.filter { $0.account == account }) {
+              Text($0.title).tag(String?.some($0.id))
+            }
+          }
+        }
+      }.pickerStyle(.inline).labelsHidden()
+    } label: {
+      Text(store.source(draft.calendarID)?.title ?? "Choose").lineLimit(1).truncationMode(.middle)
+    }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: 210, alignment: .trailing)
+      .accessibilityLabel("Calendar")
+  }
+  private func leadName(_ minutes: Int) -> String {
+    for (length, name) in [(10080, "week"), (1440, "day")]
+    where minutes > 0 && minutes.isMultiple(of: length) {
+      return "\(minutes / length) \(name)\(minutes == length ? "" : "s")"
+    }
+    return KP.duration(minutes)
   }
   /// Also the one from Apple Calendar, which can be any time.
   private var alerts: [Int] {
@@ -171,6 +205,30 @@ struct EventEditor: View {
         in: (draft.allDay ? store.day(0, from: draft.start) : draft.start)...,
         displayedComponents: parts
       ).labelsHidden()
+    }
+  }
+}
+
+extension View {
+  /// Puts the cursor behind a title that is there already when a new entry switches its kind.
+  /// Focusing selects it, and the next key would replace it.
+  func continuesTitle(
+    _ title: String, _ selection: Binding<TextSelection?>, line: TaskLine?
+  ) -> some View {
+    modifier(ContinuesTitle(title: title, selection: selection, line: line))
+  }
+}
+private struct ContinuesTitle: ViewModifier {
+  let title: String
+  @Binding var selection: TextSelection?
+  let line: TaskLine?
+  @State private var placed = false
+  func body(content: Content) -> some View {
+    content.onChange(of: line) {
+      guard line == .title, !placed else { return }
+      placed = true
+      guard !title.isEmpty else { return }
+      Task { selection = TextSelection(insertionPoint: title.endIndex) }
     }
   }
 }
