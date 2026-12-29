@@ -21,7 +21,7 @@ struct InboxScreen: View, RowEditing {
         empty
       } else {
         ScrollViewReader { scroller in
-          ScrollView {
+          MarginScroll(margin: 32) {
             LazyVStack(alignment: .leading, spacing: 5) {
               if lines.isEmpty { Text("No open tasks.").foregroundStyle(KP.secondary) }
               // One flat list, so a task keeps its row when it moves to another section.

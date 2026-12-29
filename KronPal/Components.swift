@@ -351,3 +351,13 @@ struct CalendarBlock: View {
     }
   }
 }
+
+/// A list that scrolls with its scroll bar in the page margin, so the bar never covers the rows.
+struct MarginScroll<Content: View>: View {
+  /// The empty space to the right of the list.
+  let margin: CGFloat
+  @ViewBuilder let content: Content
+  var body: some View {
+    ScrollView { content.padding(.trailing, margin) }.padding(.trailing, -margin)
+  }
+}

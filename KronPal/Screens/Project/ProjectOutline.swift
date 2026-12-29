@@ -76,11 +76,11 @@ extension ProjectDetail {
   }
   /// Where the rows open up, nil unless something would land between them.
   private var gap: CGFloat? { dropMark?.edge == nil ? nil : dropLineY }
-  var outline: some View {
-    ScrollViewReader { outline(scroller: $0) }
+  func outline(margin: CGFloat) -> some View {
+    ScrollViewReader { outline(scroller: $0, margin: margin) }
   }
-  private func outline(scroller: ScrollViewProxy) -> some View {
-    ScrollView {
+  private func outline(scroller: ScrollViewProxy, margin: CGFloat) -> some View {
+    MarginScroll(margin: margin) {
       VStack(spacing: 0) {
         ForEach(project.groups) { group in
           let roots = store.roots(in: group.id)

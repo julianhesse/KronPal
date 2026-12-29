@@ -51,7 +51,7 @@ struct SearchScreen: View {
         .overlay {
           RoundedRectangle(cornerRadius: 10).strokeBorder(typing ? KP.focus : KP.control)
         }
-      ScrollView {
+      MarginScroll(margin: 32) {
         LazyVStack(alignment: .leading, spacing: 5) {
           if tags.isEmpty {
             if store.search.isEmpty {
