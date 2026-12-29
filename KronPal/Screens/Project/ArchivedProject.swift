@@ -17,7 +17,7 @@ struct ArchivedProject: View {
           store.unarchive(project.id)
         }.fixedSize().help("Show this project and its open tasks again")
       }
-      ScrollView {
+      MarginScroll(margin: 32) {
         LazyVStack(alignment: .leading, spacing: 4) {
           ForEach(project.groups) { ArchivedGroup(group: $0, open: true) }
           if !notes.isEmpty {

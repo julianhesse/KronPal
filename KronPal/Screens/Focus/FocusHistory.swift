@@ -272,7 +272,7 @@ private struct TaskFinder: View {
         .onAppear { if !opensWithPopover { writing = true } }
         .onSubmit { if let first = tasks.first { pick(first.id) } }
       if tasks.isEmpty { Text("No tasks found").foregroundStyle(.secondary) }
-      ScrollView {
+      MarginScroll(margin: 12) {
         LazyVStack(alignment: .leading, spacing: 0) {
           ForEach(tasks) { task in
             Button {

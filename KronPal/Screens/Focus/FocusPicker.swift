@@ -101,7 +101,7 @@ struct FocusPicker: View {
       }
       header(place, count: lists.reduce(0) { $0 + $1.tasks.count })
       ScrollViewReader { proxy in
-        ScrollView {
+        MarginScroll(margin: 32) {
           LazyVStack(alignment: .leading, spacing: 5) {
             ForEach(lists) { list in section(list, titled: lists.count > 1, selected: selected) }
           }.padding(2)
