@@ -58,15 +58,21 @@ import SwiftUI
             ).foregroundStyle(.secondary)
           }
         }
-      }.formStyle(.grouped).task { access = await SystemNotices.shared.access() }
+      }.formStyle(.grouped).disabled(!store.isSaved)
+        .task { if store.isSaved { access = await SystemNotices.shared.access() } }
         // The system ignores what it gets before it is allowed.
         .onChange(of: access) { if access == .allowed { store.noticesReset = true } }
         // Back from System Settings.
         .onReceive(
           NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-        ) { _ in Task { access = await SystemNotices.shared.access() } }
+        ) { _ in
+          guard store.isSaved else { return }
+          Task { access = await SystemNotices.shared.access() }
+        }
     }
     private func ask() async {
+      // The demo must not ask for the real app.
+      guard store.isSaved else { return }
       access = await SystemNotices.shared.request()
     }
   }

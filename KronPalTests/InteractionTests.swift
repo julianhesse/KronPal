@@ -143,6 +143,49 @@
       await settle(pause > 0 ? 0.3 : 1)
     }
 
+    /// Shows the demo with its own calendar, as the other one has no events that can be edited.
+    private func showCalendar() async {
+      store = Store.demoWithCalendar()
+      await store.refreshConnection()
+      window.contentView = HostView(
+        rootView: OverviewScreen().environment(store).preferredColorScheme(.dark)
+          .foregroundStyle(.white).background(.black))
+      await settle(0.8)
+    }
+    func testSwitchingToAnEventGoesOnTyping() async throws {
+      await showCalendar()
+      await click(590, 604)
+      await type("Lunch")
+      try await clickPopover(115, 40)
+      image("event-new")
+      await type(" with Mia")
+      try await clickPopover(60, 40)
+      await type(" and")
+      try await clickPopover(115, 40)
+      await type(" Tom\r")
+      XCTAssertNil(popover)
+      let titles = store.data.events.filter { $0.start > store.day(3) }.map(\.title)
+      XCTAssertTrue(titles.contains("Lunch with Mia and Tom"), "\(Set(titles))")
+    }
+    func testEventPopoverGrowsWithItsTitle() async throws {
+      await showCalendar()
+      await click(235, 746)
+      let height = try XCTUnwrap(popover).frame.height
+      await type("Something with a quite long title that needs two lines")
+      image("event-long")
+      let popover = try XCTUnwrap(popover)
+      XCTAssertGreaterThan(popover.frame.height, height + 10)
+      XCTAssertEqual(
+        popover.frame.height, try XCTUnwrap(popover.contentView).fittingSize.height, accuracy: 2)
+      await store.refreshConnection()
+      await settle()
+      XCTAssertNotNil(self.popover, "A sync must not interrupt typing")
+      await type("\r")
+      await store.refreshConnection()
+      let saved = store.data.events.filter { $0.title.hasPrefix("Something with") }
+      XCTAssertEqual(saved.map(\.start), [store.day(0).addingTimeInterval(16 * 3600)])
+      XCTAssertFalse(store.data.events.contains { $0.title == "Call with Emily" })
+    }
     func testClickTypeReturnCreatesTask() async throws {
       let count = store.data.tasks.count
       await click(600, 380)  // Friday, about 11:20
