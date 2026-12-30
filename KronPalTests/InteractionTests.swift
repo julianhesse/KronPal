@@ -309,6 +309,7 @@
       XCTAssertEqual(store.data.tasks.count, count)
     }
     func testCommandDLeavesATaskThatIsScrolledAway() async throws {
+      try await comeToFront()
       let count = store.data.tasks.count
       await click(600, 250)
       await type("Early\u{1b}")
@@ -502,11 +503,13 @@
         Self.carried = nil
         PlanDrag.item = nil
         // The system does not track the pointer for an inactive app, so tell the view directly.
-        window.contentView?.mouseMoved(
-          with: NSEvent.mouseEvent(
-            with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        // SwiftUI ignores a pointer that moves without having entered.
+        let pointer = NSEvent.mouseEvent(
+          with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        window.contentView?.mouseEntered(with: pointer)
+        window.contentView?.mouseMoved(with: pointer)
         await settle(0.1)
         mouse(.leftMouseDown, 1000, y)
         await settle(0.05)
@@ -606,12 +609,15 @@
       if let catcher = view as? ScrollCatcher.Catcher { return catcher.strip }
       return view.subviews.lazy.compactMap { self.strip(in: $0) }.first
     }
-    /// The glide only runs in a visible window, so this one comes to the front briefly.
-    func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
+    /// Glides and vertical scrolling only run in a visible window, so it comes to the front briefly.
+    private func comeToFront() async throws {
       window.level = .floating
       window.orderFrontRegardless()
       await settle(0.5)
       try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs an unlocked screen")
+    }
+    func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
+      try await comeToFront()
       let strip = try XCTUnwrap(strip(in: window.contentView!))
       for (width, speeds) in [(1059.0, [-30.0]), (1133, [30]), (1208, [-30, 30])] {
         window.setContentSize(NSSize(width: width, height: 900))
@@ -638,6 +644,7 @@
       }
     }
     func testVerticalScrollStillWorks() async throws {
+      try await comeToFront()
       await swipe(0, -20, steps: 15, flick: false)
       await settle(1)
       await click(600, 380)
