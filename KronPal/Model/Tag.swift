@@ -120,28 +120,4 @@ extension Store {
     }
   }
 
-  /// Adds an open copy with its subtasks right below. Plans, logged time, the rhythm and the link to
-  /// Apple Reminders stay with the original.
-  @discardableResult func duplicate(_ item: WorkItem) -> WorkItem? {
-    guard let now = task(item.id), !data.archive.contains(now),
-      let i = data.tasks.firstIndex(where: { $0.id == item.id })
-    else { return nil }
-    var copies: [WorkItem] = []
-    var seen: Set<UUID> = []
-    func copy(_ task: WorkItem, below parent: UUID?) {
-      guard task.id != draftID, seen.insert(task.id).inserted else { return }
-      var new = task
-      new.id = UUID()
-      new.parentID = parent
-      new.setDone(false)
-      (new.start, new.duration, new.reminderID, new.listID) = (nil, nil, nil, nil)
-      new.touched = clock.read()
-      copies.append(new)
-      for child in children(task.id) { copy(child, below: new.id) }
-    }
-    copy(data.tasks[i], below: data.tasks[i].parentID)
-    guard !copies.isEmpty else { return nil }
-    undoable("Duplicate") { data.tasks.insert(contentsOf: copies, at: i + 1) }
-    return task(copies[0].id)
-  }
 }

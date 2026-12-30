@@ -154,36 +154,3 @@ extension Store {
     }
   }
 }
-
-/// Made by Tools/make-sounds.py, like the other sounds.
-nonisolated enum AlarmSound: String, Codable, CaseIterable {
-  case stride, lark, conga, sail, prism
-  static let standard = Self.stride
-  /// Seconds between two rings to pick from in Settings.
-  static let delays = [30, 60, 120, 300, 600]
-
-  var name: String {
-    switch self {
-    case .stride: "Stride"
-    case .lark: "Skylark"
-    case .conga: "Conga"
-    case .sail: "Sail"
-    case .prism: "Prism"
-    }
-  }
-  var detail: String {
-    switch self {
-    case .stride: "Brisk plucked strings"
-    case .lark: "Airy flute call"
-    case .conga: "Syncopated hand drums"
-    case .sail: "Three swelling chords"
-    case .prism: "Dancing glass bars"
-    }
-  }
-  #if os(macOS)
-    var sound: NSSound? {
-      Bundle.main.url(forResource: "alarm-\(rawValue)", withExtension: "m4a")
-        .flatMap { NSSound(contentsOf: $0, byReference: false) }
-    }
-  #endif
-}
