@@ -46,6 +46,7 @@ import XCTest
       .earliest: ["task 1", "Task 10", "Task 9", "beta", "Alpha"],
       .name: ["Alpha", "beta", "task 1", "Task 9", "Task 10"],
       .time: ["Alpha", "task 1", "Task 10", "beta", "Task 9"],
+      .original: ["Task 10", "beta", "Task 9", "Alpha", "task 1"],
     ]
     XCTAssertEqual(store.data.doneOrder, .latest)
     for order in DoneOrder.allCases {

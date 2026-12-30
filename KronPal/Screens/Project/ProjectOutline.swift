@@ -82,8 +82,10 @@ extension ProjectDetail {
     let ids = Set(done.map(\.id))
     return (store.sortedDone(done), items.filter { !ids.contains($0.id) })
   }
-  /// Whether a task is among the finished ones, which are sorted and cannot be moved by hand.
-  func isFiled(_ task: WorkItem) -> Bool { !split([task]).done.isEmpty }
+  /// Whether a task is among finished ones that are sorted, so it cannot be moved by hand.
+  func isFiled(_ task: WorkItem) -> Bool {
+    store.data.doneOrder != .original && !split([task]).done.isEmpty
+  }
   func matches(_ task: WorkItem) -> Bool {
     query.isEmpty || store.finds(SearchWords(query), in: task)
       || store.children(task.id).contains(where: matches)

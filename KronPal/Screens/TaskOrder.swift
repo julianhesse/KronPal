@@ -34,7 +34,8 @@ nonisolated enum TaskOrder: String, Codable, CaseIterable {
 
 /// How the done tasks are sorted, the same in all lists.
 nonisolated enum DoneOrder: String, Codable, CaseIterable {
-  case latest, earliest, name, time
+  /// The original order is the one made by hand in projects.
+  case latest, earliest, name, time, original
 
   var name: String {
     switch self {
@@ -42,6 +43,7 @@ nonisolated enum DoneOrder: String, Codable, CaseIterable {
     case .earliest: "First finished first"
     case .name: "Name"
     case .time: "Most time spent"
+    case .original: "Original order"
     }
   }
   var icon: String {
@@ -50,6 +52,7 @@ nonisolated enum DoneOrder: String, Codable, CaseIterable {
     case .earliest: "arrow.up"
     case .name: "textformat"
     case .time: "clock"
+    case .original: "list.bullet"
     }
   }
 }
@@ -70,6 +73,7 @@ extension Store {
     case .name:
       return sorted(by: \.title) { $0.localizedStandardCompare($1) == .orderedAscending }
     case .time: return sorted(by: { invested($0.id) }, >)
+    case .original: return tasks
     }
   }
 }
