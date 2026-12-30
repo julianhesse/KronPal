@@ -877,9 +877,6 @@ private struct TaskIndex {
     data.tasks.append(item)
     return item
   }
-  func rename(_ item: WorkItem, _ title: String) {
-    undoable("Rename") { update(item.id) { $0.title = title } }
-  }
   /// Moves a task with its subtasks to another project or group. It becomes a top-level task there.
   func assign(_ item: WorkItem, projectID: UUID?, groupID: UUID?) {
     var ids: Set<UUID> = [item.id]

@@ -1,15 +1,10 @@
 import SwiftUI
 
-func focusClockTime(_ date: Date) -> String {
-  let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-  return String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-}
-
 extension Appointment {
   func focusTime(_ store: Store) -> String {
     let leave = store.leaveTime(self)
     return focusRange(start, end, store)
-      + (leave < start ? " · Leave at " + focusClockTime(leave) : "")
+      + (leave < start ? " · Leave at " + KP.time(leave) : "")
   }
 }
 
@@ -17,7 +12,7 @@ private func focusRange(_ start: Date, _ end: Date, _ store: Store) -> String {
   let day =
     store.calendar.isDate(start, inSameDayAs: store.today)
     ? "" : start.formatted(.dateTime.month(.abbreviated).day()) + " · "
-  return day + focusClockTime(start) + "–" + focusClockTime(end)
+  return day + KP.time(start) + "–" + KP.time(end)
 }
 
 struct FocusPanel: View {

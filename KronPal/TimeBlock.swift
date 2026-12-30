@@ -74,8 +74,9 @@ extension Store {
 
   // MARK: Free time
 
-  /// Gaps within working hours that are still ahead, starting on multiples of the step.
-  func free(on date: Date, step: Double = 300, except id: UUID? = nil) -> [DateInterval] {
+  /// Gaps within working hours that are still ahead, starting on multiples of five minutes.
+  func free(on date: Date, except id: UUID? = nil) -> [DateInterval] {
+    let step: Double = 300
     func at(_ minute: Int) -> Date {
       calendar.date(
         bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day(0, from: date))!

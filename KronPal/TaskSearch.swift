@@ -116,8 +116,7 @@ extension Store {
 }
 
 extension WorkItem {
-  /// Addresses in the notes, each once.
-  var links: [URL] { Self.links(in: notes) }
+  /// Addresses in a text, each once.
   nonisolated static func links(in text: String) -> [URL] {
     var seen: Set<URL> = []
     return linkRanges(in: text).map(\.url).filter { seen.insert($0).inserted }

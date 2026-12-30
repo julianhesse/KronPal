@@ -66,12 +66,12 @@ struct SearchScreen: View {
             ForEach(ListLine.lines(store.sections(open, by: order, held: held))) { line in
               switch line {
               case .title(let title, let count, _): SectionTitle(title: title, count: count)
-              case .task(let task): row(task, at: 0)
+              case .task(let task): row(task)
               }
             }
             if !done.isEmpty {
               DoneLine(count: done.count, isOpen: showsDone) { doneShown = !showsDone }
-              if showsDone { ForEach(store.sortedDone(done)) { row($0, at: 0) } }
+              if showsDone { ForEach(store.sortedDone(done)) { row($0) } }
             }
           }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 40)
@@ -121,10 +121,10 @@ struct SearchScreen: View {
     store.renameTag(tag, to: name)
     if isShown { store.search.tag = name }
   }
-  private func row(_ task: WorkItem, at index: Int) -> some View {
+  private func row(_ task: WorkItem) -> some View {
     TaskRow(
       task: task, subtitle: linger.detail(task.id) ?? detail(task),
-      willToggle: { linger.willToggle(task, at: index, detail: detail(task)) }
+      willToggle: { linger.willToggle(task, at: 0, detail: detail(task)) }
     ).contentShape(Rectangle()).onTapGesture { edit(task) }.help(task.title)
       .planDrag(.task(task.id))
       .contextMenu {

@@ -179,10 +179,10 @@ enum Chime {
   static let scale = [0, 2, 4, 7, 9, 12]
 
   /// A mono 16-bit WAV file with the notes shortly after each other.
-  static func wav(
-    _ semitones: [Int], gap: Double = 0.075, tail: Double = 0.5, decay: Double = 11,
-    rate: Int = 44_100
+  private static func wav(
+    _ semitones: [Int], gap: Double = 0.075, tail: Double = 0.5, decay: Double = 11
   ) -> Data {
+    let rate = 44_100
     let length = tail + gap * Double(semitones.count - 1)
     var samples = [Double](repeating: 0, count: Int(length * Double(rate)))
     for (i, semitone) in semitones.enumerated() {

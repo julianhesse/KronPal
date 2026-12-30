@@ -100,6 +100,6 @@ extension Store {
   var focusCaption: String {
     guard running else { return "Paused" }
     if remaining < 0 { return "Overtime" }
-    return "until " + focusClockTime(now.addingTimeInterval(remaining))
+    return "until " + KP.time(now.addingTimeInterval(remaining))
   }
 }

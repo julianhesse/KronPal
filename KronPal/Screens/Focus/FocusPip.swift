@@ -35,7 +35,7 @@ extension Store {
     guard leave < event.start else { return nil }
     let minutes = minutesUntil(leave)
     if minutes <= 0 { return "Leave now" }
-    return minutes < 60 ? "Leave in \(minutes)m" : "Leave at " + focusClockTime(leave)
+    return minutes < 60 ? "Leave in \(minutes)m" : "Leave at " + KP.time(leave)
   }
 
   /// When the next item needs you, short enough for one row.
@@ -47,11 +47,11 @@ extension Store {
     guard calendar.isDate(item.start, inSameDayAs: today) else {
       return item.start.formatted(.dateTime.month(.abbreviated).day())
     }
-    guard case .event(let event) = item else { return focusClockTime(item.start) }
+    guard case .event(let event) = item else { return KP.time(item.start) }
     if let text = leaveText(event) { return text }
     let minutes = minutesUntil(event.start)
     if minutes <= 0 { return "Now" }
-    return minutes < 60 ? "In \(minutes)m" : focusClockTime(event.start)
+    return minutes < 60 ? "In \(minutes)m" : KP.time(event.start)
   }
 }
 

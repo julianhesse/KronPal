@@ -361,9 +361,9 @@ final class Database {
               var past = StampClock(device: device, last: last)
               let stamp = past.next(left)
               clock.observe(stamp)
-              try write(table, id, old, new, position: nil, stamp: { stamp }, date)
+              try write(table, id, old, new, position: nil, stamp: { stamp })
             } else {
-              try write(table, id, old, new, position: moved[id], stamp: mark, date)
+              try write(table, id, old, new, position: moved[id], stamp: mark)
             }
           } else if let old, !(try forgetImport(table, old, journal)) {
             try save(table, id, ["deleted_at": .text(DateFormat.instant(date))], stamp: mark())
@@ -401,7 +401,7 @@ final class Database {
 
   private func write(
     _ table: Table, _ id: String, _ old: Row?, _ new: Row, position: Double?,
-    stamp: () -> String, _ date: Date
+    stamp: () -> String
   ) throws {
     let existing = try record(table, id)
     var fields = new.values
