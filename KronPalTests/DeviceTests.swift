@@ -548,6 +548,35 @@ import XCTest
     a.store.start(write)
     XCTAssertEqual(a.store.elapsed, 500)
   }
+  func testTimeInBetweenDoesNotCountWhenStopAndRestartArriveTogether() throws {
+    for reopens in [true, false] {
+      for endsAgain in [true, false] {
+        let name = "\(reopens) \(endsAgain)"
+        let (a, b) = (device("a \(name)"), device("b \(name)"))
+        let write = a.store.addTask("Write")
+        a.store.start(write)
+        try sync(a, b)
+        func toggle() throws { b.store.toggleDone(try XCTUnwrap(b.store.task(write.id))) }
+        b.date += 120
+        if reopens { try toggle() } else { b.store.pause() }
+        b.date += 60
+        if reopens { try toggle() } else { b.store.resume() }
+        XCTAssertTrue(b.store.running)
+        if endsAgain {
+          b.date += 30
+          b.store.complete()
+        }
+        a.date = b.date
+        try sync(b, a)
+        let total: Double = endsAgain ? 150 : 120
+        for device in [a, b] {
+          XCTAssertEqual(device.store.invested(write.id), total, accuracy: 0.1, name)
+          XCTAssertEqual(device.store.running, !endsAgain, name)
+          if !endsAgain { XCTAssertEqual(device.store.elapsed, 120, accuracy: 0.1, name) }
+        }
+      }
+    }
+  }
   func testCorrectingAnEarlierCountdownLeavesTheNewOneAlone() throws {
     let (a, b) = (device("a"), device("b"))
     let write = a.store.addTask("Write")
@@ -557,6 +586,8 @@ import XCTest
     try sync(a, b)
     b.date += 200
     b.store.toggleDone(write)
+    // As after a restart, so the finished countdown does not go on.
+    b.store.finishedTimers = [:]
     b.store.toggleDone(try XCTUnwrap(b.store.task(write.id)))
     b.store.start(try XCTUnwrap(b.store.task(write.id)))
     b.date += 60

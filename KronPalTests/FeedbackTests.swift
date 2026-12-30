@@ -106,6 +106,30 @@
       XCTAssertEqual(titles(), ["A", "C"])
     }
 
+    func testSidebarTimerShowsTheTickThenLeaves() async throws {
+      let store = Store(service: FakeCalendarService())
+      store.screen = .inbox
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 208, height: 120), styleMask: .borderless,
+        backing: .buffered, defer: false)
+      let view = NSHostingView(rootView: SidebarTimer().environment(store).frame(width: 208))
+      window.contentView = view
+      func height() -> CGFloat {
+        view.layoutSubtreeIfNeeded()
+        return view.fittingSize.height
+      }
+      XCTAssertEqual(height(), 0)
+      store.start(store.addTask("Task"))
+      try await Task.sleep(for: .milliseconds(100))
+      let card = height()
+      XCTAssertGreaterThan(card, 0)
+      store.complete()
+      try await Task.sleep(for: .milliseconds(500))
+      XCTAssertEqual(height(), card, "The card keeps its size while it shows the tick")
+      for _ in 0..<100 where height() > 0 { try await Task.sleep(for: .milliseconds(50)) }
+      XCTAssertEqual(height(), 0)
+    }
+
     /// The effects around the mark must not move the row.
     func testMarkKeepsItsSize() {
       func size(_ view: some View) -> CGSize { NSHostingView(rootView: view).fittingSize }

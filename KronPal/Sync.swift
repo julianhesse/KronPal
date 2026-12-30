@@ -301,8 +301,7 @@ extension Store {
           $0.done && $0.reminderID == current.reminderID && wanted($0)
         })
     {
-      checkpoint()
-      data.session = nil
+      finishSession()
       lastCompleted = current
     }
     history.forgetCompletion(of: renewed)
@@ -345,9 +344,10 @@ extension Store {
       copy.tasks[i].listID = nil
     }
     copy.removeUnsynced()
-    copy.startOver(renewed, now: now)
+    for id in copy.startOver(renewed, now: now) { finishedTimers[id] = nil }
     copy.forgetFinishedCountdowns()
     data = copy
+    forgetReopenedTimers()
     return failed
   }
   /// Whether a reminder shown here was deleted or moved to a list that is not synced.
@@ -396,8 +396,9 @@ extension Store {
 
 nonisolated extension Journal {
   /// Like checking off a habit: the plan was for the last time, and the subtasks are to do again.
-  fileprivate mutating func startOver(_ ids: Set<UUID>, now: Date) {
-    guard !ids.isEmpty else { return }
+  /// Returns them with everything below them.
+  fileprivate mutating func startOver(_ ids: Set<UUID>, now: Date) -> Set<UUID> {
+    guard !ids.isEmpty else { return [] }
     var below = ids
     while true {
       let count = below.count
@@ -413,5 +414,6 @@ nonisolated extension Journal {
       tasks[i].duration = nil
       tasks[i].touched = now
     }
+    return below
   }
 }

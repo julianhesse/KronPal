@@ -30,6 +30,10 @@ struct UndoHistory {
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
+    /// Everything it could tick off or reopen.
+    var taskIDs: Set<UUID> {
+      Set((before + after).map(\.id)).union((oldEntries + newEntries).map(\.taskID))
+    }
     var oldTime: [Entry] = []
     var newTime: [Entry] = []
   }
@@ -141,7 +145,7 @@ extension Store {
       if replaceTime(step.newTime, with: step.oldTime) { history.redo.append(step) }
       return
     }
-    savingTogether {
+    followingTicks(of: step.taskIDs) {
       restore(step.oldArchive, from: step.newArchive)
       restore(step.before, from: step.after)
       restore(step.oldBlocks, from: step.newBlocks)
@@ -171,11 +175,7 @@ extension Store {
       if replaceTime(step.oldTime, with: step.newTime) { history.undo.append(step) }
       return
     }
-    savingTogether {
-      if let current, step.checkedOff == current.id {
-        checkpoint()
-        data.session = nil
-      }
+    followingTicks(of: step.taskIDs) {
       restore(step.newArchive, from: step.oldArchive)
       restore(step.after, from: step.before)
       restore(step.newBlocks, from: step.oldBlocks)
@@ -188,6 +188,19 @@ extension Store {
     history.undo.append(step)
   }
 
+  /// The timer ends when its task is ticked off again, and comes back when the task is reopened.
+  private func followingTicks(of ids: Set<UUID>, _ change: () -> Void) {
+    func ticked() -> Set<UUID> { ids.filter { task($0).map(self.ticked) == true } }
+    let (before, focused) = (ticked(), current?.id)
+    savingTogether {
+      change()
+      let after = ticked()
+      for id in after.subtracting(before) {
+        if id != focused { finishedTimers[id] = nil } else if current?.id == id { finishSession() }
+      }
+      reopenTimers(before.subtracting(after))
+    }
+  }
   /// Nothing says "Completed" any longer about a task that is open again.
   func forgetCompleted() {
     if let last = lastCompleted, task(last.id).map(ticked) != true { lastCompleted = nil }
@@ -299,8 +312,7 @@ extension Store {
     if let current, let slot = slots.first(where: { $0.id == current.id }),
       slot.item == nil || slot.item?.done == true
     {
-      checkpoint()
-      data.session = nil
+      finishSession()
     }
     let ids = Set(slots.map(\.id))
     let old = Dictionary(
