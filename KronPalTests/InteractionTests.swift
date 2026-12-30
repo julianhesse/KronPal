@@ -759,6 +759,7 @@
       await settle(0.8)
       XCTAssertNotNil(popover)
       await type("!\r")
+      XCTAssertEqual(store.data.tasks.last?.title, "Tea!", "Typing goes on where it stopped")
       XCTAssertEqual(store.data.tasks.last?.minutes, 90)
       // Clicking a new task finishes it.
       await click(719, 700)
