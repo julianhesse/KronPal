@@ -194,6 +194,49 @@ import XCTest
     XCTAssertEqual(store.remaining, 32 * 60, accuracy: 0.1)
   }
 
+  func testUndoingAndRedoingAReopenedTask() throws {
+    var instant = Date(timeIntervalSince1970: 1_798_000_000)
+    for repeats in [false, true] {
+      let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+      let task = store.addTask("Practice", estimate: 30)
+      if repeats { store.setRhythm(task.id, .on(Set(1...7))) }
+      store.start(task)
+      instant += 60
+      store.complete()
+      store.rename(store.addTask("Other"), "Another")
+      try store.toggleDone(XCTUnwrap(store.task(task.id)))
+      XCTAssertTrue(store.running)
+      store.undo()
+      XCTAssertNil(store.current, "Done again")
+      store.redo()
+      XCTAssertEqual(store.current?.id, task.id)
+      XCTAssertTrue(store.running)
+      XCTAssertEqual(store.remaining, 29 * 60, accuracy: 0.1)
+    }
+  }
+
+  func testAnEarlierTimerDoesNotComeBackForAHabit() throws {
+    var instant = Date(timeIntervalSince1970: 1_798_000_000)
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    let task = store.addTask("Practice")
+    store.setRhythm(task.id, .on(Set(1...7)))
+    store.start(task)
+    instant += 60
+    store.complete()
+    instant += 86_400
+    store.tick()
+    for _ in 0..<2 { try store.toggleDone(XCTUnwrap(store.task(task.id))) }
+    XCTAssertNil(store.current)
+    // Neither does it when the older day is taken back.
+    store.start(task)
+    instant += 60
+    store.complete()
+    instant += 86_400
+    store.tick()
+    store.undo()
+    XCTAssertNil(store.current)
+  }
+
   func testStepsFollowTheChosenOrderUntilTheTaskIsLeft() throws {
     let store = Store.demo()
     let task = try XCTUnwrap(store.current)

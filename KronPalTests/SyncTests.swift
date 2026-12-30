@@ -277,6 +277,7 @@ import XCTest
       XCTAssertEqual(next.deadline, store.day(7))
       XCTAssertEqual(next.reminderID, "bins")
       XCTAssertNil(store.current)
+      XCTAssertTrue(store.finishedTimers.isEmpty, "The timer was for the last time")
       XCTAssertEqual(store.task(step.id)?.done, false)
       // It stays as it is until it is finished again.
       store.update(task.id) { $0.start = now }

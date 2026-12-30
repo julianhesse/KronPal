@@ -709,6 +709,10 @@ private struct TaskIndex {
     }
     data.session = nil
   }
+  /// Tasks can also be reopened elsewhere, or by a new day. Their old timers are over then.
+  func forgetReopenedTimers() {
+    finishedTimers = finishedTimers.filter { task($0.key).map(ticked) == true }
+  }
   /// Brings the timers of these tasks back if they are open again. The time in between does not
   /// count. While another timer is there, theirs waits until the task is started.
   func reopenTimers(_ ids: Set<UUID>) {
@@ -810,6 +814,9 @@ private struct TaskIndex {
     if wasFocused {
       finishSession()
       lastCompleted = item
+    } else if !ticked(item) {
+      // What is left from an earlier time says nothing about this one.
+      finishedTimers[item.id] = nil
     }
     if let habit = habit(item) {
       // Finishing another round on the same day never takes the first one back.

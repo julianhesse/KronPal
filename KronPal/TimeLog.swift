@@ -281,6 +281,21 @@ nonisolated extension [Entry] {
   func counted(in countdown: UUID, of task: UUID) -> Double {
     reduce(0) { $1.countdownID == countdown && $1.taskID == task ? $0 + $1.seconds : $0 }
   }
+  /// Until when another device logged this running timer without a gap. Nil if it did not.
+  func stop(of session: Session) -> Date? {
+    guard let countdown = session.id, let since = session.since else { return nil }
+    let parts = filter { $0.countdownID == countdown && $0.taskID == session.taskID }
+      .sorted { ($0.start ?? .distantPast) < ($1.start ?? .distantPast) }
+    var stop: Date?
+    for part in parts {
+      // Saved times are rounded to milliseconds.
+      guard let start = part.start, let end = part.end,
+        abs(start.timeIntervalSince(stop ?? since)) < 0.01
+      else { continue }
+      stop = end
+    }
+    return stop
+  }
 }
 nonisolated extension Journal {
   /// Countdowns left for another task follow their entries as well.
