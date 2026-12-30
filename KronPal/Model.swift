@@ -252,6 +252,11 @@ nonisolated extension Session {
     if let id { elapsed = log.counted(in: id, of: taskID) }
   }
 }
+/// The timer of a task as it was when the task was finished.
+nonisolated struct FinishedTimer {
+  let session: Session
+  let date: Date
+}
 /// Where the countdown of a task was when the user switched to another one.
 nonisolated struct LeftTimer: Codable, Equatable {
   var planned: Double
@@ -437,6 +442,8 @@ private struct TaskIndex {
   /// An undo that would remove the later times of a repeating event, until the user agrees.
   var seriesUndo: EventChange?
   var lastCompleted: WorkItem?
+  /// Timers of tasks that were finished in focus, to go on with when one is reopened.
+  @ObservationIgnored var finishedTimers: [UUID: FinishedTimer] = [:]
   /// Where Focus looks for tasks. Nil until something was started or picked there.
   var focusPlace: FocusPlace?
   /// Shows the tasks to pick from in Focus while the timer goes on.
@@ -624,6 +631,7 @@ private struct TaskIndex {
     savingTogether {
       checkpoint()
       lastCompleted = nil
+      finishedTimers[item.id] = nil
       var next = data
       next.left = next.left.filter { task($0.key)?.done == false }
       if let current, let session = next.session {
@@ -692,6 +700,46 @@ private struct TaskIndex {
     s.seen = now
     next.session = s
     data = next
+  }
+  /// Ends the timer because its task is done. Reopening the task brings it back.
+  func finishSession() {
+    checkpoint()
+    if let session = data.session {
+      finishedTimers[session.taskID] = FinishedTimer(session: session, date: now)
+    }
+    data.session = nil
+  }
+  /// Tasks can also be reopened elsewhere, or by a new day. Their old timers are over then.
+  func forgetReopenedTimers() {
+    finishedTimers = finishedTimers.filter { task($0.key).map(ticked) == true }
+  }
+  /// Brings the timers of these tasks back if they are open again. The time in between does not
+  /// count. While another timer is there, theirs waits until the task is started.
+  func reopenTimers(_ ids: Set<UUID>) {
+    for id in ids {
+      guard let timer = finishedTimers[id], let item = task(id), !ticked(item),
+        !data.archive.contains(item)
+      else { continue }
+      finishedTimers[id] = nil
+      guard current?.id != id else { continue }
+      var session = timer.session
+      session.count(data.log)
+      if current != nil {
+        data.left[id] = LeftTimer(
+          planned: session.planned, elapsed: session.elapsed, estimate: item.estimate,
+          id: session.id)
+        continue
+      }
+      tick()
+      // Later on, the user is hardly still working on it.
+      let goesOn = session.since != nil && now.timeIntervalSince(timer.date) < 300
+      session.since = goesOn ? now : nil
+      session.seen = now
+      session.awaySince = nil
+      session.device = database?.device
+      data.session = session
+      settleTimeUp()
+    }
   }
   func pause() {
     checkpoint(pause: true)
@@ -764,13 +812,20 @@ private struct TaskIndex {
     if data.left[item.id] != nil { data.left[item.id] = nil }
     let wasFocused = current?.id == item.id
     if wasFocused {
-      checkpoint()
-      data.session = nil
+      finishSession()
       lastCompleted = item
+    } else if !ticked(item) {
+      // What is left from an earlier time says nothing about this one.
+      finishedTimers[item.id] = nil
     }
     if let habit = habit(item) {
       // Finishing another round on the same day never takes the first one back.
-      if habit.doneToday, !wasFocused { uncheck(item) } else { checkOff(item) }
+      if habit.doneToday, !wasFocused {
+        uncheck(item)
+        reopenTimers([item.id])
+      } else {
+        checkOff(item)
+      }
       settleAlarm()
       return
     }
@@ -787,6 +842,8 @@ private struct TaskIndex {
         onComplete(changed, finished)
       } else {
         celebration = nil
+        reopenTimers([changed.id])
+        forgetCompleted()
       }
       syncCompletion(changed)
     }

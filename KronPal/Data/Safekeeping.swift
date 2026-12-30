@@ -102,6 +102,7 @@ extension Store {
   func show(_ next: Journal) {
     history = UndoHistory()
     lastCompleted = nil
+    finishedTimers = [:]
     celebration = nil
     data = next
     if case .project(let id) = screen, project(id) == nil { screen = .overview }
@@ -141,6 +142,8 @@ extension Store {
         var end = try timerChanged ? database.timerChange() : database.taskEnd(old.taskID)
         // Finished before it was started here, so all of the time was spent afterwards.
         if !timerChanged, let since = old.since, let time = end, time <= since { end = nil }
+        // It can have stopped and gone on again before any of that arrived here.
+        if let stop = next.log.stop(of: old) { end = min(end ?? stop, stop) }
         log(&old, in: &next, until: min(now, end ?? now))
         isLogging = true
       }
@@ -149,6 +152,7 @@ extension Store {
       if isLogging, save() { data = keepingDraft(try database.load()) }
       if case .project(let id) = screen, project(id) == nil { screen = .overview }
       forgetCompleted()
+      forgetReopenedTimers()
     } catch { errorMessage = error.localizedDescription }
   }
 }
