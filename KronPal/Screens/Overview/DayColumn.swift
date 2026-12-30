@@ -49,7 +49,7 @@ struct DayColumn: View {
           place(p, inset: covered ? 9 : 0, in: g.size.width)
         }
         ghost(g.size.width - 6, column: g.size.width)
-        if let preview = drag.preview, let (title, hue) = look(preview.task),
+        if let preview = drag.preview, let (title, hue) = look(preview.id),
           preview.start < store.day(1, from: date), preview.end > date
         {
           shape(
@@ -66,16 +66,21 @@ struct DayColumn: View {
     }
   }
 
+  /// Where a block is in this column.
+  private struct Spot {
+    let left: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat
+    /// The width of a whole day.
+    let column: CGFloat
+  }
   /// Something on the calendar. The inset keeps the time block behind it in reach.
   private func place(_ p: Placement, inset: CGFloat, in column: CGFloat) -> some View {
     let top = y(p.item.start)
     let height = max(1, y(p.item.end) - top - 2)
     let width = (column - inset) / CGFloat(p.columns)
     let left = inset + CGFloat(p.column) * width + 3
-    return block(
-      p.item, left: left, top: top, height: height, width: width - 6, column: column
-    )
-    .frame(width: max(1, width - 6), height: height).offset(x: left, y: top + 1)
+    let spot = Spot(left: left, top: top, width: width - 6, height: height, column: column)
+    return block(p.item, in: spot)
+      .frame(width: max(1, width - 6), height: height).offset(x: left, y: top + 1)
   }
 
   private var create: some Gesture {
@@ -130,16 +135,15 @@ struct DayColumn: View {
     } else if let draft = newEntry, store.calendar.isDate(draft.start, inSameDayAs: date) {
       let top = y(draft.start)
       let height = max(14, y(draft.end) - top - 2)
-      let item = WorkItem(
-        id: BlockDrag.newTask, title: draft.title, start: draft.start, duration: draft.length,
-        touched: draft.start)
+      let span = BlockDrag.Span(id: BlockDrag.newTask, start: draft.start, length: draft.length)
+      let spot = Spot(left: 3, top: top, width: width, height: height, column: column)
       shape(
         draft.title, from: draft.start, to: draft.end, hue: draft.hue, width: width
       )
-      .opacity(drag.preview?.task == BlockDrag.newTask ? 0.35 : 1)
+      .opacity(drag.preview?.id == span.id ? 0.35 : 1)
       .overlay {
         handles(
-          item, active: true, top: top, height: height, column: column,
+          span, active: true, in: spot,
           press: {
             guard editor.isOpen else { return false }
             (drag.draft, drag.event) = (editor.draft, editor.event)
@@ -201,13 +205,11 @@ struct DayColumn: View {
         / 3600)
   }
 
-  @ViewBuilder private func block(
-    _ item: AgendaItem, left: CGFloat, top: CGFloat, height: CGFloat, width: CGFloat,
-    column: CGFloat
-  ) -> some View {
+  @ViewBuilder private func block(_ item: AgendaItem, in spot: Spot) -> some View {
     let range = store.timeRange(item)
-    let label = GridLabel(item: item, height: height, width: width, range: range)
-      .frame(width: max(1, width), height: height).clipped().contentShape(Rectangle())
+    let label = GridLabel(item: item, height: spot.height, width: spot.width, range: range)
+      .frame(width: max(1, spot.width), height: spot.height).clipped().contentShape(Rectangle())
+    let selected = editor.selected == item.id
     switch item {
     case .task(let task) where store.data.archive.contains(task):
       // Only shows what was done. Changing it takes bringing its project or group back.
@@ -220,128 +222,100 @@ struct DayColumn: View {
     case .task(let task):
       let place = TaskEditor.Anchor.block(task.id, date)
       let open = { editor.open(TaskDraft(task, store: store), at: place, in: store) }
-      let mark = MarkLayout(width: width, height: height).target.offsetBy(dx: left, dy: top + 1)
+      let mark = MarkLayout(width: spot.width, height: spot.height).target
+        .offsetBy(dx: spot.left, dy: spot.top + 1)
       let toggle = {
         editor.close(in: store)
         store.toggleDone(task)
       }
-      let selected = editor.selected == task.id
-      label.overlay {
-        if selected {
-          RoundedRectangle(cornerRadius: 7).strokeBorder(store.color(task).ink, lineWidth: 1.5)
-        }
+      movable(
+        label.selection(store.color(task), shown: selected),
+        BlockDrag.Span(id: task.id, start: item.start, length: task.minutes), in: spot,
+        isOpen: editor.draft != nil
+      ) { point in
+        // The place inside the day, also when the days were still gliding under the pointer.
+        let place = Double(point.x / spot.column) + drag.pressedDays
+        let x = CGFloat(place - floor(place)) * spot.column
+        if mark.contains(CGPoint(x: x, y: point.y)) { toggle() } else { open() }
       }
-      .opacity(drag.preview?.task == task.id ? 0.35 : 1)
-      .overlay {
-        handles(
-          task, active: selected, top: top, height: height, column: column,
-          press: {
-            drag.followed = editor.draft != nil
-            editor.close(in: store)
-            return drag.followed
-          }, drop: { drop(task, at: $0) })
-      }
-      .gesture(
-        change(task, top: top, height: height, column: column) { point in
-          // The place inside the day, also when the days were still gliding under the pointer.
-          let place = Double(point.x / column) + drag.pressedDays
-          let x = CGFloat(place - floor(place)) * column
-          if mark.contains(CGPoint(x: x, y: point.y)) { toggle() } else { open() }
-        }
-      )
-      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-      .accessibilityAction(.default, open)
+      .opens(open)
       .accessibilityAction(named: store.ticked(task) ? "Reopen" : "Complete", toggle)
       .help(task.title + " · " + range).taskPopover(place)
     case .event(let event):
       if store.canEdit(event) {
         let place = TaskEditor.Anchor.block(event.id, date)
-        let stand = WorkItem(
-          id: event.id, title: event.title, start: event.start, duration: event.duration,
-          touched: event.start)
-        let selected = editor.selected == event.id
         let open = { editor.open(EventDraft(event), at: place, in: store) }
-        label.overlay {
-          if selected {
-            RoundedRectangle(cornerRadius: 7)
-              .strokeBorder(store.color(event).ink, lineWidth: 1.5)
-          }
-        }
-        .opacity(drag.preview?.task == event.id ? 0.35 : event.isFree ? 0.6 : 1)
-        .overlay {
-          handles(
-            stand, active: selected, top: top, height: height, column: column,
-            press: {
-              drag.followed = editor.event != nil
-              editor.close(in: store)
-              return drag.followed
-            }, drop: { drop(stand, at: $0) })
-        }
-        .gesture(change(stand, top: top, height: height, column: column) { _ in open() })
+        movable(
+          label.selection(store.color(event), shown: selected),
+          BlockDrag.Span(id: event.id, start: event.start, length: event.duration), in: spot,
+          opacity: event.isFree ? 0.6 : 1, isOpen: editor.event != nil
+        ) { _ in open() }
         .contextMenu {
           Button("Delete", role: .destructive) {
             editor.close(in: store, save: false)
             store.delete(event)
           }
         }
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-        .accessibilityAction(.default, open)
+        .opens(open)
         .help(item.label + " · " + range).taskPopover(place)
       } else {
         EventButton(event: event) { label }.opacity(event.isFree ? 0.6 : 1)
           .help(item.label + " · " + range)
       }
     case .block(let block, let name):
-      // Moves and resizes like a task.
-      let stand = WorkItem(
-        id: block.id, title: name, projectID: block.projectID, start: block.start,
-        duration: block.duration, touched: block.start)
-      let selected = editor.selected == block.id
       let open = { editor.showBlock(block.id, on: date, in: store) }
-      BlockLabel(
-        name: name, range: range, hue: store.color(block), selected: selected, height: height
-      )
-      .frame(width: max(1, width), height: height).contentShape(Rectangle())
-      .opacity(drag.preview?.task == block.id ? 0.35 : 1)
-      .overlay {
-        handles(
-          stand, active: selected, top: top, height: height, column: column,
-          press: {
-            drag.followed = editor.openBlock != nil
-            editor.close(in: store)
-            return drag.followed
-          }, drop: { drop(stand, at: $0) })
-      }
-      .gesture(change(stand, top: top, height: height, column: column) { _ in open() })
+      movable(
+        BlockLabel(
+          name: name, range: range, hue: store.color(block), selected: selected,
+          height: spot.height
+        )
+        .frame(width: max(1, spot.width), height: spot.height).contentShape(Rectangle()),
+        BlockDrag.Span(id: block.id, start: block.start, length: block.duration), in: spot,
+        isOpen: editor.openBlock != nil
+      ) { _ in open() }
       .contextMenu {
         Button("Delete", role: .destructive) {
           editor.close(in: store)
           store.deleteBlock(block.id)
         }
       }
-      .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
-      .accessibilityLabel("Time for " + name + ", " + range)
-      .accessibilityAction(.default, open)
+      .opens(open).accessibilityLabel("Time for " + name + ", " + range)
       .help("Time for " + name + " · " + range).blockPopover(block.id, on: date)
     }
   }
 
-  /// Makes the edges of a task resize it, also while its popover is open.
+  /// Lets a block be moved, and resized once it is selected. `isOpen` tells whether its popover is.
+  private func movable(
+    _ label: some View, _ span: BlockDrag.Span, in spot: Spot, opacity: Double = 1,
+    isOpen: @autoclosure @escaping () -> Bool, click: @escaping (CGPoint) -> Void
+  ) -> some View {
+    label.opacity(drag.preview?.id == span.id ? 0.35 : opacity)
+      .overlay {
+        handles(
+          span, active: editor.selected == span.id, in: spot,
+          press: {
+            drag.followed = isOpen()
+            editor.close(in: store)
+            return drag.followed
+          }, drop: { drop(span.id, at: $0) })
+      }
+      .gesture(change(span, in: spot, click: click))
+  }
+  /// Makes the edges of a block resize it, also while its popover is open.
   @ViewBuilder private func handles(
-    _ task: WorkItem, active: Bool, top: CGFloat, height: CGFloat, column: CGFloat,
-    press: @escaping () -> Bool, drop: @escaping (BlockDrag.Preview?) -> Void
+    _ span: BlockDrag.Span, active: Bool, in spot: Spot,
+    press: @escaping () -> Bool, drop: @escaping (BlockDrag.Span?) -> Void
   ) -> some View {
     #if os(macOS)
-      let edge = edge(height)
-      let (ownsTop, ownsBottom) = ownEdges(task)
+      let edge = edge(spot.height)
+      let (ownsTop, ownsBottom) = ownEdges(span)
       GeometryReader { g in
         ResizeArea(
           active: active, edge: edge, top: ownsTop, bottom: ownsBottom, dismiss: press
         ) { from, to, ended in
           let origin = g.frame(in: .named(HourGrid.space)).origin
           func place(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + origin.x, y: p.y + origin.y) }
-          let next = preview(
-            task, from: place(from), to: place(to), top: top, height: height, column: column)
+          let next = preview(span, from: place(from), to: place(to), in: spot)
           if ended {
             drop(next)
           } else if drag.preview != nil || hypot(to.x - from.x, to.y - from.y) >= 4 {
@@ -354,11 +328,9 @@ struct DayColumn: View {
     #endif
   }
   private func edge(_ height: CGFloat) -> CGFloat { min(7, height / 4) }
-  /// Whether the top and bottom edge in this day belong to the task, and not to midnight.
-  private func ownEdges(_ task: WorkItem) -> (top: Bool, bottom: Bool) {
-    let start = task.start ?? date
-    let end = start.adding(minutes: task.minutes)
-    return (start >= date, end <= store.day(1, from: date))
+  /// Whether the top and bottom edge in this day belong to the block, and not to midnight.
+  private func ownEdges(_ span: BlockDrag.Span) -> (top: Bool, bottom: Bool) {
+    (span.start >= date, span.end <= store.day(1, from: date))
   }
 
   #if os(macOS)
@@ -374,15 +346,12 @@ struct DayColumn: View {
   #endif
 
   private func change(
-    _ task: WorkItem, top: CGFloat, height: CGFloat, column: CGFloat,
-    click: @escaping (CGPoint) -> Void
+    _ span: BlockDrag.Span, in spot: Spot, click: @escaping (CGPoint) -> Void
   ) -> some Gesture {
-    func next(_ value: DragGesture.Value) -> BlockDrag.Preview? {
-      preview(
-        task, from: value.startLocation, to: value.location, top: top, height: height,
-        column: column)
+    func next(_ value: DragGesture.Value) -> BlockDrag.Span? {
+      preview(span, from: value.startLocation, to: value.location, in: spot)
     }
-    var followed: Bool { drag.followed && editor.selected == task.id }
+    var followed: Bool { drag.followed && editor.selected == span.id }
     return DragGesture(minimumDistance: 0, coordinateSpace: .named(HourGrid.space))
       .onChanged { value in
         if value.translation == .zero { drag.pressedDays = strip.days }
@@ -390,42 +359,41 @@ struct DayColumn: View {
         guard !followed, drag.preview != nil || distance >= 4 else { return }
         if drag.preview == nil {
           editor.close(in: store)
-          if editor.selected != task.id { editor.deselect() }
+          if editor.selected != span.id { editor.deselect() }
         }
         show(next(value))
       }.onEnded { value in
         guard !followed else { return }
         guard drag.preview != nil else { return click(value.startLocation) }
-        drop(task, at: next(value))
+        drop(span.id, at: next(value))
       }
   }
   /// The new time for a drag between two points of the strip.
   private func preview(
-    _ task: WorkItem, from: CGPoint, to: CGPoint, top: CGFloat, height: CGFloat,
-    column: CGFloat
-  ) -> BlockDrag.Preview? {
-    let (owns, edge) = (ownEdges(task), edge(height))
-    // Only the selected or new task can be resized. Any other one moves, wherever it is grabbed.
+    _ span: BlockDrag.Span, from: CGPoint, to: CGPoint, in spot: Spot
+  ) -> BlockDrag.Span? {
+    let (owns, edge) = (ownEdges(span), edge(spot.height))
+    // Only the selected or new block can be resized. Any other one moves, wherever it is grabbed.
     let mode: BlockDrag.Mode =
-      editor.selected != task.id && task.id != BlockDrag.newTask
+      editor.selected != span.id && span.id != BlockDrag.newTask
       ? .move
-      : from.y - top < edge && owns.top
-        ? .top : top + height - from.y < edge && owns.bottom ? .bottom : .move
-    func slot(_ x: CGFloat) -> Int { min(days - 1, max(0, Int(floor(x / column)))) }
+      : from.y - spot.top < edge && owns.top
+        ? .top : spot.top + spot.height - from.y < edge && owns.bottom ? .bottom : .move
+    func slot(_ x: CGFloat) -> Int { min(days - 1, max(0, Int(floor(x / spot.column)))) }
     let y = min(24 * hour, max(0, to.y))
     return BlockDrag.result(
-      of: task, mode: mode, days: mode == .move ? slot(to.x) - slot(from.x) : 0,
+      of: span, mode: mode, days: mode == .move ? slot(to.x) - slot(from.x) : 0,
       minutes: Double((y - from.y) / hour * 60), calendar: store.calendar)
   }
-  private func show(_ next: BlockDrag.Preview?) {
+  private func show(_ next: BlockDrag.Span?) {
     guard drag.preview != next else { return }
     if drag.preview != nil { Feedback.snap() }
     drag.preview = next
   }
-  private func drop(_ task: WorkItem, at result: BlockDrag.Preview?) {
+  private func drop(_ id: UUID, at result: BlockDrag.Span?) {
     guard drag.preview != nil else { return }
     drag.preview = nil
-    if let result, let block = store.block(task.id) {
+    if let result, let block = store.block(id) {
       return store.updateBlock(
         block.id, as: result.length == block.duration ? "Move" : "Resize"
       ) {
@@ -433,20 +401,20 @@ struct DayColumn: View {
         $0.duration = result.length
       }
     }
-    if let result, let event = store.event(task.id) {
+    if let result, let event = store.event(id) {
       let moved = store.move(event, to: result.start, length: result.length)
       if editor.selected == event.id, let moved { editor.select(moved.id) }
       return
     }
     // The task may have been edited or synced while it was being dragged.
-    guard let result, let latest = store.task(task.id) else { return }
+    guard let result, let latest = store.task(id) else { return }
     var draft = TaskDraft(latest, store: store)
     draft.start = result.start
     draft.length = result.length
     draft.save(in: store, as: result.length == latest.minutes ? "Move" : "Resize")
   }
   /// Goes on editing the new task at its new time. A click without a drag finishes it.
-  private func dropNew(at result: BlockDrag.Preview?) {
+  private func dropNew(at result: BlockDrag.Span?) {
     if var event = drag.event {
       let moved = drag.preview != nil
       (drag.event, drag.preview) = (nil, nil)
@@ -466,5 +434,18 @@ struct DayColumn: View {
       draft.length = result.length
     }
     editor.open(draft, at: .slot(store.day(0, from: draft.start)), in: store)
+  }
+}
+
+extension View {
+  fileprivate func selection(_ hue: @autoclosure () -> Tone, shown: Bool) -> some View {
+    overlay {
+      if shown { RoundedRectangle(cornerRadius: 7).strokeBorder(hue().ink, lineWidth: 1.5) }
+    }
+  }
+  /// One button for VoiceOver.
+  fileprivate func opens(_ open: @escaping () -> Void) -> some View {
+    accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+      .accessibilityAction(.default, open)
   }
 }

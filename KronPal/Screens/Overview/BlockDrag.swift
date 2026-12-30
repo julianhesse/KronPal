@@ -1,15 +1,16 @@
 import SwiftUI
 
-/// A task block being moved or stretched. The task changes only when the drag ends.
+/// A block on the calendar being moved or stretched. It changes only when the drag ends.
 @Observable final class BlockDrag {
   enum Mode { case move, top, bottom }
-  struct Preview: Equatable {
-    let task: UUID
+  /// The time of a task, an event or a time block, which is all that a drag changes.
+  struct Span: Equatable {
+    let id: UUID
     var start: Date
     var length: Int
     var end: Date { start.adding(minutes: length) }
   }
-  var preview: Preview?
+  var preview: Span?
   /// The unsaved new task while it is pressed. Its popover is closed then and opens again after a
   /// drag, so a task without a name is not lost.
   var draft: TaskDraft?
@@ -29,9 +30,9 @@ import SwiftUI
 
   /// The new time after dragging by whole days and minutes, on quarter hours.
   static func result(
-    of task: WorkItem, mode: Mode, days: Int, minutes: Double, calendar: Calendar
-  ) -> Preview? {
-    guard let start = task.start else { return nil }
+    of span: Span, mode: Mode, days: Int, minutes: Double, calendar: Calendar
+  ) -> Span? {
+    let start = span.start
     let begin =
       calendar.component(.hour, from: start) * 60 + calendar.component(.minute, from: start)
     func snap(_ minute: Double) -> Int { Int((minute / 15).rounded()) * 15 }
@@ -47,18 +48,18 @@ import SwiftUI
         let moved = calendar.date(
           bySettingHour: clock / 60, minute: clock % 60, second: 0, of: day)
       else { return nil }
-      return Preview(task: task.id, start: moved, length: task.minutes)
+      return Span(id: span.id, start: moved, length: span.length)
     case .bottom:
-      let end = snap(Double(begin + task.minutes) + minutes)
-      return Preview(task: task.id, start: start, length: max(15, end - begin))
+      let end = snap(Double(begin + span.length) + minutes)
+      return Span(id: span.id, start: start, length: max(15, end - begin))
     case .top:
-      let end = begin + task.minutes
+      let end = begin + span.length
       let minute = min(max(0, snap(Double(begin) + minutes)), end - 15)
       guard
         let moved = calendar.date(
           bySettingHour: max(0, minute) / 60, minute: max(0, minute) % 60, second: 0, of: start)
       else { return nil }
-      return Preview(task: task.id, start: moved, length: end - max(0, minute))
+      return Span(id: span.id, start: moved, length: end - max(0, minute))
     }
   }
 }
