@@ -35,9 +35,9 @@ extension ProjectDetail {
     if let parent = store.task(task.id)?.parentID { folded.remove(parent) }
     showDone(around: task.id)
   }
-  /// Opens the done line a task that was just moved would hide behind.
+  /// Opens the done line a task that was just moved would hide behind. A search has no such lines.
   func showDone(around id: UUID) {
-    guard let task = store.task(id), store.settled(task),
+    guard query.isEmpty, let task = store.task(id), store.settled(task),
       let owner = task.parentID ?? task.groupID
     else { return }
     doneShown.insert(owner)
