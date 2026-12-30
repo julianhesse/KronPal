@@ -72,14 +72,13 @@ extension Store {
     next.dragScrollSpeed = data.dragScrollSpeed
     // Files leave out the lists, but one that is turned off here has to stay off.
     let lists = Dictionary(
-      data.tasks.compactMap { task in task.reminderID.map { ($0, task.listID) } },
-      uniquingKeysWith: { first, _ in first })
+      firstWins: data.tasks.compactMap { task in task.reminderID.map { ($0, task.listID) } })
     for i in next.tasks.indices {
       if let key = next.tasks[i].reminderID, let list = lists[key] { next.tasks[i].listID = list }
     }
     next.unlinkLostReminders(Set(next.tasks.map(\.id)))
     // Merging prefers longer and edited versions of an entry, so another one has to be a new entry.
-    let logged = Dictionary(data.log.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let logged = Dictionary(firstWins: data.log.map { ($0.id, $0) })
     for i in next.log.indices {
       if let old = logged[next.log[i].id],
         old.seconds > next.log[i].seconds

@@ -4,38 +4,15 @@ import XCTest
 
 /// Notes, tags, importance, search and copies of tasks.
 @MainActor final class TaskDetailTests: XCTestCase {
-  private final class Device {
-    var date: Date
-    let store: Store
-    let reminders = FakeCalendarService()
-    init(_ file: URL, _ date: Date) {
-      self.date = date
-      var read: () -> Date = { date }
-      store = Store(clock: AppClock { read() }, file: file, service: reminders)
-      read = { [unowned self] in self.date }
-    }
-    var database: Database { store.database! }
-    var rows: Rows { store.data.rows(database.format) }
-  }
   private var folder = URL.temporaryDirectory
   private let start = Date(timeIntervalSince1970: 1_797_930_000)
-  override func setUp() async throws {
-    folder = .temporaryDirectory.appending(path: UUID().uuidString)
-  }
-  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+  override func setUp() async throws { folder = try temporaryFolder() }
   private func make() -> Store { Store(service: FakeCalendarService()) }
   private func device(_ name: String) -> Device {
     Device(folder.appending(path: "\(name)/kronpal.sqlite"), start)
   }
-  private func sync(_ a: Device, _ b: Device) throws {
-    for (from, to) in [(a, b), (b, a), (a, b), (b, a)] {
-      let records = try from.database.outgoing()
-      let data = try JSONEncoder().encode(records)
-      to.store.receive(try JSONDecoder().decode([Record].self, from: data))
-      XCTAssertNil(to.store.storageError)
-      XCTAssertNil(to.store.errorMessage)
-      try from.database.markSent(records)
-    }
+  private func syncAndCompare(_ a: Device, _ b: Device) throws {
+    try sync(a, b)
     XCTAssertEqual(a.rows, b.rows)
   }
 
@@ -432,19 +409,19 @@ import XCTest
   func testBothDevicesKeepTheirTags() throws {
     let (a, b) = (device("a"), device("b"))
     let task = a.store.addTask("A")
-    try sync(a, b)
+    try syncAndCompare(a, b)
     a.store.setTag("one", on: task, true)
     b.store.setTag("two", on: task, true)
     b.store.setTag("One", on: task, true)
-    try sync(a, b)
+    try syncAndCompare(a, b)
     XCTAssertEqual(a.store.data.tasks[0].tags.map(Tag.key), ["one", "two"])
     a.date += 60
     a.store.setTag("two", on: task, false)
-    try sync(a, b)
+    try syncAndCompare(a, b)
     XCTAssertEqual(b.store.data.tasks[0].tags.map(Tag.key), ["one"])
     b.date += 120
     b.store.setTag("two", on: task, true)
-    try sync(a, b)
+    try syncAndCompare(a, b)
     XCTAssertEqual(a.store.data.tasks[0].tags.map(Tag.key), ["one", "two"])
   }
   func testNotesWrittenOnTwoDevicesAreBothKept() throws {
@@ -457,18 +434,18 @@ import XCTest
         device.store.setNotes(id, from: notes(device), to: text)
       }
       write(a, "First", 1)
-      try sync(a, b)
+      try syncAndCompare(a, b)
       XCTAssertEqual(notes(b), "First")
       // One after the other: the new text replaces the old one.
       write(b, "Second", 2)
       write(b, "Third", 2)
-      try order ? sync(a, b) : sync(b, a)
+      try order ? syncAndCompare(a, b) : syncAndCompare(b, a)
       XCTAssertEqual(notes(a), "Third")
       // At the same time.
       write(a, "From a", 10)
       write(b, "From b", 60)
       let old = try a.database.outgoing(all: true) + b.database.outgoing(all: true)
-      try order ? sync(a, b) : sync(b, a)
+      try order ? syncAndCompare(a, b) : syncAndCompare(b, a)
       XCTAssertEqual(notes(a), "From b\n\nFrom a")
       // Receiving any of it again changes nothing.
       for device in [a, b] { device.store.receive(old + old.reversed()) }
@@ -476,14 +453,14 @@ import XCTest
       XCTAssertEqual(notes(b), "From b\n\nFrom a")
       // Tidied up afterwards, the old parts do not come back.
       write(a, "Tidy", 120)
-      try order ? sync(a, b) : sync(b, a)
+      try order ? syncAndCompare(a, b) : syncAndCompare(b, a)
       for device in [a, b] { device.store.receive(old) }
       XCTAssertEqual(notes(a), "Tidy")
       XCTAssertEqual(notes(b), "Tidy")
       // Emptied here, written there.
       write(a, "", 1)
       write(b, "Tidy and more", 1)
-      try order ? sync(a, b) : sync(b, a)
+      try order ? syncAndCompare(a, b) : syncAndCompare(b, a)
       XCTAssertEqual(notes(a), "Tidy and more")
     }
   }
@@ -537,7 +514,7 @@ import XCTest
       a.store.setNotes(a.store.data.tasks[0].id, from: "", to: "Oat")
       b.date += 60
       b.store.setTag("shop", on: b.store.data.tasks[0], true)
-      try order ? sync(a, b) : sync(b, a)
+      try order ? syncAndCompare(a, b) : syncAndCompare(b, a)
       XCTAssertEqual(a.store.data.tasks[0].notes, "Oat")
       XCTAssertEqual(a.store.data.tasks[0].tags, ["shop"])
     }
@@ -573,7 +550,7 @@ import XCTest
     let task = a.store.addTask("Secret title")
     a.store.setTag("secret tag", on: task, true)
     a.store.setNotes(task.id, from: "", to: "Secret text")
-    try sync(a, b)
+    try syncAndCompare(a, b)
     let old = try a.database.outgoing(all: true)
     b.date += 60
     b.store.setTag("secret late", on: task, true)

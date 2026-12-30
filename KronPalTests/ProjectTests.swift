@@ -102,8 +102,7 @@ import XCTest
     XCTAssertEqual(store.data.projects[0].groups.map(\.name), ["3", "2", "1"])
   }
   func testNewTasksAreOneStepAndOnlySavedWhenFinished() throws {
-    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: file) }
+    let file = try temporaryFolder().appending(path: "kronpal.sqlite")
     let store = Store(file: file, service: FakeCalendarService())
     let project = Project(name: "P", color: .blue)
     store.data.projects = [project]

@@ -104,8 +104,7 @@ import XCTest
     XCTAssertEqual(Int(round(s.leaveTime(event).timeIntervalSince(s.now) / 60)), 44)
   }
   func testSleepRelaunchAndQuit() throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: url) }
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     let a = make(url)
     let t = a.addTask("Write")
     a.start(t)
@@ -234,8 +233,37 @@ import XCTest
     XCTAssertEqual(layout.map(\.columns), [2, 2, 2, 1])
   }
 
+  func testDeletingTakesEverythingBelowAndUndoBringsItBack() {
+    let s = make()
+    let trip = s.addTask("Trip")
+    let pack = s.addTask("Pack", parentID: trip.id)
+    let socks = s.addTask("Socks", parentID: pack.id)
+    let other = s.addTask("Other")
+    XCTAssertEqual(Set(s.descendants(of: trip.id).map(\.id)), [pack.id, socks.id])
+    XCTAssertEqual(s.parents(of: socks).map(\.id), [pack.id, trip.id])
+    s.start(socks)
+    instant += 60
+    s.delete(trip)
+    XCTAssertEqual(s.data.tasks.map(\.id), [other.id])
+    XCTAssertNil(s.current)
+    XCTAssertEqual(s.invested(socks.id), 60, "Logged time stays")
+    s.undo()
+    XCTAssertEqual(Set(s.data.tasks.map(\.id)), [trip.id, pack.id, socks.id, other.id])
+    XCTAssertEqual(s.task(socks.id)?.parentID, pack.id)
+  }
+  func testTasksThatAreEachOthersParentsCannotHang() {
+    let s = make()
+    let a = s.addTask("A")
+    let b = s.addTask("B", parentID: a.id)
+    s.update(a.id) { $0.parentID = b.id }
+    XCTAssertEqual(s.parents(of: s.task(b.id)!).map(\.id), [a.id])
+    XCTAssertEqual(s.descendants(of: a.id).map(\.id), [b.id])
+    s.delete(a)
+    XCTAssertTrue(s.data.tasks.isEmpty)
+  }
+
   func testReminderImportAndRelaunch() async throws {
-    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     let service = FakeCalendarService()
     let open = WorkItem(title: "Open", touched: Date(), reminderID: "open")
     service.reminders = [

@@ -49,11 +49,9 @@ extension ProjectDetail {
     query = ""
     searching = false
     let id = store.beginDraft(in: project.id, at: mark)
-    var next = store.task(id)
-    if let group = next?.groupID { folded.remove(group) }
-    while let parent = store.task(next?.parentID) {
-      folded.remove(parent.id)
-      next = parent
+    if let task = store.task(id) {
+      if let group = task.groupID { folded.remove(group) }
+      folded.subtract(store.parents(of: task).map(\.id))
     }
     begin(id)
   }
@@ -359,22 +357,9 @@ extension ProjectDetail {
           task: task, subtitle: detail, trailing: trailing,
           willToggle: { linger(task) }
         )
-          // Drawn over the row so hovering never changes its width.
           .overlay(alignment: .trailing) {
             if visible {
-              HStack(spacing: 10) {
-                if !task.done {
-                  Button {
-                    store.focus(on: task)
-                  } label: {
-                    Image(systemName: "play.fill")
-                  }.help("Start focus")
-                }
-                controls(task, expandable: expandable)
-              }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-                .background(
-                  task.done ? KP.surface : store.color(task).tint,
-                  in: RoundedRectangle(cornerRadius: 10))
+              RowControls(task: task, spacing: 10) { controls(task, expandable: expandable) }
             }
           }
       }
@@ -401,90 +386,21 @@ extension ProjectDetail {
           .contentShape(Rectangle())
       }.help("Toggle subtasks")
     }
-    Menu {
-      actions(task)
-    } label: {
-      Image(systemName: "ellipsis")
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
+    TaskOptions { actions(task) }
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    Button("Edit") { edit(task) }
-    Button("All details…") { details(task) }
-    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
-    if !task.done {
-      Button("Start focus") {
-        endEditing()
-        store.focus(on: task)
-      }
+    mainActions(task) {
+      details(task)
+    } addSubtask: {
+      add(at: DropMark(item: .task(task.id), edge: nil))
     }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
-    DetailButtons(task: task) {
-      endEditing()
-    } copied: {
-      selected = $0.id
-    }.environment(store)
+    detailActions(task)
     MoveButtons(task: task) { endEditing() }.environment(store).disabled(isFiled(task))
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)
     Button("Delete", role: .destructive) { remove(task) }
-  }
-}
-
-extension Store {
-  /// A missing parent may come back, so leave the link alone.
-  func roots(in group: UUID) -> [WorkItem] {
-    let items = data.tasks.filter { $0.groupID == group }
-    let ids = Set(items.map(\.id))
-    return items.filter { $0.parentID.map(ids.contains) != true }
-  }
-  /// Starts or resumes a task and shows its timer.
-  func focus(on task: WorkItem) {
-    start(task)
-    screen = .focus
-  }
-  /// One line about what is special right now: in focus, overdue, planned or due.
-  func status(_ task: WorkItem) -> String? {
-    if task.done { return nil }
-    if current?.id == task.id {
-      if !running { return "Focus paused" }
-      return remaining < 0
-        ? "In overtime" : "In focus until " + KP.time(now.addingTimeInterval(remaining))
-    }
-    if overdue(task) { return deadlineLabel(task) }
-    return slotLabel(task) ?? deadlineLabel(task)
-  }
-  func slotLabel(_ task: WorkItem) -> String? {
-    task.start.map {
-      sessionLabel($0) + "–" + KP.time($0.addingTimeInterval(Double(task.minutes) * 60))
-    }
-  }
-  func deadlineLabel(_ task: WorkItem) -> String? {
-    if let habit = habit(task) { return dueLabel(habit) }
-    guard let date = task.deadline else { return nil }
-    guard overdue(task) else {
-      return "Due " + date.formatted(.dateTime.month().day())
-        + (dueTime(task).map { ", " + $0 } ?? "")
-    }
-    // A weekday alone is only clear within the last week.
-    return "Overdue since "
-      + (date >= day(-6)
-        ? date.formatted(.dateTime.weekday(.wide))
-        : date.formatted(.dateTime.month().day().year()))
-  }
-  /// The time of day of a deadline that has one, such as one from Apple Reminders.
-  func dueTime(_ task: WorkItem) -> String? {
-    task.deadline.flatMap { $0 == day(0, from: $0) ? nil : KP.time($0) }
-  }
-  func sessionLabel(_ date: Date) -> String { dayName(date) + ", " + KP.time(date) }
-  func dayName(_ date: Date) -> String {
-    let d = day(0, from: date)
-    return d == today
-      ? "Today"
-      : d == day(1)
-        ? "Tomorrow"
-        : d > today && d < day(7)
-          ? date.formatted(.dateTime.weekday(.wide)) : date.formatted(.dateTime.month().day())
   }
 }

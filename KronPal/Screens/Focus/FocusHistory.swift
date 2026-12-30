@@ -314,8 +314,7 @@ extension Store {
   /// Recently used tasks first. All words have to appear in the title or project.
   func findTasks(_ query: String) -> [WorkItem] {
     let words = query.split(separator: " ")
-    let names = Dictionary(
-      data.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    let names = Dictionary(firstWins: data.projects.map { ($0.id, $0.name) })
     let found = data.tasks.filter { task in
       let text = task.title + " " + (task.projectID.flatMap { names[$0] } ?? "Inbox")
       return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }

@@ -188,9 +188,8 @@ import XCTest
     XCTAssertEqual((result["notes"] as? [String])?.count, 11)
   }
   func testRequestIsSavedOnceAndFailureIsReported() throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let folder = try temporaryFolder()
     let file = folder.appending(path: "journal.json")
-    defer { try? FileManager.default.removeItem(at: folder) }
     let store = Store(file: file, service: FakeCalendarService())
     store.data.assistant.enabled = true
     let tools = AssistantTools(store: store)

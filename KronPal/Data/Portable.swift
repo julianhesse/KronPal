@@ -278,9 +278,8 @@ nonisolated struct OpenFiles {
     func quoted(_ text: String) -> String {
       "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     }
-    let tasks = Dictionary(journal.tasks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-    let projects = Dictionary(
-      journal.projects.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+    let tasks = Dictionary(firstWins: journal.tasks.map { ($0.id, $0) })
+    let projects = Dictionary(firstWins: journal.projects.map { ($0.id, $0.name) })
     let rows = journal.log.map { entry in
       let task = tasks[entry.taskID]
       return [
@@ -332,7 +331,7 @@ nonisolated struct OpenFiles {
       lines += [
         "BEGIN:VEVENT", "UID:\(task.id.uuidString)@kronpal", "DTSTAMP:" + stamp(task.touched),
         "DTSTART:" + stamp(start),
-        "DTEND:" + stamp(start.addingTimeInterval(Double(task.minutes) * 60)),
+        "DTEND:" + stamp(start.adding(minutes: task.minutes)),
         folded("SUMMARY:" + (task.done ? "✓ " : "") + escaped(task.title)),
       ]
       if !task.notes.isEmpty { lines.append(folded("DESCRIPTION:" + description(task.notes))) }

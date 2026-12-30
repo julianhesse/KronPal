@@ -70,8 +70,7 @@ struct InboxScreen: View, RowEditing {
   /// The lines to show, and the finished tasks for the end of the list.
   private func content(_ inbox: Inbox) -> (lines: [ListLine], done: [WorkItem]) {
     // One just ticked off keeps its place for a moment, also when it was the last open subtask.
-    let held = Dictionary(
-      linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
+    let held = Dictionary(firstWins: linger.held.map { ($0.id, $0.touched) })
     let (rows, done) = inbox.split(keeping: Set(held.keys))
     // Where a new task belongs is only known once it is finished. Until then it is on top.
     let new = rows.filter { $0.id == store.draftID }
@@ -171,7 +170,7 @@ struct InboxScreen: View, RowEditing {
           willToggle: { willToggle(task) }, edit: { edit(task) },
           deselect: { if selected == task.id, inline == nil { selected = nil } }
         ) {
-          options(task)
+          TaskOptions { actions(task) }
         }
       } else {
         compactRow(task)
@@ -195,54 +194,28 @@ struct InboxScreen: View, RowEditing {
   }
   private func compactRow(_ task: WorkItem) -> some View {
     TaskRow(task: task, subtitle: detail(task), willToggle: { willToggle(task) })
-      // Drawn over the row so hovering never changes its width.
       .overlay(alignment: .trailing) {
         if hovering == task.id || selected == task.id {
-          HStack(spacing: 12) {
-            if !task.done {
-              Button {
-                store.focus(on: task)
-              } label: {
-                Image(systemName: "play.fill")
-              }.help("Start focus")
-            }
+          RowControls(task: task, spacing: 12) {
             Menu {
               destinations(task)
             } label: {
               Label("Move to", systemImage: "folder").font(.system(size: 13))
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
               .help("Move to a project").disabled(store.activeProjects.isEmpty)
-            options(task)
-          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-            .background(
-              task.done ? KP.surface : store.color(task).tint,
-              in: RoundedRectangle(cornerRadius: 10))
+            TaskOptions { actions(task) }
+          }
         }
       }
   }
-  private func options(_ task: WorkItem) -> some View {
-    Menu {
-      actions(task)
-    } label: {
-      Image(systemName: "ellipsis")
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
-  }
   @ViewBuilder private func actions(_ task: WorkItem) -> some View {
-    Button("Edit") { edit(task) }
-    Button("All details…") { details(task) }
-    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
-    if !task.done {
-      Button("Start focus") {
-        endEditing()
-        store.focus(on: task)
-      }
+    mainActions(task) {
+      details(task)
+    } addSubtask: {
+      add(at: DropMark(item: .task(task.id), edge: nil))
     }
     Menu("Move to") { destinations(task) }.disabled(store.activeProjects.isEmpty)
-    DetailButtons(task: task) {
-      endEditing()
-    } copied: {
-      selected = $0.id
-    }.environment(store)
+    detailActions(task)
     Button("Delete", role: .destructive) { remove(task) }
   }
   private func willToggle(_ task: WorkItem) {
@@ -268,65 +241,5 @@ struct InboxScreen: View, RowEditing {
         store.file(task, projectID: project, groupID: group)
       }
     }
-  }
-}
-
-/// Menu entries for every project, with a submenu where there is a choice of groups.
-struct ProjectChoices: View {
-  let projects: [Project]
-  let pick: (UUID, UUID?) -> Void
-  var body: some View {
-    ForEach(projects) { project in
-      if project.groups.count > 1 {
-        Menu(project.name) {
-          ForEach(project.groups) { group in Button(group.name) { pick(project.id, group.id) } }
-        }
-      } else {
-        Button(project.name) { pick(project.id, project.groups.first?.id) }
-      }
-    }
-  }
-}
-
-/// The tasks without a project. Reminders can bring in hundreds, so subtasks are looked up in an
-/// index instead of searching all tasks for each one.
-struct Inbox {
-  /// Top-level tasks, newest first.
-  let roots: [WorkItem]
-  private let children: [UUID: [WorkItem]]
-
-  init(_ tasks: [WorkItem]) {
-    var children: [UUID: [WorkItem]] = [:]
-    for task in tasks {
-      if let parent = task.parentID { children[parent, default: []].append(task) }
-    }
-    self.children = children
-    let loose = tasks.filter { $0.projectID == nil }
-    let ids = Set(loose.map(\.id))
-    // A subtask whose parent is gone or lives in a project would otherwise not show up anywhere.
-    roots = loose.reversed().filter { $0.parentID.map(ids.contains) != true }
-  }
-  /// The task followed by its subtasks at any depth.
-  func rows(of task: WorkItem, depth: Int = 0) -> [(item: WorkItem, depth: Int)] {
-    [(task, depth)] + (children[task.id] ?? []).flatMap { rows(of: $0, depth: depth + 1) }
-  }
-  /// Tasks are done once nothing below them is open. Those with a kept row still count as open.
-  func split(keeping kept: Set<UUID> = []) -> (open: [WorkItem], done: [WorkItem]) {
-    var open: [WorkItem] = []
-    var done: [WorkItem] = []
-    for root in roots {
-      let stays = rows(of: root).contains { !$0.item.done || kept.contains($0.item.id) }
-      if stays { open.append(root) } else { done.append(root) }
-    }
-    return (open, done)
-  }
-  var openCount: Int { split().open.count }
-}
-
-extension Store {
-  var inbox: Inbox { Inbox(data.tasks) }
-  /// Moves a task out of the inbox, together with its subtasks.
-  func file(_ item: WorkItem, projectID: UUID, groupID: UUID?) {
-    undoable("Move") { assign(item, projectID: projectID, groupID: groupID) }
   }
 }
