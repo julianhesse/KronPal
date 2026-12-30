@@ -363,6 +363,9 @@
       await doubleClick(200, 233)
       await pressCommandD()
       XCTAssertEqual(outline(project), ["B"], "Also while typing")
+      await pressCommandD()
+      XCTAssertEqual(outline(project), [], "The next task was selected")
+      store.undo()
       store.undo()
       XCTAssertEqual(outline(project), ["A", "B"])
     }

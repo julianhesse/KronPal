@@ -103,4 +103,56 @@ import XCTest
     XCTAssertEqual(store.task(task.id)?.notes, "Typed")
     XCTAssertNotNil(store.task(task.id)?.start)
   }
+  func testDeletingWithAKeySelectsTheNextTask() throws {
+    let store = Store(service: FakeCalendarService())
+    let a = store.addTask("A")
+    let b = store.addTask("B")
+    let child = store.addTask("Child", parentID: b.id)
+    store.addTask("Grandchild", parentID: child.id)
+    let c = store.addTask("C")
+    let rows = Rows(store)
+    rows.selected = b.id
+    rows.removeWithKey(b)
+    XCTAssertEqual(rows.selected, c.id, "Its subtasks are gone too")
+    rows.removeWithKey(c)
+    XCTAssertEqual(rows.selected, a.id, "Nothing is below, so the one above")
+    rows.removeWithKey(a)
+    XCTAssertNil(rows.selected)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+  }
+  func testDeletingWhileTypingSelectsTheNextTask() throws {
+    let store = Store(service: FakeCalendarService())
+    let (a, b) = (store.addTask("A"), store.addTask("B"))
+    let rows = Rows(store)
+    rows.edit(a)
+    rows.inline?.title = "Typed"
+    rows.removeWithKey(a)
+    XCTAssertNil(rows.inline)
+    XCTAssertEqual(rows.selected, b.id)
+    store.undo()
+    XCTAssertEqual(store.task(a.id)?.title, "Typed")
+    // A new task without a name goes away on its own.
+    rows.begin(store.beginDraft(in: nil))
+    rows.removeWithKey(try XCTUnwrap(store.task(rows.selected)))
+    XCTAssertNil(store.draftID)
+    XCTAssertEqual(rows.selected, b.id)
+  }
+  #if os(macOS)
+    func testHoldingBackspaceDeletesOneTask() throws {
+      let store = Store(service: FakeCalendarService())
+      let tasks = ["A", "B", "C"].map { store.addTask($0) }
+      let rows = Rows(store)
+      rows.selected = tasks[0].id
+      for isRepeat in [false, true, true] {
+        let event = try XCTUnwrap(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+            isARepeat: isRepeat, keyCode: 51))
+        XCTAssertTrue(rows.press(event))
+      }
+      XCTAssertEqual(store.data.tasks.map(\.title), ["B", "C"])
+      XCTAssertEqual(rows.selected, tasks[1].id)
+    }
+  #endif
 }

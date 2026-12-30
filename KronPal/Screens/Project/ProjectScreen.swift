@@ -73,7 +73,7 @@ struct ProjectDetail: View, RowEditing {
     }
     .environment(taskEditor).finishesEditing { endEditing() }.finishes(taskEditor, in: store)
     .finishesEditing(isDetail: true, endDetails)
-    .deletesTask { if let task = deletable { remove(task) } }
+    .deletesTask { if let task = deletable { removeWithKey(task) } }
     .sheet(item: $editor) { draft in
       ProjectEditor(project: project, draft: draft) { id in
         folded.remove(id)

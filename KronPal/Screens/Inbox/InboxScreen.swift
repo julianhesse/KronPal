@@ -53,7 +53,7 @@ struct InboxScreen: View, RowEditing {
         guard editor.draft == nil, inline?.draft == nil,
           let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
         else { return }
-        remove(task)
+        removeWithKey(task)
       }
       #if os(macOS)
         .background(

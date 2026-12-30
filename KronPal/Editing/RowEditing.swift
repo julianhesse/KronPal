@@ -202,6 +202,17 @@ extension RowEditing {
     store.delete(task)
     selected = nil
   }
+  /// Deletes a task with the keyboard and selects the next one, or the one above if it was the last.
+  func removeWithKey(_ task: WorkItem) {
+    // Saving what was typed can sort the list again, so this is the order that was on screen.
+    let rows = visibleRows
+    let index = rows.firstIndex(of: task.id)
+    remove(task)
+    guard let index else { return }
+    // Subtasks are gone too, and others may now hide among the finished tasks.
+    let left = Set(visibleRows)
+    selected = rows[index...].first(where: left.contains) ?? rows[..<index].last(where: left.contains)
+  }
   /// Menu entries every list has. What else can be done with a task goes between or below them.
   @ViewBuilder func mainActions(
     _ task: WorkItem, details: @escaping () -> Void, addSubtask: @escaping () -> Void
@@ -311,7 +322,8 @@ extension RowEditing {
       else { return false }
       switch event.keyCode {
       case 48: move(task, out: flags == .shift)
-      case 51, 117: remove(task)
+      // Each press deletes one task. Holding the key would go on through the whole list.
+      case 51, 117: if !event.isARepeat { removeWithKey(task) }
       case 36: edit(task)
       default: return false
       }
