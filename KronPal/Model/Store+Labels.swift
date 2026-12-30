@@ -25,7 +25,7 @@ extension Store {
   }
   func slotLabel(_ task: WorkItem) -> String? {
     task.start.map {
-      sessionLabel($0) + "–" + KP.time($0.addingTimeInterval(Double(task.minutes) * 60))
+      sessionLabel($0) + "–" + KP.time($0.adding(minutes: task.minutes))
     }
   }
   func deadlineLabel(_ task: WorkItem) -> String? {

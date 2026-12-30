@@ -34,7 +34,7 @@ struct OverviewScreen: View {
   private var selected: WorkItem? {
     guard span != .month, !editor.isOpen, let task = store.task(editor.selected),
       !store.data.archive.contains(task), let start = task.start,
-      isShown(start, start.addingTimeInterval(Double(task.minutes) * 60))
+      isShown(start, start.adding(minutes: task.minutes))
     else { return nil }
     return task
   }

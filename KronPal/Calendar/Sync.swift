@@ -258,9 +258,7 @@ extension Store {
   private static func identified(_ events: [Appointment]) -> [Appointment] {
     var seen: [String: Int] = [:]
     return events.map { event in
-      let name =
-        "event:\(event.calendarID ?? ""):\(event.externalID ?? ""):"
-        + "\(DateFormat.milliseconds(event.start))"
+      let name = event.stableName
       seen[name, default: 0] += 1
       return event.identified(seen[name]!)
     }
@@ -309,8 +307,7 @@ extension Store {
     copy.sync.enabled.insert(.reminders)
     copy.sync.sources.removeAll { $0.kind == .reminders }
     copy.sync.sources += sources
-    var indices = Dictionary(
-      copy.tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    var indices = Dictionary(firstWins: copy.tasks.enumerated().map { ($1.id, $0) })
     for item in reminders {
       if let id = item.reminderID, let i = linked[id], copy.tasks[i].reminderID == id {
         // Reminders can move between lists, so this is kept up to date even for excluded ones.
@@ -352,8 +349,7 @@ extension Store {
   }
   /// Whether a reminder shown here was deleted or moved to a list that is not synced.
   private func removesReminder(besides reminders: [WorkItem]) -> Bool {
-    let lists = Dictionary(
-      reminders.map { ($0.reminderID, $0.listID) }, uniquingKeysWith: { first, _ in first })
+    let lists = Dictionary(firstWins: reminders.map { ($0.reminderID, $0.listID) })
     let before = data.sync.reminderIDs.map { Set($0.values) }
     return data.tasks.contains { task in
       guard let id = task.reminderID, isSyncedReminder(task) else { return false }

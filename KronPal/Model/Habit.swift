@@ -202,10 +202,10 @@ extension Store {
     if let habitCache, habitCache.day == day { return habitCache.states }
     let days = Dictionary(grouping: data.habitLog, by: \.taskID)
     let states = Dictionary(
-      data.habits.map {
+      firstWins: data.habits.map {
         let done = days[$0.taskID, default: []].map(\.day).sorted()
         return ($0.taskID, HabitState($0.rhythm, since: $0.since, days: done, today: day))
-      }, uniquingKeysWith: { first, _ in first })
+      })
     habitCache = (day, states)
     return states
   }

@@ -148,7 +148,7 @@ extension Store {
     switch alarm.reason {
     case .start(let start):
       let minutes = task(alarm.taskID)?.minutes ?? block(alarm.taskID)?.duration ?? 0
-      let end = start.addingTimeInterval(Double(minutes) * 60)
+      let end = start.adding(minutes: minutes)
       return KP.time(start) + "–" + KP.time(end)
     case .timeUp(let planned): return KP.duration(Int(planned / 60)) + " planned"
     }

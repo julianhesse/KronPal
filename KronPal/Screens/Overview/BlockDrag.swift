@@ -7,7 +7,7 @@ import SwiftUI
     let task: UUID
     var start: Date
     var length: Int
-    var end: Date { start.addingTimeInterval(Double(length) * 60) }
+    var end: Date { start.adding(minutes: length) }
   }
   var preview: Preview?
   /// The unsaved new task while it is pressed. Its popover is closed then and opens again after a

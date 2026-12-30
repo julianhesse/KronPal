@@ -285,7 +285,7 @@ struct AssistantTools {
     var overlaps = 0
     for item in items {
       guard let start = item.start else { continue }
-      let end = start.addingTimeInterval(Double(item.minutes) * 60)
+      let end = start.adding(minutes: item.minutes)
       if start < store.now { notes.append("\"\(item.title)\" starts in the past.") }
       if let deadline = item.deadline, start >= store.day(1, from: deadline) {
         notes.append("\"\(item.title)\" is planned after its deadline.")

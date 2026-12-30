@@ -13,7 +13,7 @@ nonisolated struct Appointment: Codable, Identifiable, Equatable {
   var details: EventDetails?
   /// Shown, but its time can still be planned.
   var isFree: Bool { details?.isFree == true }
-  var end: Date { start.addingTimeInterval(Double(duration) * 60) }
+  var end: Date { start.adding(minutes: duration) }
 }
 /// What else is known about an event from Apple Calendar.
 nonisolated enum EventAvailability: String, Codable { case tentative, unavailable }

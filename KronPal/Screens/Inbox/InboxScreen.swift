@@ -70,8 +70,7 @@ struct InboxScreen: View, RowEditing {
   /// The lines to show, and the finished tasks for the end of the list.
   private func content(_ inbox: Inbox) -> (lines: [ListLine], done: [WorkItem]) {
     // One just ticked off keeps its place for a moment, also when it was the last open subtask.
-    let held = Dictionary(
-      linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
+    let held = Dictionary(firstWins: linger.held.map { ($0.id, $0.touched) })
     let (rows, done) = inbox.split(keeping: Set(held.keys))
     // Where a new task belongs is only known once it is finished. Until then it is on top.
     let new = rows.filter { $0.id == store.draftID }

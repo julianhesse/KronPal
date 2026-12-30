@@ -112,7 +112,7 @@ struct ScheduleFields: View {
           .accessibilityAddTraits(isOpen ? .isSelected : [])
         if isOpen {
           ForEach(section.options, id: \.self) { option in
-            let end = option.start.addingTimeInterval(Double(minutes) * 60)
+            let end = option.start.adding(minutes: minutes)
             TimeOptionButton(
               title: KP.time(option.start) + "–" + KP.time(end),
               day: section.id == .later ? store.dayName(option.start) : nil, block: option.block

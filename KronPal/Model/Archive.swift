@@ -38,8 +38,7 @@ nonisolated extension Journal {
     let dates =
       projects.map { ($0.id, $0.archived) }
       + projects.flatMap(\.groups).map { ($0.id, $0.archived) }
-    return Dictionary(
-      dates.compactMap { id, date in date.map { (id, $0) } }, uniquingKeysWith: { first, _ in first })
+    return Dictionary(firstWins: dates.compactMap { id, date in date.map { (id, $0) } })
   }
   /// Archives a project or group, or brings it back without a date. A project always keeps a group
   /// for new tasks, so its last one cannot be archived. False if nothing changed.

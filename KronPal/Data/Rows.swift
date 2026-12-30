@@ -321,9 +321,8 @@ nonisolated extension Journal {
   /// adding a task to a project that was deleted elsewhere. Every device gets the same result, so
   /// nothing of this is saved, and a restored project gets its tasks back.
   mutating func repair() {
-    let owners = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let index = Dictionary(
-      tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let owners = Dictionary(firstWins: projects.map { ($0.id, $0) })
+    let index = Dictionary(firstWins: tasks.enumerated().map { ($1.id, $0) })
     for i in tasks.indices where tasks[i].parentID.map({ index[$0] == nil }) == true {
       tasks[i].parentID = nil
     }
@@ -366,9 +365,8 @@ nonisolated extension Journal {
 
   /// Subtasks are always where their task is.
   mutating func placeSubtasks() {
-    let owners = Dictionary(projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    let index = Dictionary(
-      tasks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let owners = Dictionary(firstWins: projects.map { ($0.id, $0) })
+    let index = Dictionary(firstWins: tasks.enumerated().map { ($1.id, $0) })
     var placed = Set<Int>()
     for i in tasks.indices {
       var path = [i]

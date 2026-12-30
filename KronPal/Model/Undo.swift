@@ -93,9 +93,9 @@ extension Store {
     let archive = after.archiveDates
     func map(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
       Dictionary(
-        tasks.enumerated().map {
+        firstWins: tasks.enumerated().map {
           ($0.element.id, .init(id: $0.element.id, index: $0.offset, item: $0.element))
-        }, uniquingKeysWith: { first, _ in first })
+        })
     }
     let (from, to) = (map(old), map(new))
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
@@ -220,7 +220,7 @@ extension Store {
     let replaced = replaced.filter { !kept.contains($0.taskID) }
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ items: [T]) -> [UUID: T] {
-      Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      Dictionary(firstWins: items.map { ($0.id, $0) })
     }
     let (expected, now) = (byID(replaced), byID(data[keyPath: list]))
     // Changed elsewhere since, which wins over bringing back an older edit.
@@ -240,7 +240,7 @@ extension Store {
   private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ blocks: [TimeBlock]) -> [UUID: TimeBlock] {
-      Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+      Dictionary(firstWins: blocks.map { ($0.id, $0) })
     }
     func hasGroup(_ block: TimeBlock) -> Bool {
       guard let owner = project(block.projectID) else { return false }
@@ -284,8 +284,7 @@ extension Store {
       || !isSynced && (now.title, now.deadline) != (made.title, made.deadline)
   }
   private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
-    let edited = Dictionary(
-      replaced.map { ($0.id, $0.item) }, uniquingKeysWith: { first, _ in first })
+    let edited = Dictionary(firstWins: replaced.map { ($0.id, $0.item) })
     // Bring back only what the action changed, unless it was synced or edited again since.
     let slots = target.compactMap { slot -> UndoHistory.Slot? in
       guard var item = slot.item, let after = edited[slot.id] ?? nil else {
@@ -315,9 +314,7 @@ extension Store {
       finishSession()
     }
     let ids = Set(slots.map(\.id))
-    let old = Dictionary(
-      data.tasks.filter { ids.contains($0.id) }.map { ($0.id, $0) },
-      uniquingKeysWith: { first, _ in first })
+    let old = Dictionary(firstWins: data.tasks.filter { ids.contains($0.id) }.map { ($0.id, $0) })
     var copy = data
     // Steps count positions without a draft, so it steps aside and returns to the row it was below.
     let place = copy.tasks.firstIndex { $0.id == draftID }
@@ -350,8 +347,7 @@ extension Store {
       if ids.contains(parent) || ids.contains(copy.tasks[i].id) { copy.tasks[i].parentID = nil }
     }
     // Moved into each other elsewhere since: this step leaves the task where it is now.
-    var parents = Dictionary(
-      copy.tasks.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
+    var parents = Dictionary(firstWins: copy.tasks.map { ($0.id, $0.parentID) })
     func isBelowItself(_ id: UUID) -> Bool {
       var seen: Set<UUID> = []
       var above = parents[id] ?? nil

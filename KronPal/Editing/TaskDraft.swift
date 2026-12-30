@@ -74,7 +74,7 @@ struct TaskDraft: Equatable {
     let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty && original == nil ? WorkItem.fallbackTitle(notes: notes) : name
   }
-  var end: Date { start.addingTimeInterval(Double(length) * 60) }
+  var end: Date { start.adding(minutes: length) }
   var validEstimate: Int? { Int(estimate).flatMap { (1...525_600).contains($0) ? $0 : nil } }
 
   /// Sets the end by time of day. An end before the start means the next day.

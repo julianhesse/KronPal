@@ -85,8 +85,7 @@ extension Store {
     guard !search.isEmpty else { return [] }
     let words = SearchWords(search.text)
     let key = search.tag.map(Tag.key)
-    let names = Dictionary(
-      data.projects.map { ($0.id, SearchText.fold($0.name)) }, uniquingKeysWith: { first, _ in first })
+    let names = Dictionary(firstWins: data.projects.map { ($0.id, SearchText.fold($0.name)) })
     let inbox = SearchText.fold("Inbox")
     let archive = data.archive
     searchIndex.keep(data.tasks)

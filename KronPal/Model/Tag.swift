@@ -34,7 +34,7 @@ nonisolated enum Tag {
   static func change(_ now: [String], from old: [String], to new: [String]) -> [String] {
     guard old != new else { return now }
     func byKey(_ names: [String]) -> [String: String] {
-      Dictionary(names.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+      Dictionary(firstWins: names.map { (key($0), $0) })
     }
     let (before, after) = (byKey(old), byKey(new))
     // Another spelling is no new tag, so it only changes one that is still there.

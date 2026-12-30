@@ -9,8 +9,7 @@ extension Store {
     let cal = Calendar.current
     let anchor = demoTime
     func at(_ offset: Int, _ minute: Int = 0) -> Date {
-      cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: anchor))!.addingTimeInterval(
-        Double(minute) * 60)
+      cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: anchor))!.adding(minutes: minute)
     }
     let s = Store(clock: .anchored(anchor), service: service ?? FakeCalendarService())
     let exam = Project(

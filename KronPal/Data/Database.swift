@@ -178,7 +178,7 @@ final class Database {
       rows[table.name] = list
       if table.ordered {
         positions[table.name] = Dictionary(
-          list.map { ($0.id, $0["position"].real ?? 0) }, uniquingKeysWith: { first, _ in first })
+          firstWins: list.map { ($0.id, $0["position"].real ?? 0) })
       }
     }
     var journal = Journal(rows, format)
@@ -238,8 +238,7 @@ final class Database {
     let head = zip(old, new).prefix { $0 == $1 }.count
     let tail = zip(old.dropFirst(head).reversed(), new.dropFirst(head).reversed())
       .prefix { $0 == $1 }.count
-    let from = Dictionary(
-      old[head..<(old.count - tail)].map { (id($0), $0) }, uniquingKeysWith: { first, _ in first })
+    let from = Dictionary(firstWins: old[head..<(old.count - tail)].map { (id($0), $0) })
     var left = Set(from.keys)
     for item in new[head..<(new.count - tail)] {
       let key = id(item)
@@ -343,8 +342,7 @@ final class Database {
           let listed = Set(rows.map(\.id))
           let others = moved.keys.filter { !listed.contains($0) }.sorted()
           if !others.isEmpty {
-            let full = Dictionary(
-              change.all().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let full = Dictionary(firstWins: change.all().map { ($0.id, $0) })
             // Complete, as a group that `repair` made up is not in the database yet.
             for id in others { rows.append((id, full[id], full[id])) }
           }

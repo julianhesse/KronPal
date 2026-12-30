@@ -125,7 +125,7 @@ struct DayColumn: View {
     if let selection {
       shape(
         "New task", from: time(selection.start),
-        to: time(selection.start).addingTimeInterval(Double(selection.length) * 60), hue: Hue.blue.tone,
+        to: time(selection.start).adding(minutes: selection.length), hue: Hue.blue.tone,
         width: width)
     } else if let draft = newEntry, store.calendar.isDate(draft.start, inSameDayAs: date) {
       let top = y(draft.start)
@@ -152,7 +152,7 @@ struct DayColumn: View {
   }
   private struct Entry {
     let title: String, start: Date, length: Int, hue: Tone
-    var end: Date { start.addingTimeInterval(Double(length) * 60) }
+    var end: Date { start.adding(minutes: length) }
   }
   /// The unsaved task or event on the calendar, also while it is dragged and its popover is closed.
   private var newEntry: Entry? {
@@ -357,7 +357,7 @@ struct DayColumn: View {
   /// Whether the top and bottom edge in this day belong to the task, and not to midnight.
   private func ownEdges(_ task: WorkItem) -> (top: Bool, bottom: Bool) {
     let start = task.start ?? date
-    let end = start.addingTimeInterval(Double(task.minutes) * 60)
+    let end = start.adding(minutes: task.minutes)
     return (start >= date, end <= store.day(1, from: date))
   }
 

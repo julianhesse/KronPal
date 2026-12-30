@@ -62,7 +62,7 @@ struct EventDraft: Equatable {
     let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
     return name.isEmpty && original == nil && !notes.isEmpty ? "Untitled event" : name
   }
-  var end: Date { start.addingTimeInterval(Double(length) * 60) }
+  var end: Date { start.adding(minutes: length) }
   /// The end as people say it. An all-day event includes its last day, and midnight belongs to the
   /// day before.
   func lastDay(_ calendar: Calendar) -> Date {
@@ -158,12 +158,14 @@ struct EventChange: Equatable {
 }
 
 nonisolated extension Appointment {
-  /// The same each time it is loaded. Every time of a repeating event has its own.
+  /// The same each time it is loaded. IDs are made from it, so it must never change.
+  var stableName: String {
+    "event:\(calendarID ?? ""):\(externalID ?? ""):\(DateFormat.milliseconds(start))"
+  }
+  /// Every time of a repeating event has its own ID.
   func identified(_ copy: Int = 1) -> Appointment {
     var event = self
-    event.id = UUID(
-      stable: "event:\(calendarID ?? ""):\(externalID ?? ""):"
-        + "\(DateFormat.milliseconds(start)):\(copy)")
+    event.id = UUID(stable: "\(stableName):\(copy)")
     return event
   }
   /// What an edit makes of the event as it is in Apple Calendar by now. Fields the edit left alone

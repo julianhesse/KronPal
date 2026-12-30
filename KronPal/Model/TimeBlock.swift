@@ -9,7 +9,7 @@ nonisolated struct TimeBlock: Codable, Identifiable, Hashable {
   var groupID: UUID?
   var start: Date
   var duration = defaultLength
-  var end: Date { start.addingTimeInterval(Double(duration) * 60) }
+  var end: Date { start.adding(minutes: duration) }
 
   func covers(_ task: WorkItem) -> Bool {
     task.projectID == projectID && (groupID == nil || task.groupID == groupID)
@@ -116,7 +116,7 @@ extension Store {
     let start = Date(
       timeIntervalSinceReferenceDate: (gap.start.timeIntervalSinceReferenceDate / 900)
         .rounded(.up) * 900)
-    return start.addingTimeInterval(Double(minutes) * 60) <= gap.end ? start : nil
+    return start.adding(minutes: minutes) <= gap.end ? start : nil
   }
   /// Times to pick from. In each section, those already set aside for its project come first.
   func timeOptions(
@@ -184,7 +184,7 @@ extension Store {
     return fit(minutes, in: DateInterval(start: cursor, end: block.end))
   }
   func isFree(_ start: Date, _ minutes: Int, except id: UUID? = nil) -> Bool {
-    let end = start.addingTimeInterval(Double(minutes) * 60)
+    let end = start.adding(minutes: minutes)
     return !(agenda(on: start) + agenda(on: end)).contains {
       $0.id != id && $0.takesTime && $0.start < end && $0.end > start
     }

@@ -39,7 +39,7 @@ enum AgendaItem: Identifiable {
   }
   var end: Date {
     switch self {
-    case .task(let t): start.addingTimeInterval(Double(t.minutes) * 60)
+    case .task(let t): start.adding(minutes: t.minutes)
     case .event(let e): e.end
     case .block(let b, _): b.end
     }
@@ -107,8 +107,7 @@ extension Store {
     let result = AgendaCache(
       all: all, days: days,
       travel: Dictionary(
-        journal.events.filter { $0.kind == .travel }.map { ($0.end, $0.start) },
-        uniquingKeysWith: { first, _ in first }))
+        firstWins: journal.events.filter { $0.kind == .travel }.map { ($0.end, $0.start) }))
     agendaCache = result
     return result
   }
@@ -138,8 +137,7 @@ extension Store {
   }
   /// A step inside its parent's block is part of the same plan.
   func withoutSteps(_ open: [WorkItem]) -> [WorkItem] {
-    let blocks = Dictionary(
-      open.map { ($0.id, AgendaItem.task($0)) }, uniquingKeysWith: { first, _ in first })
+    let blocks = Dictionary(firstWins: open.map { ($0.id, AgendaItem.task($0)) })
     return open.filter { task in
       let step = AgendaItem.task(task)
       var seen: Set<UUID> = [task.id]
@@ -246,10 +244,7 @@ extension Store {
       let capacity = capacity(on: target)
       for (t, relief) in candidates where t.minutes + capacity.minutes <= capacity.limit {
         if let deadline = t.deadline, day(0, from: deadline) <= target { continue }
-        let time = calendar.dateComponents([.hour, .minute], from: t.start!)
-        if let start = calendar.date(
-          bySettingHour: time.hour!, minute: time.minute!, second: 0, of: target)
-        {
+        if let start = sameTime(as: t.start!, on: target) {
           return Move(task: t, target: start, clears: clears, relief: relief)
         }
       }
@@ -261,13 +256,12 @@ extension Store {
     undoable("Move") { update(suggestion.task.id) { $0.start = suggestion.target } }
   }
   func moveToTomorrow(_ task: WorkItem) {
-    guard let start = task.start else { return }
-    let time = calendar.dateComponents([.hour, .minute], from: start)
-    if let target = calendar.date(
-      bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day(1))
-    {
-      move(Move(task: task, target: target))
-    }
+    guard let start = task.start, let target = sameTime(as: start, on: day(1)) else { return }
+    move(Move(task: task, target: target))
+  }
+  private func sameTime(as date: Date, on day: Date) -> Date? {
+    let time = calendar.dateComponents([.hour, .minute], from: date)
+    return calendar.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day)
   }
   func removeTime(_ task: WorkItem) {
     undoable("Remove time") {

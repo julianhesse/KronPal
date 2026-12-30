@@ -118,9 +118,7 @@ extension Store {
     case .match, .newest:
       return tasks.isEmpty ? [] : [TaskSection(title: "", tasks: tasks)]
     case .project:
-      let places = Dictionary(
-        data.projects.enumerated().map { ($1.id, ($0, $1.name)) },
-        uniquingKeysWith: { first, _ in first })
+      let places = Dictionary(firstWins: data.projects.enumerated().map { ($1.id, ($0, $1.name)) })
       let inbox = (places.count, "Inbox")
       find = {
         let place = $0.projectID.flatMap { places[$0] } ?? inbox
@@ -153,8 +151,7 @@ extension Store {
         return key <= 60 ? (2, "Up to an hour", key) : (3, "More than an hour", key)
       }
     case .list:
-      let titles = Dictionary(
-        data.sync.sources.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+      let titles = Dictionary(firstWins: data.sync.sources.map { ($0.id, $0.title) })
       find = {
         if let title = $0.listID.flatMap({ titles[$0] }) { return (0, title, 0) }
         // Which list it is in is only known on the device that syncs it.

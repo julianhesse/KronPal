@@ -233,7 +233,7 @@ private struct TaskIndex {
     let tasks = data.tasks  // Read first so views keep observing the data when the cache is warm.
     if let taskIndex { return taskIndex }
     let result = TaskIndex(
-      byID: Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+      byID: Dictionary(firstWins: tasks.map { ($0.id, $0) }),
       children: Dictionary(grouping: tasks.filter { $0.parentID != nil }, by: { $0.parentID! }))
     taskIndex = result
     return result
