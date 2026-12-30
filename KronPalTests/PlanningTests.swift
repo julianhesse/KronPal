@@ -81,7 +81,7 @@ import XCTest
     PlanDrag.item = .task(task.id)
     drop.hover(CGPoint(x: 5, y: 600))
     XCTAssertEqual(
-      drag.preview, .init(task: task.id, start: s.today + 36000, length: 45))
+      drag.preview, .init(id: task.id, start: s.today + 36000, length: 45))
     XCTAssertNil(s.task(task.id)?.start, "Nothing changes before it is dropped")
     drop.hover(CGPoint(x: -1, y: 600))
     XCTAssertNil(drag.preview)
@@ -91,7 +91,7 @@ import XCTest
     XCTAssertFalse(drop.drop(at: CGPoint(x: 5, y: 615)), "Nothing is dragged any more")
     PlanDrag.item = .project(p.id)
     drop.hover(CGPoint(x: 5, y: 600))
-    XCTAssertEqual(drag.preview?.task, BlockDrag.newBlock)
+    XCTAssertEqual(drag.preview?.id, BlockDrag.newBlock)
     XCTAssertTrue(drop.drop(at: CGPoint(x: 5, y: 600)))
     XCTAssertEqual(landed, [task.id, try XCTUnwrap(s.data.blocks.first).id])
     XCTAssertNil(drag.planned)

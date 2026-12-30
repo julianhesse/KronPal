@@ -235,12 +235,12 @@ import XCTest
 
   func testDragResults() throws {
     let store = Store.demo()
-    let task = store.addTask(
-      "Late", estimate: 60, start: store.day(0).addingTimeInterval(23 * 3600))
+    let late = BlockDrag.Span(
+      id: UUID(), start: store.day(0).addingTimeInterval(23 * 3600), length: 60)
     func result(_ mode: BlockDrag.Mode, _ days: Int, _ minutes: Double) throws -> [Int] {
       let r = try XCTUnwrap(
         BlockDrag.result(
-          of: task, mode: mode, days: days, minutes: minutes, calendar: store.calendar))
+          of: late, mode: mode, days: days, minutes: minutes, calendar: store.calendar))
       return [Int(r.start.timeIntervalSince(store.today) / 60), r.length]
     }
     XCTAssertEqual(try result(.move, 1, -58), [1440 + 1320, 60])

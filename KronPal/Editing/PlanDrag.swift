@@ -157,7 +157,7 @@ struct PlanDrop: DropDelegate {
       let length = store.planLength(item)
     else { return clear() }
     let id = if case .task(let id) = item { id } else { BlockDrag.newBlock }
-    let next = BlockDrag.Preview(task: id, start: start, length: length)
+    let next = BlockDrag.Span(id: id, start: start, length: length)
     guard drag.preview != next else { return }
     if drag.preview != nil { Feedback.snap() }
     drag.planned = item
