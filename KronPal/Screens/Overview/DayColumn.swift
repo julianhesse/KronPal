@@ -438,9 +438,9 @@ struct DayColumn: View {
 }
 
 extension View {
-  fileprivate func selection(_ hue: Tone, shown: Bool) -> some View {
+  fileprivate func selection(_ hue: @autoclosure () -> Tone, shown: Bool) -> some View {
     overlay {
-      if shown { RoundedRectangle(cornerRadius: 7).strokeBorder(hue.ink, lineWidth: 1.5) }
+      if shown { RoundedRectangle(cornerRadius: 7).strokeBorder(hue().ink, lineWidth: 1.5) }
     }
   }
   /// One button for VoiceOver.
