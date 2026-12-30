@@ -4,16 +4,19 @@ import SwiftUI
 struct CheckButton: View {
   @Environment(Store.self) private var store
   let task: WorkItem
-  /// More to say about the task, such as how many of its subtasks are done.
-  var note = ""
+  /// Also says how many subtasks are done, where they are not in sight.
+  var countsSteps = false
   let willToggle: () -> Void
   var body: some View {
     let ticked = store.ticked(task)
+    let count = store.stepCount(of: task)
+    let note =
+      countsSteps ? count.map { ", \($0.done) of \($0.total) subtasks done" } ?? "" : ""
     Button {
       willToggle()
       store.toggleDone(task)
     } label: {
-      DoneMark(done: ticked, color: store.color(task).ink, part: store.stepCount(of: task)?.part)
+      DoneMark(done: ticked, color: store.color(task).ink, part: count?.part)
     }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + note)
       .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + note)
   }

@@ -96,9 +96,8 @@ struct TaskRow: View {
   var body: some View {
     let hue = store.color(task)
     let habit = store.habit(task)
-    let steps = store.stepCount(of: task).map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
     HStack(spacing: 10) {
-      CheckButton(task: task, note: steps, willToggle: willToggle)
+      CheckButton(task: task, countsSteps: true, willToggle: willToggle)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 6) {
           if task.important { ImportantMark() }
