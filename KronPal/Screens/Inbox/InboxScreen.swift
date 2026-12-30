@@ -32,7 +32,7 @@ struct InboxScreen: View, RowEditing {
                 }
               }
               if !done.isEmpty {
-                doneToggle(done.count)
+                DoneLine(count: done.count, isOpen: doneShown) { doneShown.toggle() }
                 if doneShown { ForEach(done) { tree($0, in: inbox) } }
               }
             }.padding(.top, 1).padding(.bottom, 40)
@@ -77,7 +77,7 @@ struct InboxScreen: View, RowEditing {
     let new = rows.filter { $0.id == store.draftID }
     let sections = store.inboxSections(
       rows.filter { $0.id != store.draftID }, in: inbox, by: store.data.inboxOrder, held: held)
-    return (new.map(ListLine.task) + ListLine.lines(sections), done)
+    return (new.map(ListLine.task) + ListLine.lines(sections), doneShown ? store.sortedDone(done) : done)
   }
   /// The row to keep in view. Editing can move it, for example when sorted by importance.
   private struct Place: Equatable {
@@ -153,20 +153,6 @@ struct InboxScreen: View, RowEditing {
       Text("Tasks without a project wait here until you move them.").font(.system(size: 13))
     }.foregroundStyle(KP.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
   }
-  private func doneToggle(_ count: Int) -> some View {
-    Button {
-      doneShown.toggle()
-    } label: {
-      HStack(spacing: 8) {
-        Image(systemName: doneShown ? "chevron.down" : "chevron.right")
-          .font(.system(size: 11, weight: .semibold)).frame(width: 16)
-        Text("\(count) done").font(.system(size: 13))
-        Spacer(minLength: 0)
-      }.foregroundStyle(KP.secondary).padding(.horizontal, 11).frame(height: 28)
-        .contentShape(Rectangle())
-    }.buttonStyle(.plain).help(doneShown ? "Hide done tasks" : "Show done tasks")
-  }
-
   private func tree(_ task: WorkItem, in inbox: Inbox) -> some View {
     VStack(spacing: 5) {
       ForEach(inbox.rows(of: task), id: \.item.id) { item, depth in
