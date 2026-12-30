@@ -73,7 +73,9 @@
       mouse(.leftMouseUp, x, y)
       await settle()
     }
-    private func wheel(_ dx: Double, _ dy: Double, _ phase: Int64, _ momentum: Int64 = 0) async {
+    private func scroll(
+      _ dx: Double, _ dy: Double, _ phase: Int64 = 0, _ momentum: Int64 = 0
+    ) -> NSEvent {
       let event = CGEvent(
         scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
         wheel2: Int32(dx), wheel3: 0)!
@@ -90,8 +92,10 @@
         x: window.frame.minX + 500, y: screen - (window.frame.maxY - 500))
       // Field 51 carries the window number that AppKit reads back into NSEvent.window.
       event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window.windowNumber))
-      let converted = NSEvent(cgEvent: event)!
-      NSApp.sendEvent(converted)
+      return NSEvent(cgEvent: event)!
+    }
+    private func wheel(_ dx: Double, _ dy: Double, _ phase: Int64, _ momentum: Int64 = 0) async {
+      NSApp.sendEvent(scroll(dx, dy, phase, momentum))
       await settle(0.012)
     }
     /// Finger phases, then the decaying momentum a trackpad adds to a flick.
@@ -614,7 +618,7 @@
       window.level = .floating
       window.orderFrontRegardless()
       await settle(0.5)
-      try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs an unlocked screen")
+      try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs a visible window, so an unlocked screen")
     }
     func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
       try await comeToFront()
@@ -763,6 +767,20 @@
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.tasks.last?.title, "Read")
       XCTAssertEqual(store.data.tasks.count, count + 3)
+    }
+    func testScrollingRightAfterStretchingANewTask() async throws {
+      await click(600, 700)
+      await type("Tea")
+      // Everything arrives at once, before the popover is back.
+      mouse(.leftMouseDown, 600, 744)
+      mouse(.leftMouseDragged, 600, 764)
+      mouse(.leftMouseDragged, 600, 776)
+      mouse(.leftMouseUp, 600, 776)
+      NSApp.postEvent(scroll(-30, 0), atStart: false)
+      await settle(0.8)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Tea")
+      XCTAssertEqual(store.data.tasks.last?.minutes, 90)
     }
     private func resizeArea(in view: NSView) -> ResizeArea.Area? {
       if let view = view as? ResizeArea.Area, view.area?.active == true { return view }

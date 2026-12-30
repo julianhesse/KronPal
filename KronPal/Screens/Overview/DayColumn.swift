@@ -423,7 +423,8 @@ struct DayColumn: View {
         return
       }
       if let result { (event.start, event.length) = (result.start, result.length) }
-      return editor.open(event, at: .slot(store.day(0, from: event.start)), in: store)
+      editor.open(event, at: .slot(store.day(0, from: event.start)), in: store)
+      return editor.presentLater()
     }
     guard var draft = drag.draft else { return }
     let moved = drag.preview != nil
@@ -434,6 +435,7 @@ struct DayColumn: View {
       draft.length = result.length
     }
     editor.open(draft, at: .slot(store.day(0, from: draft.start)), in: store)
+    editor.presentLater()
   }
 }
 

@@ -23,6 +23,8 @@ import SwiftUI
   private(set) var openBlock: Anchor?
   /// Counts openings, so a popover that is still closing notices when it is opened again.
   private(set) var openings = 0
+  /// False for a moment after `presentLater`.
+  private var presents = true
   /// The calendar task clicked last. Stays selected after its popover closes, so that it can be
   /// resized, until something else is clicked.
   private(set) var selected: UUID?
@@ -71,6 +73,13 @@ import SwiftUI
     selected = id
     openBlock = .block(id, day)
   }
+  /// For a popover that was closed just before it was opened again. SwiftUI ignores that while it
+  /// is still closing it, so the popover appears one step later than everything else.
+  func presentLater() {
+    presents = false
+    DispatchQueue.main.async { self.presents = true }
+  }
+  func shows(_ place: Anchor) -> Bool { presents && anchor == place }
   func select(_ id: UUID) { selected = id }
   func deselect() { selected = nil }
   func close(in store: Store, save: Bool = true) {
@@ -159,8 +168,8 @@ private struct TaskPopoverAnchor: ViewModifier {
   func body(content: Content) -> some View {
     content.popover(
       isPresented: Binding(
-        get: { editor.anchor == place },
-        set: { if !$0 && editor.anchor == place { editor.close(in: store) } }), arrowEdge: edge
+        get: { editor.shows(place) },
+        set: { if !$0 && editor.shows(place) { editor.close(in: store) } }), arrowEdge: edge
     ) {
       EditorPopover(place: place, isEvent: editor.event != nil)
         .environment(store).environment(editor)

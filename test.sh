@@ -1,7 +1,7 @@
 #!/bin/sh
 # ./test.sh      Quick tests, no windows. Enough for most changes.
 # ./test.sh all  Also clicks, drags and scrolls in real windows. Leave the Mac alone meanwhile,
-#                and unlocked. Tests that scroll are skipped behind the lock screen.
+#                and unlocked. Tests that scroll up and down or glide are skipped otherwise.
 cd "$(dirname "$0")" || exit 1
 [ -d /Applications/Xcode.app ] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 case "$1" in

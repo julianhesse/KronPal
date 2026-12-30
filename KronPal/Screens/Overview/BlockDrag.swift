@@ -110,14 +110,9 @@ import SwiftUI
             pressed = location
           }
         } else if let pressed {
-          guard event.type == .leftMouseUp else {
-            area?.drag(pressed, location, false)
-            return
-          }
-          self.pressed = nil
-          // The popover opens again after this. SwiftUI ignores that while it is still closing it,
-          // which happens when the press and the release arrive together.
-          DispatchQueue.main.async { [area] in area?.drag(pressed, location, true) }
+          let ended = event.type == .leftMouseUp
+          if ended { self.pressed = nil }
+          area?.drag(pressed, location, ended)
         }
       }
       func stop() {
