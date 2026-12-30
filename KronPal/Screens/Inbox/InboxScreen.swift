@@ -77,7 +77,7 @@ struct InboxScreen: View, RowEditing {
     let new = rows.filter { $0.id == store.draftID }
     let sections = store.inboxSections(
       rows.filter { $0.id != store.draftID }, in: inbox, by: store.data.inboxOrder, held: held)
-    return (new.map(ListLine.task) + ListLine.lines(sections), store.sortedDone(done))
+    return (new.map(ListLine.task) + ListLine.lines(sections), doneShown ? store.sortedDone(done) : done)
   }
   /// The row to keep in view. Editing can move it, for example when sorted by importance.
   private struct Place: Equatable {

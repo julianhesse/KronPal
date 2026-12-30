@@ -147,26 +147,32 @@ extension ProjectDetail {
       return DropMark(item: .group(group), edge: from < to ? .bottom : .top)
     case .task(let id):
       guard let item, let moved = store.task(id) else { return nil }
-      guard case .task(let other) = item else { return DropMark(item: item, edge: nil) }
+      // A finished task that is sorted would stay where it is, but lose its place in the original
+      // order. So it can only go to another group or parent.
+      func moves(to group: UUID?, in parent: UUID?) -> Bool {
+        !isFiled(moved) || (group, parent) != (moved.groupID, moved.parentID)
+      }
+      func moves(nextTo task: WorkItem) -> Bool { moves(to: task.groupID, in: task.parentID) }
+      guard case .task(let other) = item else {
+        return moves(to: group, in: nil) ? DropMark(item: item, edge: nil) : nil
+      }
       guard let target = store.task(other), !store.contains(other, in: id) else { return nil }
       // Open tasks cannot go among the finished ones, they would show up elsewhere.
       func fits(_ task: WorkItem) -> Bool { !store.settled(task) || store.settled(moved) }
-      // Finished tasks are sorted, so a drop next to one in the same place would change nothing.
-      func moves(nextTo task: WorkItem) -> Bool {
-        !isFiled(task) || !isFiled(moved)
-          || (task.groupID, task.parentID) != (moved.groupID, moved.parentID)
-      }
       if fraction <= 0.625, !fits(target) { return nil }
       // With both neighbours, the space between two tasks is three times as tall as the middle.
       if fraction < 0.375 {
         return moves(nextTo: target) ? DropMark(item: item, edge: .top) : nil
       }
-      if fraction <= 0.625 { return DropMark(item: item, edge: nil) }
+      if fraction <= 0.625 {
+        return moves(to: target.groupID, in: other) ? DropMark(item: item, edge: nil) : nil
+      }
       // Below an unfolded task comes its first subtask, not its next sibling.
       if !folded.contains(other) || !query.isEmpty,
         let first = split(store.children(other)).rest.first(where: { $0.id != id })
       {
-        return fits(target) ? DropMark(item: .task(first.id), edge: .top) : nil
+        return fits(target) && moves(nextTo: first)
+          ? DropMark(item: .task(first.id), edge: .top) : nil
       }
       // Below the last subtask, the dragged row keeps its level unless it is moved sideways.
       let rows = visibleRows.filter { !store.contains($0, in: id) }
@@ -183,6 +189,7 @@ extension ProjectDetail {
     case (.task(let id), _):
       store.place(id, at: mark)
       if mark.edge == nil, case .task(let parent) = mark.item { folded.remove(parent) }
+      showDone(around: id)
       selected = id
     default: break
     }

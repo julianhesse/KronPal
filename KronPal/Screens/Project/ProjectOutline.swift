@@ -5,7 +5,7 @@ extension ProjectDetail {
   var visibleRows: [UUID] {
     func walk(_ items: [WorkItem], in owner: UUID, _ all: Bool) -> [UUID] {
       let (done, rest) = split(items)
-      return ((doneShown.contains(owner) ? done : []) + rest).flatMap { task -> [UUID] in
+      return (shown(done, of: owner) + rest).flatMap { task -> [UUID] in
         let show = all || store.finds(SearchWords(query), in: task)
         guard show || matches(task) else { return [] }
         let open = !folded.contains(task.id) || !query.isEmpty
@@ -24,7 +24,7 @@ extension ProjectDetail {
       store.outdent(task)
     } else if isFiled(task) {
       // Done tasks are sorted, so the task above is the one on screen.
-      let rows = split(store.siblings(task)).done
+      let rows = store.sortedDone(split(store.siblings(task)).done)
       guard let i = rows.firstIndex(where: { $0.id == task.id }), i > 0 else { return }
       store.undoable("Indent") {
         _ = store.place(task.id, at: DropMark(item: .task(rows[i - 1].id), edge: nil))
@@ -33,6 +33,14 @@ extension ProjectDetail {
       store.indent(task)
     }
     if let parent = store.task(task.id)?.parentID { folded.remove(parent) }
+    showDone(around: task.id)
+  }
+  /// Opens the done line a task that was just moved would hide behind.
+  func showDone(around id: UUID) {
+    guard let task = store.task(id), store.settled(task),
+      let owner = task.parentID ?? task.groupID
+    else { return }
+    doneShown.insert(owner)
   }
   func leaveFields() { searchFocus = false }
   /// Opens an empty row to type a new task into.
@@ -72,15 +80,18 @@ extension ProjectDetail {
     if !folded.insert(id).inserted { folded.remove(id) }
     selected = nil
   }
-  /// Separates the finished tasks, which hide behind one line and have their own order. A search
-  /// looks through all of them.
+  /// Separates the finished tasks, which hide behind one line. A search looks through all of them.
   func split(_ items: [WorkItem]) -> (done: [WorkItem], rest: [WorkItem]) {
     guard query.isEmpty else { return ([], items) }
     let done = items.filter { task in
       store.settled(task) && lingering.map { store.contains($0.id, in: task.id) } != true
     }
     let ids = Set(done.map(\.id))
-    return (store.sortedDone(done), items.filter { !ids.contains($0.id) })
+    return (done, items.filter { !ids.contains($0.id) })
+  }
+  /// The finished tasks in their own order. Sorting can take a while, so only if they are shown.
+  func shown(_ done: [WorkItem], of owner: UUID) -> [WorkItem] {
+    doneShown.contains(owner) ? store.sortedDone(done) : []
   }
   /// Whether a task is among finished ones that are sorted, so it cannot be moved by hand.
   func isFiled(_ task: WorkItem) -> Bool {
@@ -290,7 +301,7 @@ extension ProjectDetail {
           doneRow(owner, count: done.count).makesRoom(at: openGap)
             .padding(.leading, left).dropTarget(self, nil, group: group)
         }
-        ForEach((doneShown.contains(owner) ? done : []) + rest) { task in
+        ForEach(shown(done, of: owner) + rest) { task in
           let children = store.children(task.id)
           let showAll = all || store.finds(SearchWords(query), in: task)
           if showAll || matches(task) {
