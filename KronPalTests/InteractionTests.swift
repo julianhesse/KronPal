@@ -73,7 +73,9 @@
       mouse(.leftMouseUp, x, y)
       await settle()
     }
-    private func wheel(_ dx: Double, _ dy: Double, _ phase: Int64, _ momentum: Int64 = 0) async {
+    private func scroll(
+      _ dx: Double, _ dy: Double, _ phase: Int64 = 0, _ momentum: Int64 = 0
+    ) -> NSEvent {
       let event = CGEvent(
         scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy),
         wheel2: Int32(dx), wheel3: 0)!
@@ -90,8 +92,10 @@
         x: window.frame.minX + 500, y: screen - (window.frame.maxY - 500))
       // Field 51 carries the window number that AppKit reads back into NSEvent.window.
       event.setIntegerValueField(CGEventField(rawValue: 51)!, value: Int64(window.windowNumber))
-      let converted = NSEvent(cgEvent: event)!
-      NSApp.sendEvent(converted)
+      return NSEvent(cgEvent: event)!
+    }
+    private func wheel(_ dx: Double, _ dy: Double, _ phase: Int64, _ momentum: Int64 = 0) async {
+      NSApp.sendEvent(scroll(dx, dy, phase, momentum))
       await settle(0.012)
     }
     /// Finger phases, then the decaying momentum a trackpad adds to a flick.
@@ -309,6 +313,7 @@
       XCTAssertEqual(store.data.tasks.count, count)
     }
     func testCommandDLeavesATaskThatIsScrolledAway() async throws {
+      try await comeToFront()
       let count = store.data.tasks.count
       await click(600, 250)
       await type("Early\u{1b}")
@@ -502,11 +507,13 @@
         Self.carried = nil
         PlanDrag.item = nil
         // The system does not track the pointer for an inactive app, so tell the view directly.
-        window.contentView?.mouseMoved(
-          with: NSEvent.mouseEvent(
-            with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!)
+        // SwiftUI ignores a pointer that moves without having entered.
+        let pointer = NSEvent.mouseEvent(
+          with: .mouseMoved, location: NSPoint(x: 1000, y: 900 - y), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        window.contentView?.mouseEntered(with: pointer)
+        window.contentView?.mouseMoved(with: pointer)
         await settle(0.1)
         mouse(.leftMouseDown, 1000, y)
         await settle(0.05)
@@ -606,12 +613,15 @@
       if let catcher = view as? ScrollCatcher.Catcher { return catcher.strip }
       return view.subviews.lazy.compactMap { self.strip(in: $0) }.first
     }
-    /// The glide only runs in a visible window, so this one comes to the front briefly.
-    func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
+    /// Glides and vertical scrolling only run in a visible window, so it comes to the front briefly.
+    private func comeToFront() async throws {
       window.level = .floating
       window.orderFrontRegardless()
       await settle(0.5)
-      try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs an unlocked screen")
+      try XCTSkipUnless(window.occlusionState.contains(.visible), "Needs a visible window, so an unlocked screen")
+    }
+    func testGlideIsSmoothAndEndsOnAWholeDay() async throws {
+      try await comeToFront()
       let strip = try XCTUnwrap(strip(in: window.contentView!))
       for (width, speeds) in [(1059.0, [-30.0]), (1133, [30]), (1208, [-30, 30])] {
         window.setContentSize(NSSize(width: width, height: 900))
@@ -638,6 +648,7 @@
       }
     }
     func testVerticalScrollStillWorks() async throws {
+      try await comeToFront()
       await swipe(0, -20, steps: 15, flick: false)
       await settle(1)
       await click(600, 380)
@@ -748,6 +759,7 @@
       await settle(0.8)
       XCTAssertNotNil(popover)
       await type("!\r")
+      XCTAssertEqual(store.data.tasks.last?.title, "Tea!", "Typing goes on where it stopped")
       XCTAssertEqual(store.data.tasks.last?.minutes, 90)
       // Clicking a new task finishes it.
       await click(719, 700)
@@ -756,6 +768,20 @@
       XCTAssertNil(popover)
       XCTAssertEqual(store.data.tasks.last?.title, "Read")
       XCTAssertEqual(store.data.tasks.count, count + 3)
+    }
+    func testScrollingRightAfterStretchingANewTask() async throws {
+      await click(600, 700)
+      await type("Tea")
+      // Everything arrives at once, before the popover is back.
+      mouse(.leftMouseDown, 600, 744)
+      mouse(.leftMouseDragged, 600, 764)
+      mouse(.leftMouseDragged, 600, 776)
+      mouse(.leftMouseUp, 600, 776)
+      NSApp.postEvent(scroll(-30, 0), atStart: false)
+      await settle(0.8)
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.last?.title, "Tea")
+      XCTAssertEqual(store.data.tasks.last?.minutes, 90)
     }
     private func resizeArea(in view: NSView) -> ResizeArea.Area? {
       if let view = view as? ResizeArea.Area, view.area?.active == true { return view }
