@@ -88,7 +88,7 @@ struct ProjectDetail: View, RowEditing {
           if [125, 126].contains(event.keyCode), flags == .option, let task = store.task(selected),
             visibleRows.contains(task.id)
           {
-            store.shift(task, event.keyCode == 125 ? 1 : -1)
+            if !isFiled(task) { store.shift(task, event.keyCode == 125 ? 1 : -1) }
             return true
           }
           return press(event)

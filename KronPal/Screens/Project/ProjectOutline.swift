@@ -20,7 +20,18 @@ extension ProjectDetail {
     }
   }
   func nest(_ task: WorkItem, out: Bool) {
-    if out { store.outdent(task) } else { store.indent(task) }
+    if out {
+      store.outdent(task)
+    } else if isFiled(task) {
+      // Done tasks are sorted, so the task above is the one on screen.
+      let rows = split(store.siblings(task)).done
+      guard let i = rows.firstIndex(where: { $0.id == task.id }), i > 0 else { return }
+      store.undoable("Indent") {
+        _ = store.place(task.id, at: DropMark(item: .task(rows[i - 1].id), edge: nil))
+      }
+    } else {
+      store.indent(task)
+    }
     if let parent = store.task(task.id)?.parentID { folded.remove(parent) }
   }
   func leaveFields() { searchFocus = false }
@@ -61,15 +72,18 @@ extension ProjectDetail {
     if !folded.insert(id).inserted { folded.remove(id) }
     selected = nil
   }
-  /// Separates the finished tasks, which hide behind one line. A search looks through all of them.
+  /// Separates the finished tasks, which hide behind one line, last finished first. A search looks
+  /// through all of them.
   func split(_ items: [WorkItem]) -> (done: [WorkItem], rest: [WorkItem]) {
     guard query.isEmpty else { return ([], items) }
     let done = items.filter { task in
       store.settled(task) && lingering.map { store.contains($0.id, in: task.id) } != true
     }
     let ids = Set(done.map(\.id))
-    return (done, items.filter { !ids.contains($0.id) })
+    return (done.lastFinishedFirst(), items.filter { !ids.contains($0.id) })
   }
+  /// Whether a task is among the finished ones, which are sorted and cannot be moved by hand.
+  func isFiled(_ task: WorkItem) -> Bool { !split([task]).done.isEmpty }
   func matches(_ task: WorkItem) -> Bool {
     query.isEmpty || store.finds(SearchWords(query), in: task)
       || store.children(task.id).contains(where: matches)
@@ -407,7 +421,7 @@ extension ProjectDetail {
     } copied: {
       selected = $0.id
     }.environment(store)
-    MoveButtons(task: task) { endEditing() }.environment(store)
+    MoveButtons(task: task) { endEditing() }.environment(store).disabled(isFiled(task))
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)
     Button("Delete", role: .destructive) { remove(task) }

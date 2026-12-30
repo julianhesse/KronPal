@@ -18,7 +18,7 @@ struct SearchScreen: View {
     let held = Dictionary(
       linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
     let open = found.filter { !$0.done || held[$0.id] != nil }
-    let done = found.filter { $0.done && held[$0.id] == nil }
+    let done = found.filter { $0.done && held[$0.id] == nil }.lastFinishedFirst()
     let showsDone = doneShown ?? open.isEmpty
     let tags = store.tags
     VStack(alignment: .leading, spacing: 18) {

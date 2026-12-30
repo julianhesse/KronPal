@@ -32,6 +32,16 @@ nonisolated enum TaskOrder: String, Codable, CaseIterable {
   }
 }
 
+extension [WorkItem] {
+  /// The task finished last comes first. Those nobody knows the time of keep their order at the end.
+  func lastFinishedFirst() -> [WorkItem] {
+    enumerated().sorted {
+      let (a, b) = ($0.element.completed ?? .distantPast, $1.element.completed ?? .distantPast)
+      return a == b ? $0.offset < $1.offset : a > b
+    }.map(\.element)
+  }
+}
+
 struct TaskSection: Identifiable, Equatable {
   let title: String
   var tasks: [WorkItem]

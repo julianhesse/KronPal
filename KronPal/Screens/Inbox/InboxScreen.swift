@@ -325,6 +325,7 @@ struct Inbox {
     [(task, depth)] + (children[task.id] ?? []).flatMap { rows(of: $0, depth: depth + 1) }
   }
   /// Tasks are done once nothing below them is open. Those with a kept row still count as open.
+  /// The done ones come last finished first.
   func split(keeping kept: Set<UUID> = []) -> (open: [WorkItem], done: [WorkItem]) {
     var open: [WorkItem] = []
     var done: [WorkItem] = []
@@ -332,7 +333,7 @@ struct Inbox {
       let stays = rows(of: root).contains { !$0.item.done || kept.contains($0.item.id) }
       if stays { open.append(root) } else { done.append(root) }
     }
-    return (open, done)
+    return (open, done.lastFinishedFirst())
   }
   var openCount: Int { split().open.count }
 }

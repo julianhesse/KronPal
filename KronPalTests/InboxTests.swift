@@ -28,6 +28,17 @@ import XCTest
     XCTAssertEqual(store.inbox.split().open.map(\.title), ["Due later", "Anytime"])
     XCTAssertEqual(store.inbox.split().done.map(\.title), ["Planned"])
   }
+  func testDoneTasksComeLastFinishedFirst() {
+    let (store, _) = make()
+    let start = Date(timeIntervalSince1970: 1_000_000)
+    // The times are in another order than the tasks were made. Two of them are not known.
+    for (name, time) in [("A", 20), ("B", nil), ("C", 30), ("D", nil), ("E", 10)] as [(String, Double?)] {
+      store.data.tasks.append(
+        WorkItem(title: name, done: true, completed: time.map(start.addingTimeInterval), touched: start))
+    }
+    XCTAssertEqual(store.data.tasks.lastFinishedFirst().map(\.title), ["C", "A", "E", "B", "D"])
+    XCTAssertEqual(store.inbox.split().done.map(\.title), ["C", "A", "E", "D", "B"])
+  }
   func testFilingMovesSubtasksAndCanBeUndone() {
     let (store, project) = make()
     let task = store.addTask("Task")

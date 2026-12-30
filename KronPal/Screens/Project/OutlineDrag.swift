@@ -151,9 +151,16 @@ extension ProjectDetail {
       guard let target = store.task(other), !store.contains(other, in: id) else { return nil }
       // Open tasks cannot go among the finished ones, they would show up elsewhere.
       func fits(_ task: WorkItem) -> Bool { !store.settled(task) || store.settled(moved) }
+      // Finished tasks are sorted, so a drop next to one in the same place would change nothing.
+      func moves(nextTo task: WorkItem) -> Bool {
+        !isFiled(task) || !isFiled(moved)
+          || (task.groupID, task.parentID) != (moved.groupID, moved.parentID)
+      }
       if fraction <= 0.625, !fits(target) { return nil }
       // With both neighbours, the space between two tasks is three times as tall as the middle.
-      if fraction < 0.375 { return DropMark(item: item, edge: .top) }
+      if fraction < 0.375 {
+        return moves(nextTo: target) ? DropMark(item: item, edge: .top) : nil
+      }
       if fraction <= 0.625 { return DropMark(item: item, edge: nil) }
       // Below an unfolded task comes its first subtask, not its next sibling.
       if !folded.contains(other) || !query.isEmpty,
@@ -166,7 +173,8 @@ extension ProjectDetail {
       let next = rows.firstIndex(of: other).flatMap { rows.dropFirst($0 + 1).first }
       let previous = store.predecessor(
         from: target, before: next, left: OutlineInset.left(store.depth(of: moved)) + shift)
-      return fits(previous) ? DropMark(item: .task(previous.id), edge: .bottom) : nil
+      return fits(previous) && moves(nextTo: previous)
+        ? DropMark(item: .task(previous.id), edge: .bottom) : nil
     }
   }
   func drop(_ mark: DropMark) {
