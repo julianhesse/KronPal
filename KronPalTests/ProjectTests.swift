@@ -68,6 +68,18 @@ import XCTest
     store.place(b.id, at: DropMark(item: .task(a.id), edge: nil))
     XCTAssertEqual(store.children(a.id).map(\.title), ["Child", "B"])
   }
+  func testDraggingSaysHowManySubtasksComeAlong() {
+    let store = Store(service: FakeCalendarService())
+    let task = store.addTask("A")
+    store.addTask("Other")
+    XCTAssertNil(store.company(of: task.id))
+    let child = store.addTask("Child", parentID: task.id)
+    XCTAssertEqual(store.company(of: task.id), "with 1 subtask")
+    store.addTask("Grandchild", parentID: child.id)
+    store.toggleDone(store.addTask("Done", parentID: task.id))
+    XCTAssertEqual(store.company(of: task.id), "with 3 subtasks", "At any depth, also done ones")
+    XCTAssertEqual(store.company(of: child.id), "with 1 subtask")
+  }
   func testDroppingBelowTheLastSubtaskPicksTheLevelSideways() {
     let store = Store(service: FakeCalendarService())
     let project = Project(name: "P", color: .blue)
