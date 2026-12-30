@@ -13,14 +13,7 @@ struct InlineTaskRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 10) {
-      Button {
-        end()
-        store.toggleDone(task)
-      } label: {
-        DoneMark(done: store.ticked(task), color: hue.ink, part: store.stepCount(of: task)?.part)
-      }.buttonStyle(PressStyle()).disabled(task.id == store.draftID)
-        .help(store.ticked(task) ? "Reopen" : "Complete")
-        .accessibilityLabel((store.ticked(task) ? "Reopen " : "Complete ") + task.title)
+      CheckButton(task: task, willToggle: end).disabled(task.id == store.draftID)
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
           if task.important { ImportantMark() }
@@ -71,13 +64,7 @@ struct InlineTaskRow: View {
   private var tags: some View {
     VStack(alignment: .leading, spacing: 6) {
       FlowLayout {
-        ForEach(edit.tags, id: \.self) { tag in
-          Button {
-            edit.tags.removeAll { $0 == tag }
-          } label: {
-            TagChip(name: tag, icon: "xmark")
-          }.buttonStyle(.plain).help("Remove tag").accessibilityLabel("Remove tag " + tag)
-        }
+        RemovableTags(tags: $edit.tags)
         #if os(macOS)
           InlineTextField(
             line: .tags, prompt: edit.tags.isEmpty ? "Tags" : "Add tag", size: 13,

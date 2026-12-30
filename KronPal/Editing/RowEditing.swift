@@ -202,6 +202,27 @@ extension RowEditing {
     store.delete(task)
     selected = nil
   }
+  /// Menu entries every list has. What else can be done with a task goes between or below them.
+  @ViewBuilder func mainActions(
+    _ task: WorkItem, details: @escaping () -> Void, addSubtask: @escaping () -> Void
+  ) -> some View {
+    Button("Edit") { edit(task) }
+    Button("All details…", action: details)
+    Button("Add subtask", action: addSubtask)
+    if !task.done {
+      Button("Start focus") {
+        endEditing()
+        store.focus(on: task)
+      }
+    }
+  }
+  func detailActions(_ task: WorkItem) -> some View {
+    DetailButtons(task: task) {
+      endEditing()
+    } copied: {
+      selected = $0.id
+    }.environment(store)
+  }
   func select(_ step: Int) {
     let rows = visibleRows
     guard !rows.isEmpty else { return }

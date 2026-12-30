@@ -28,16 +28,8 @@ struct SelectedTaskRow<Options: View>: View {
   }
 
   var body: some View {
-    let ticked = store.ticked(task)
-    let hue = store.color(task)
     HStack(alignment: .top, spacing: 10) {
-      Button {
-        willToggle()
-        store.toggleDone(task)
-      } label: {
-        DoneMark(done: ticked, color: hue.ink, part: store.stepCount(of: task)?.part)
-      }.buttonStyle(PressStyle()).help(ticked ? "Reopen" : "Complete")
-        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title)
+      CheckButton(task: task, willToggle: willToggle)
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 6) {
           if task.important { ImportantMark() }
@@ -59,7 +51,7 @@ struct SelectedTaskRow<Options: View>: View {
       }
       if let trailing { Text(trailing).fixedSize() }
       options
-    }.taskCard(hue, done: task.done)
+    }.taskCard(store.color(task), done: task.done)
       .finishesEditing(isDetail: true) { close(save: true) }
       #if os(macOS)
         .background(

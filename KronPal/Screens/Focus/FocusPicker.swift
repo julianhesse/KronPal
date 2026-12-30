@@ -225,9 +225,7 @@ struct FocusPicker: View {
       let active = task.id == selected?.id
       TaskRow(
         task: task, subtitle: store.status(task),
-        willToggle: {
-          linger.willToggle(task, in: key, at: rows.firstIndex { $0.id == task.id } ?? 0)
-        }
+        willToggle: { linger.willToggle(task, in: key, among: rows) }
       ).help(task.title).contentShape(Rectangle())
         .overlay {
           RoundedRectangle(cornerRadius: 10)
@@ -273,10 +271,7 @@ struct FocusPicker: View {
             .help("The group new tasks go to")
         }
       }.font(.system(size: 14)).padding(.horizontal, 13).frame(height: 38)
-        .overlay {
-          RoundedRectangle(cornerRadius: 10)
-            .strokeBorder(focus == .title ? KP.focus : KP.control)
-        }
+        .inputBox(active: focus == .title)
       PillButton(title: "Start focus", icon: "play.fill", fill: KP.focus, ink: .black) {
         if let selected { store.start(selected) }
       }.fixedSize().disabled(selected == nil).opacity(selected == nil ? 0.4 : 1)

@@ -44,9 +44,7 @@ struct BreakDown: View {
             .help("Get ideas for subtasks from Apple Intelligence on this Mac")
         }
       }.padding(.leading, 11).padding(.trailing, 5).frame(height: 34)
-        .overlay {
-          RoundedRectangle(cornerRadius: 10).strokeBorder(typing ? KP.focus : KP.control)
-        }
+        .inputBox(active: typing)
       ForEach(ideas.ideas, id: \.self) { idea in
         Button {
           withAnimation(KP.motion(.smooth(duration: 0.25))) {

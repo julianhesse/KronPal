@@ -108,13 +108,7 @@ struct TagField: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       FlowLayout {
-        ForEach(tags, id: \.self) { tag in
-          Button {
-            tags.removeAll { $0 == tag }
-          } label: {
-            TagChip(name: tag, icon: "xmark")
-          }.buttonStyle(.plain).help("Remove tag").accessibilityLabel("Remove tag " + tag)
-        }
+        RemovableTags(tags: $tags)
         TextField(
           "Add tag", text: $typed, prompt: Text(tags.isEmpty ? "Tags" : "Add tag")
         ).textFieldStyle(.plain).focused(line, equals: .tags)

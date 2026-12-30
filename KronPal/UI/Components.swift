@@ -95,18 +95,10 @@ struct TaskRow: View {
   var start: (() -> Void)?
   var body: some View {
     let hue = store.color(task)
-    let count = store.stepCount(of: task)
     let habit = store.habit(task)
-    let ticked = store.ticked(task)
-    let steps = count.map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
+    let steps = store.stepCount(of: task).map { ", \($0.done) of \($0.total) subtasks done" } ?? ""
     HStack(spacing: 10) {
-      Button {
-        willToggle()
-        store.toggleDone(task)
-      } label: {
-        DoneMark(done: ticked, color: hue.ink, part: count?.part)
-      }.buttonStyle(PressStyle()).help((ticked ? "Reopen" : "Complete") + steps)
-        .accessibilityLabel((ticked ? "Reopen " : "Complete ") + task.title + steps)
+      CheckButton(task: task, note: steps, willToggle: willToggle)
       VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 6) {
           if task.important { ImportantMark() }

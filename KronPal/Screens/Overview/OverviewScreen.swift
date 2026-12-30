@@ -25,7 +25,6 @@ struct OverviewScreen: View {
   @State private var anchor: Date?
   @State private var span = CalendarSpan.week
   @State private var editor = TaskEditor()
-  @Namespace private var picker
   private var first: Date { anchor ?? start(of: span, for: store.today) }
   /// The day that decides which month is named: the middle of a visible week.
   private var date: Date { span == .week ? store.day(3, from: first) : first }
@@ -122,25 +121,8 @@ struct OverviewScreen: View {
       Text(date.formatted(.dateTime.locale(Locale(identifier: "en_US")).month(.wide).year()))
         .font(.system(size: compact ? 21 : 28)).lineLimit(1).minimumScaleFactor(0.6)
       Spacer(minLength: 0)
-      HStack(spacing: 0) {
-        ForEach(CalendarSpan.allCases, id: \.self) { s in
-          Button {
-            show(s)
-          } label: {
-            Text(s.rawValue)
-              .frame(width: compact ? 47 : 61, height: 26)
-              .foregroundStyle(span == s ? .white : KP.secondary)
-              .background {
-                if span == s {
-                  Capsule().fill(KP.control).matchedGeometryEffect(id: "span", in: picker)
-                }
-              }
-              .contentShape(Capsule())
-          }
-        }
-      }.animation(KP.motion(.snappy(duration: 0.25)), value: span)
-        .padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
-        .font(.system(size: 13, weight: .medium))
+      CapsulePicker(
+        choices: CalendarSpan.allCases, selection: span, width: compact ? 47 : 61, pick: show)
       PillButton(title: "", icon: "chevron.left") { step(-1) }.help("Previous")
       PillButton(title: "Today") { anchor = start(of: span, for: store.today) }
       PillButton(title: "", icon: "chevron.right") { step(1) }.help("Next")

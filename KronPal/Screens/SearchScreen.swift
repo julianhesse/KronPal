@@ -47,9 +47,7 @@ struct SearchScreen: View {
           }.buttonStyle(.plain).help("Clear search").accessibilityLabel("Clear search")
         }
       }.font(.system(size: 15)).padding(.horizontal, 13).frame(height: 40)
-        .overlay {
-          RoundedRectangle(cornerRadius: 10).strokeBorder(typing ? KP.focus : KP.control)
-        }
+        .inputBox(active: typing)
       MarginScroll(margin: 32) {
         LazyVStack(alignment: .leading, spacing: 5) {
           if tags.isEmpty {

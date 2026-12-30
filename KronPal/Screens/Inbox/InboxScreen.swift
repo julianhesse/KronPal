@@ -170,7 +170,7 @@ struct InboxScreen: View, RowEditing {
           willToggle: { willToggle(task) }, edit: { edit(task) },
           deselect: { if selected == task.id, inline == nil { selected = nil } }
         ) {
-          options(task)
+          TaskOptions { actions(task) }
         }
       } else {
         compactRow(task)
@@ -194,54 +194,28 @@ struct InboxScreen: View, RowEditing {
   }
   private func compactRow(_ task: WorkItem) -> some View {
     TaskRow(task: task, subtitle: detail(task), willToggle: { willToggle(task) })
-      // Drawn over the row so hovering never changes its width.
       .overlay(alignment: .trailing) {
         if hovering == task.id || selected == task.id {
-          HStack(spacing: 12) {
-            if !task.done {
-              Button {
-                store.focus(on: task)
-              } label: {
-                Image(systemName: "play.fill")
-              }.help("Start focus")
-            }
+          RowControls(task: task, spacing: 12) {
             Menu {
               destinations(task)
             } label: {
               Label("Move to", systemImage: "folder").font(.system(size: 13))
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
               .help("Move to a project").disabled(store.activeProjects.isEmpty)
-            options(task)
-          }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-            .background(
-              task.done ? KP.surface : store.color(task).tint,
-              in: RoundedRectangle(cornerRadius: 10))
+            TaskOptions { actions(task) }
+          }
         }
       }
   }
-  private func options(_ task: WorkItem) -> some View {
-    Menu {
-      actions(task)
-    } label: {
-      Image(systemName: "ellipsis")
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
-  }
   @ViewBuilder private func actions(_ task: WorkItem) -> some View {
-    Button("Edit") { edit(task) }
-    Button("All details…") { details(task) }
-    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
-    if !task.done {
-      Button("Start focus") {
-        endEditing()
-        store.focus(on: task)
-      }
+    mainActions(task) {
+      details(task)
+    } addSubtask: {
+      add(at: DropMark(item: .task(task.id), edge: nil))
     }
     Menu("Move to") { destinations(task) }.disabled(store.activeProjects.isEmpty)
-    DetailButtons(task: task) {
-      endEditing()
-    } copied: {
-      selected = $0.id
-    }.environment(store)
+    detailActions(task)
     Button("Delete", role: .destructive) { remove(task) }
   }
   private func willToggle(_ task: WorkItem) {

@@ -359,22 +359,9 @@ extension ProjectDetail {
           task: task, subtitle: detail, trailing: trailing,
           willToggle: { linger(task) }
         )
-          // Drawn over the row so hovering never changes its width.
           .overlay(alignment: .trailing) {
             if visible {
-              HStack(spacing: 10) {
-                if !task.done {
-                  Button {
-                    store.focus(on: task)
-                  } label: {
-                    Image(systemName: "play.fill")
-                  }.help("Start focus")
-                }
-                controls(task, expandable: expandable)
-              }.foregroundStyle(.white).padding(.horizontal, 12).frame(maxHeight: .infinity)
-                .background(
-                  task.done ? KP.surface : store.color(task).tint,
-                  in: RoundedRectangle(cornerRadius: 10))
+              RowControls(task: task, spacing: 10) { controls(task, expandable: expandable) }
             }
           }
       }
@@ -401,30 +388,18 @@ extension ProjectDetail {
           .contentShape(Rectangle())
       }.help("Toggle subtasks")
     }
-    Menu {
-      actions(task)
-    } label: {
-      Image(systemName: "ellipsis")
-    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Task options")
+    TaskOptions { actions(task) }
   }
   @ViewBuilder func actions(_ task: WorkItem) -> some View {
-    Button("Edit") { edit(task) }
-    Button("All details…") { details(task) }
-    Button("Add subtask") { add(at: DropMark(item: .task(task.id), edge: nil)) }
-    if !task.done {
-      Button("Start focus") {
-        endEditing()
-        store.focus(on: task)
-      }
+    mainActions(task) {
+      details(task)
+    } addSubtask: {
+      add(at: DropMark(item: .task(task.id), edge: nil))
     }
     if !store.children(task.id).isEmpty {
       Button(folded.contains(task.id) ? "Expand" : "Collapse") { toggle(task.id) }
     }
-    DetailButtons(task: task) {
-      endEditing()
-    } copied: {
-      selected = $0.id
-    }.environment(store)
+    detailActions(task)
     MoveButtons(task: task) { endEditing() }.environment(store).disabled(isFiled(task))
     Button("Indent") { move(task, out: false) }
     Button("Outdent") { move(task, out: true) }.disabled(task.parentID == nil)

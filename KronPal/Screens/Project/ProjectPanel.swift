@@ -32,9 +32,7 @@ struct ProjectPanel: View {
             case .task(let task):
               TaskRow(
                 task: task, subtitle: task.start.map(store.sessionLabel),
-                willToggle: {
-                  linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
-                })
+                willToggle: { linger.willToggle(task, among: rows) })
             case .block(let block, let name): reserved(block, name)
             case .event: EmptyView()
             }

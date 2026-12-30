@@ -21,39 +21,19 @@ struct FocusPanel: View {
   @State var page = Page.now
   /// Kept here with the note draft, so that switching pages loses neither.
   @State private var timeEditor = TimeEditor()
-  @Namespace private var picker
   @State private var draft = ""
   @State private var linger = DoneLinger()
   @FocusState private var writing: Bool
 
   var body: some View {
     VStack(spacing: 0) {
-      pages.padding(.horizontal, 20).padding(.top, 21)
+      CapsulePicker(choices: Page.allCases, selection: page) { page = $0 }
+        .padding(.horizontal, 20).padding(.top, 21)
       switch page {
       case .now: nowPage
       case .history: FocusHistory().environment(timeEditor)
       }
     }.background(KP.surface)
-  }
-
-  private var pages: some View {
-    HStack(spacing: 0) {
-      ForEach(Page.allCases, id: \.self) { p in
-        Button {
-          page = p
-        } label: {
-          Text(p.rawValue).frame(maxWidth: .infinity).frame(height: 26)
-            .foregroundStyle(page == p ? .white : KP.secondary)
-            .background {
-              if page == p {
-                Capsule().fill(KP.control).matchedGeometryEffect(id: "page", in: picker)
-              }
-            }.contentShape(Capsule())
-        }.accessibilityAddTraits(page == p ? .isSelected : [])
-      }
-    }.animation(KP.motion(.snappy(duration: 0.25)), value: page)
-      .padding(3).background(KP.raised, in: Capsule()).buttonStyle(.plain)
-      .font(.system(size: 13, weight: .medium))
   }
 
   private var nowPage: some View {
@@ -87,9 +67,7 @@ struct FocusPanel: View {
               case .task(let task):
                 TaskRow(
                   task: task, subtitle: focusRange(item.start, item.end, store),
-                  willToggle: {
-                    linger.willToggle(task, at: rows.firstIndex { $0.id == task.id } ?? 0)
-                  },
+                  willToggle: { linger.willToggle(task, among: rows) },
                   start: task.id == store.nextTask?.id ? { store.start(task) } : nil
                 )
                 .help(task.title).contextMenu {
@@ -125,10 +103,7 @@ struct FocusPanel: View {
                 }
               }
             }.font(.system(size: 13)).padding(.horizontal, 13).frame(height: 38)
-              .overlay {
-                RoundedRectangle(cornerRadius: 10).strokeBorder(writing ? KP.focus : KP.control)
-              }
-              .id("capture")
+              .inputBox(active: writing).id("capture")
           }
         }.font(.system(size: 15, weight: .regular)).padding(.horizontal, 20).padding(.vertical, 24)
       }
@@ -153,9 +128,7 @@ struct FocusPanel: View {
       ForEach(rows) { task in
         TaskRow(
           task: task,
-          willToggle: {
-            linger.willToggle(task, in: list, at: rows.firstIndex { $0.id == task.id } ?? 0)
-          },
+          willToggle: { linger.willToggle(task, in: list, among: rows) },
           start: task.id == store.nextTask?.id ? { store.start(task) } : nil
         ).help(task.title).padding(.leading, 14).contextMenu {
           if !task.done { Button("Start focus") { store.start(task) } }

@@ -17,7 +17,14 @@ import SwiftUI
   private(set) var held: [Held] = []
   @ObservationIgnored private var timer: Task<Void, Never>?
 
-  /// Call right before the task is toggled. The index is its place among the shown rows.
+  /// Call right before the task is toggled, with the rows it is shown among.
+  func willToggle<Rows: RandomAccessCollection>(
+    _ task: WorkItem, in list: String = "", among rows: Rows, detail: String? = nil
+  ) where Rows.Element: Identifiable, Rows.Element.ID == UUID, Rows.Index == Int {
+    let index = rows.firstIndex { $0.id == task.id } ?? 0
+    willToggle(task, in: list, at: index, detail: detail)
+  }
+  /// The index is its place among the shown rows.
   func willToggle(
     _ task: WorkItem, in list: String = "", at index: Int, detail: String? = nil,
     delay: Duration = .seconds(1.2)
