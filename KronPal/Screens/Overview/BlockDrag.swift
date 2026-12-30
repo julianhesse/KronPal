@@ -16,6 +16,8 @@ import SwiftUI
   var draft: TaskDraft?
   /// The same for a new event.
   var event: EventDraft?
+  /// What the new event was before, so that it can still turn back.
+  @ObservationIgnored var switched: TaskDraft?
   /// Stands for the new task in a preview.
   static let newTask = UUID()
   /// Stands for a project or group dragged in from outside.
@@ -73,6 +75,8 @@ import SwiftUI
     /// Whether the edges belong to the task, and not to midnight.
     let top: Bool
     let bottom: Bool
+    /// What lies in front of it. A press there is not for this one.
+    var covered: [CGRect] = []
     /// Called for every press on the selected task. Closes the open popover, or returns false
     /// when there is none.
     let dismiss: () -> Bool
@@ -86,6 +90,12 @@ import SwiftUI
       private var monitor: Any?
       private var pressed: CGPoint?
       private var resizing = false
+
+      /// Views do not clip, so what is visible of them can be larger than they are.
+      private func isHit(_ point: CGPoint) -> Bool {
+        bounds.contains(point) && visibleRect.contains(point)
+          && area?.covered.contains { $0.contains(point) } != true
+      }
 
       override var isFlipped: Bool { true }
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -106,7 +116,7 @@ import SwiftUI
         let location = convert(event.locationInWindow, from: nil)
         if event.type == .leftMouseDown {
           pressed = nil
-          if let area, area.active, visibleRect.contains(location), area.dismiss() {
+          if let area, area.active, isHit(location), area.dismiss() {
             pressed = location
           }
         } else if let pressed {
@@ -141,8 +151,11 @@ import SwiftUI
 
       private func point(_ event: NSEvent) {
         guard let area, area.active else { return }
-        let y = convert(event.locationInWindow, from: nil).y
-        if area.top && y < area.edge {
+        let location = convert(event.locationInWindow, from: nil)
+        let y = location.y
+        if !isHit(location) {
+          reset()
+        } else if area.top && y < area.edge {
           show(.top)
         } else if area.bottom && bounds.height - y < area.edge {
           show(.bottom)

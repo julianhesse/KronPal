@@ -52,12 +52,18 @@ extension Store {
     }
   }
 
+  /// Its project or group may have been archived or deleted on another device in the meantime.
+  func canReserve(_ project: UUID, group: UUID?) -> Bool {
+    guard let project = activeProjects.first(where: { $0.id == project }) else { return false }
+    return group == nil || project.groups.contains { $0.id == group }
+  }
   /// Sets time aside. Without a start, in the next free gap.
   @discardableResult func reserve(
-    _ project: UUID, group: UUID? = nil, start: Date? = nil
+    _ project: UUID, group: UUID? = nil, start: Date? = nil,
+    length: Int = TimeBlock.defaultLength
   ) -> TimeBlock {
     let block = TimeBlock(
-      projectID: project, groupID: group, start: start ?? freeSlot(TimeBlock.defaultLength))
+      projectID: project, groupID: group, start: start ?? freeSlot(length), duration: length)
     undoable("Reserve Time") { data.blocks.append(block) }
     return block
   }

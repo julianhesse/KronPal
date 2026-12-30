@@ -424,6 +424,79 @@ import XCTest
     XCTAssertEqual(fake.events[0].title, "Call", "Escape drops an edit")
   }
 
+  func testTasksTurnIntoTimeForAProjectAndBack() async throws {
+    let store = await make()
+    let groups = ["One", "Two"].map { TaskGroup(name: $0) }
+    let project = Project(name: "P", color: .blue, groups: groups)
+    store.data.projects = [project, Project(name: "Q", color: .orange)]
+    let editor = TaskEditor()
+    func open(_ place: TaskEditor.Anchor = .slot(.now)) {
+      var draft = TaskDraft(start: store.day(1) + 36000)
+      draft.title = "Call"
+      draft.scheduled = place != .button
+      draft.length = 90
+      editor.open(draft, at: place, in: store)
+    }
+    open()
+    editor.makeProject(in: store)
+    XCTAssertEqual(editor.kind, .project)
+    editor.escape(in: store)
+    XCTAssertTrue(store.data.blocks.isEmpty, "Nothing to set time aside for")
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    XCTAssertNil(editor.selected)
+
+    open()
+    editor.makeProject(in: store)
+    editor.draft?.projectID = project.id
+    editor.makeEvent(in: store)
+    editor.makeProject(in: store)
+    XCTAssertNotNil(editor.draft)
+    XCTAssertNil(editor.draft?.groupID, "Still the whole project")
+    editor.makeEvent(in: store)
+    XCTAssertEqual(editor.kind, .event)
+    XCTAssertEqual(editor.event?.title, "Call")
+    editor.makeTask()
+    XCTAssertEqual(editor.kind, .task)
+    XCTAssertEqual(editor.draft?.title, "Call")
+    editor.close(in: store)
+    XCTAssertEqual(store.data.tasks.map(\.groupID), [groups[0].id], "A task needs a group")
+    XCTAssertTrue(store.data.blocks.isEmpty)
+    store.undo()
+    open()
+    editor.draft?.projectID = project.id
+    editor.draft?.groupID = groups[1].id
+    editor.makeEvent(in: store)
+    editor.makeProject(in: store)
+    editor.close(in: store)
+    let block = try XCTUnwrap(store.data.blocks.first)
+    XCTAssertEqual(block.groupID, groups[1].id)
+    XCTAssertEqual(block.start, store.day(1) + 36000)
+    XCTAssertEqual(block.duration, 90)
+    XCTAssertEqual(editor.selected, block.id)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+    XCTAssertTrue(fake.events.isEmpty)
+    store.undo()
+    XCTAssertTrue(store.data.blocks.isEmpty)
+
+    // Its group is gone by the time it is saved.
+    open()
+    editor.draft?.projectID = project.id
+    editor.draft?.groupID = UUID()
+    editor.makeProject(in: store)
+    editor.close(in: store)
+    XCTAssertTrue(store.data.blocks.isEmpty)
+    XCTAssertTrue(store.data.tasks.isEmpty)
+
+    // From the button, without a time yet.
+    store.data.projects.removeLast()
+    open(.button)
+    editor.makeProject(in: store)
+    editor.close(in: store)
+    XCTAssertEqual(store.data.blocks.map(\.projectID), [project.id])
+    XCTAssertEqual(store.data.blocks.map(\.duration), [TimeBlock.defaultLength])
+    XCTAssertNotEqual(store.data.blocks[0].start, store.day(1) + 36000, "Looks for a free hour")
+  }
+
   func testVideoLinksAreFound() {
     func call(_ details: EventDetails) -> String? {
       Appointment(title: "", start: .now, duration: 30, details: details).call?.absoluteString

@@ -1,41 +1,55 @@
 import SwiftUI
 
-/// What the popover of an editor shows. A new task can turn into an event and back while it is open.
+/// What the popover of an editor shows. A new task can turn into an event or
+/// time for a project, and back, while it is open.
 struct EditorPopover: View {
   @Environment(Store.self) private var store
   @Environment(TaskEditor.self) private var editor
   let place: TaskEditor.Anchor
   /// Stays the same while the popover closes, when the editor is empty already.
-  @State var isEvent: Bool
+  @State var kind: TaskEditor.Kind
   var body: some View {
     Group {
-      if isEvent {
+      switch kind {
+      case .event:
         EventEditor(place: place, draft: editor.event ?? EventDraft(start: store.minute, in: store))
-      } else {
+      case .task:
         TaskPopover(place: place, draft: editor.draft ?? TaskDraft(start: store.minute))
+      case .project:
+        ProjectTimeEditor(place: place, draft: editor.draft ?? TaskDraft(start: store.minute))
       }
     }
-    .onChange(of: editor.event != nil) { update() }
+    .onChange(of: editor.kind) { update() }
     .onChange(of: editor.openings) { update() }
   }
   private func update() {
-    if editor.anchor == place, editor.isOpen { isEvent = editor.event != nil }
+    if editor.anchor == place, editor.isOpen { kind = editor.kind }
   }
 }
 
-/// Switches what a new entry becomes. Only shown when there is a calendar for events.
+/// Switches what a new entry becomes. Events need a calendar, and time for a project needs one.
 struct EntryKind: View {
   @Environment(Store.self) private var store
   @Environment(TaskEditor.self) private var editor
   var body: some View {
-    if editor.offersEvents, !store.writableCalendars.isEmpty {
+    let events = !store.writableCalendars.isEmpty
+    let projects = !store.activeProjects.isEmpty
+    if editor.offersKinds, events || projects {
       Picker(
         "Kind",
         selection: Binding(
-          get: { editor.event != nil }, set: { $0 ? editor.makeEvent(in: store) : editor.makeTask() })
+          get: { editor.kind },
+          set: {
+            switch $0 {
+            case .task: editor.makeTask()
+            case .event: editor.makeEvent(in: store)
+            case .project: editor.makeProject(in: store)
+            }
+          })
       ) {
-        Text("Task").tag(false)
-        Text("Event").tag(true)
+        Text("Task").tag(TaskEditor.Kind.task)
+        if events { Text("Event").tag(TaskEditor.Kind.event) }
+        if projects { Text("Project").tag(TaskEditor.Kind.project) }
       }.pickerStyle(.segmented).labelsHidden()
     }
   }

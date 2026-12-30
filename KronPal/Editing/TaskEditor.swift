@@ -10,14 +10,19 @@ import SwiftUI
     case slot(Date)
     case button
   }
+  /// What a new entry becomes.
+  enum Kind { case task, event, project }
   var draft: TaskDraft?
   /// Set instead of `draft` while an event is edited.
   var event: EventDraft?
   var isOpen: Bool { draft != nil || event != nil }
+  /// Also counts the popover of a time block, which has nothing to save.
+  var hasPopover: Bool { isOpen || openBlock != nil }
+  var kind: Kind { event != nil ? .event : draft?.reserves == true ? .project : .task }
   /// What the new event was before, as a task has more to it, such as its tags.
-  @ObservationIgnored private var switched: TaskDraft?
-  /// Whether a new task can become an event.
-  @ObservationIgnored var offersEvents = false
+  @ObservationIgnored private(set) var switched: TaskDraft?
+  /// Whether a new task can become an event or time for a project.
+  @ObservationIgnored var offersKinds = false
   private(set) var anchor: Anchor?
   /// The time block whose popover is open. Its changes are saved right away.
   private(set) var openBlock: Anchor?
@@ -44,10 +49,13 @@ import SwiftUI
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
-  func open(_ new: EventDraft, at place: Anchor, in store: Store) {
+  func open(
+    _ new: EventDraft, at place: Anchor, in store: Store, switchedFrom old: TaskDraft? = nil
+  ) {
     close(in: store)
     deselect()
     event = new
+    switched = old
     anchor = place
     openings += 1
     if case .block(let id, _) = place { selected = id }
@@ -60,18 +68,38 @@ import SwiftUI
     (draft, event, switched) = (nil, new, old)
   }
   func makeTask() {
+    if draft?.reserves == true { draft?.reserves = false }
     guard let old = event else { return }
     var new = switched ?? TaskDraft(start: old.start)
     (new.start, new.title, new.notes) = (old.start, old.title, old.notes)
     // The estimate follows, unless it was different on purpose.
     new.length = old.length
     new.scheduled = true
+    // It may have been time for a project before it was an event.
+    new.reserves = false
     (draft, event, switched) = (new, nil, nil)
+  }
+  /// Time for a project, which keeps the project that was picked for the task.
+  func makeProject(in store: Store) {
+    makeTask()
+    guard var new = draft, new.taskID == nil else { return }
+    if !new.scheduled {
+      new.scheduled = true
+      new.length = TimeBlock.defaultLength
+      new.start = store.freeSlot(new.length)
+    }
+    // With only one project there is nothing to choose.
+    let projects = store.activeProjects
+    if new.projectID == nil, projects.count == 1 { new.projectID = projects[0].id }
+    if (store.project(new.projectID)?.withoutArchive.groups.count ?? 0) < 2 { new.groupID = nil }
+    new.reserves = true
+    draft = new
   }
   func showBlock(_ id: UUID, on day: Date, in store: Store) {
     close(in: store)
     selected = id
     openBlock = .block(id, day)
+    openings += 1
   }
   /// For a popover that was closed just before it was opened again. SwiftUI ignores that while it
   /// is still closing it, so the popover appears one step later than everything else.
@@ -105,7 +133,7 @@ import SwiftUI
     anchor = nil
     noteClosed()
     guard save else { return }
-    if new { create(old, in: store) } else { old.save(in: store) }
+    if new || old.reserves { create(old, in: store) } else { old.save(in: store) }
   }
   /// Escape drops what was changed about a task, but keeps a new one that has a name.
   func escape(in store: Store) { close(in: store, save: draft?.taskID == nil && event?.original == nil) }
@@ -115,8 +143,16 @@ import SwiftUI
     if selected == task.id { deselect() }
     store.delete(task)
   }
-  /// Saves a task made on the calendar and selects it, so that it can be resized right away.
+  /// Saves what was made on the calendar and selects it, so that it can be resized right away.
   func create(_ new: TaskDraft, in store: Store) {
+    if new.reserves {
+      // Without a project there is nothing to set time aside for.
+      guard let project = new.projectID, store.canReserve(project, group: new.groupID)
+      else { return deselect() }
+      selected =
+        store.reserve(project, group: new.groupID, start: new.start, length: new.length).id
+      return
+    }
     selected = new.save(in: store)?.id
   }
 }
@@ -166,6 +202,20 @@ extension View {
   }
 }
 
+extension TaskEditor {
+  /// A popover without a text field reports a press outside of it before `ResizeArea` sees the press.
+  /// That one has to know that the popover was still open, or it ignores the drag that begins there.
+  fileprivate func afterPress(_ close: @escaping () -> Void) {
+    #if os(macOS)
+      if NSApp.currentEvent?.type == .leftMouseDown {
+        // By then something else may be open at the same place.
+        DispatchQueue.main.async { [openings] in if openings == self.openings { close() } }
+        return
+      }
+    #endif
+    close()
+  }
+}
 private struct TaskPopoverAnchor: ViewModifier {
   @Environment(Store.self) var store
   @Environment(TaskEditor.self) var editor
@@ -175,9 +225,12 @@ private struct TaskPopoverAnchor: ViewModifier {
     content.popover(
       isPresented: Binding(
         get: { editor.shows(place) },
-        set: { if !$0 && editor.shows(place) { editor.close(in: store) } }), arrowEdge: edge
+        set: {
+          guard !$0 else { return }
+          editor.afterPress { if editor.shows(place) { editor.close(in: store) } }
+        }), arrowEdge: edge
     ) {
-      EditorPopover(place: place, isEvent: editor.event != nil)
+      EditorPopover(place: place, kind: editor.kind)
         .environment(store).environment(editor)
     }
   }
@@ -192,7 +245,10 @@ private struct BlockPopoverAnchor: ViewModifier {
     content.popover(
       isPresented: Binding(
         get: { editor.openBlock == place },
-        set: { if !$0 && editor.openBlock == place { editor.close(in: store) } }),
+        set: {
+          guard !$0 else { return }
+          editor.afterPress { if editor.openBlock == place { editor.close(in: store) } }
+        }),
       arrowEdge: .trailing
     ) {
       TimeBlockPopover(id: id).environment(store).environment(editor)

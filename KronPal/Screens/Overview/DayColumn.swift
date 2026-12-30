@@ -43,11 +43,15 @@ struct DayColumn: View {
         let items = store.agenda(on: date).filter { !$0.allDay }
         // Time set aside lies behind what is planned in it.
         let reserved = items.filter(\.isBlock)
-        ForEach(Placement.layout(reserved)) { place($0, inset: 0, in: g.size.width) }
-        ForEach(Placement.layout(items.filter { !$0.isBlock })) { p in
-          let covered = reserved.contains { $0.start < p.item.end && $0.end > p.item.start }
-          place(p, inset: covered ? 9 : 0, in: g.size.width)
+        let front = Placement.layout(items.filter { !$0.isBlock }).map { p in
+          // The inset keeps the time block behind it in reach.
+          let covers = reserved.contains { $0.start < p.item.end && $0.end > p.item.start }
+          return (item: p.item, spot: spot(p, inset: covers ? 9 : 0, in: g.size.width))
         }
+        ForEach(Placement.layout(reserved)) {
+          place($0.item, at: spot($0, inset: 0, in: g.size.width), behind: front.map(\.spot.frame))
+        }
+        ForEach(front, id: \.item.id) { place($0.item, at: $0.spot) }
         ghost(g.size.width - 6, column: g.size.width)
         if let preview = drag.preview, let (title, hue) = look(preview.id),
           preview.start < store.day(1, from: date), preview.end > date
@@ -71,23 +75,27 @@ struct DayColumn: View {
     let left: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat
     /// The width of a whole day.
     let column: CGFloat
+    var frame: CGRect { CGRect(x: left, y: top + 1, width: max(1, width), height: height) }
   }
-  /// Something on the calendar. The inset keeps the time block behind it in reach.
-  private func place(_ p: Placement, inset: CGFloat, in column: CGFloat) -> some View {
+  private func spot(_ p: Placement, inset: CGFloat, in column: CGFloat) -> Spot {
     let top = y(p.item.start)
     let height = max(1, y(p.item.end) - top - 2)
     let width = (column - inset) / CGFloat(p.columns)
     let left = inset + CGFloat(p.column) * width + 3
-    let spot = Spot(left: left, top: top, width: width - 6, height: height, column: column)
-    return block(p.item, in: spot)
-      .frame(width: max(1, width - 6), height: height).offset(x: left, y: top + 1)
+    return Spot(left: left, top: top, width: width - 6, height: height, column: column)
+  }
+  /// Something on the calendar, and what lies in front of it.
+  private func place(_ item: AgendaItem, at spot: Spot, behind front: [CGRect] = []) -> some View {
+    block(item, in: spot, behind: front)
+      .frame(width: spot.frame.width, height: spot.height)
+      .offset(x: spot.left, y: spot.frame.minY)
   }
 
   private var create: some Gesture {
     DragGesture(minimumDistance: 0).onChanged { value in
       if selection == nil && !ignoring {
         editor.deselect()
-        ignoring = editor.justClosed || editor.isOpen
+        ignoring = editor.justClosed || editor.hasPopover
       }
       guard !ignoring else { return }
       let next = SlotSelection(from: value.startLocation.y, to: value.location.y, hour: hour)
@@ -146,7 +154,7 @@ struct DayColumn: View {
           span, active: true, in: spot,
           press: {
             guard editor.isOpen else { return false }
-            (drag.draft, drag.event) = (editor.draft, editor.event)
+            (drag.draft, drag.event, drag.switched) = (editor.draft, editor.event, editor.switched)
             editor.close(in: store, save: false)
             return true
           }, drop: dropNew
@@ -164,7 +172,8 @@ struct DayColumn: View {
     if case .slot = editor.anchor { isNew = true }
     if let draft = drag.draft ?? (isNew ? editor.draft : nil), draft.scheduled {
       return Entry(
-        title: draft.name.isEmpty ? "New task" : draft.name, start: draft.start,
+        title: draft.reserves
+          ? reservedName(draft) : draft.name.isEmpty ? "New task" : draft.name, start: draft.start,
         length: draft.length, hue: store.color(draft))
     }
     if let event = drag.event ?? (isNew ? editor.event : nil), !event.allDay {
@@ -174,6 +183,11 @@ struct DayColumn: View {
         hue: store.source(event.calendarID).map(store.tone) ?? Hue.purple.tone)
     }
     return nil
+  }
+  private func reservedName(_ draft: TaskDraft) -> String {
+    guard let project = draft.projectID else { return "Time for a project" }
+    return store.data.name(
+      of: TimeBlock(projectID: project, groupID: draft.groupID, start: draft.start))
   }
   /// Title and color of the task in a preview.
   private func look(_ id: UUID) -> (String, Tone)? {
@@ -205,7 +219,9 @@ struct DayColumn: View {
         / 3600)
   }
 
-  @ViewBuilder private func block(_ item: AgendaItem, in spot: Spot) -> some View {
+  @ViewBuilder private func block(
+    _ item: AgendaItem, in spot: Spot, behind front: [CGRect]
+  ) -> some View {
     let range = store.timeRange(item)
     let label = GridLabel(item: item, height: spot.height, width: spot.width, range: range)
       .frame(width: max(1, spot.width), height: spot.height).clipped().contentShape(Rectangle())
@@ -271,7 +287,7 @@ struct DayColumn: View {
         )
         .frame(width: max(1, spot.width), height: spot.height).contentShape(Rectangle()),
         BlockDrag.Span(id: block.id, start: block.start, length: block.duration), in: spot,
-        isOpen: editor.openBlock != nil
+        behind: front, isOpen: editor.openBlock != nil
       ) { _ in open() }
       .contextMenu {
         Button("Delete", role: .destructive) {
@@ -286,13 +302,14 @@ struct DayColumn: View {
 
   /// Lets a block be moved, and resized once it is selected. `isOpen` tells whether its popover is.
   private func movable(
-    _ label: some View, _ span: BlockDrag.Span, in spot: Spot, opacity: Double = 1,
+    _ label: some View, _ span: BlockDrag.Span, in spot: Spot, behind front: [CGRect] = [],
+    opacity: Double = 1,
     isOpen: @autoclosure @escaping () -> Bool, click: @escaping (CGPoint) -> Void
   ) -> some View {
     label.opacity(drag.preview?.id == span.id ? 0.35 : opacity)
       .overlay {
         handles(
-          span, active: editor.selected == span.id, in: spot,
+          span, active: editor.selected == span.id, in: spot, behind: front,
           press: {
             drag.followed = isOpen()
             editor.close(in: store)
@@ -303,7 +320,7 @@ struct DayColumn: View {
   }
   /// Makes the edges of a block resize it, also while its popover is open.
   @ViewBuilder private func handles(
-    _ span: BlockDrag.Span, active: Bool, in spot: Spot,
+    _ span: BlockDrag.Span, active: Bool, in spot: Spot, behind front: [CGRect] = [],
     press: @escaping () -> Bool, drop: @escaping (BlockDrag.Span?) -> Void
   ) -> some View {
     #if os(macOS)
@@ -311,7 +328,9 @@ struct DayColumn: View {
       let (ownsTop, ownsBottom) = ownEdges(span)
       GeometryReader { g in
         ResizeArea(
-          active: active, edge: edge, top: ownsTop, bottom: ownsBottom, dismiss: press
+          active: active, edge: edge, top: ownsTop, bottom: ownsBottom,
+          covered: front.map { $0.offsetBy(dx: -spot.frame.minX, dy: -spot.frame.minY) },
+          dismiss: press
         ) { from, to, ended in
           let origin = g.frame(in: .named(HourGrid.space)).origin
           func place(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x + origin.x, y: p.y + origin.y) }
@@ -423,7 +442,8 @@ struct DayColumn: View {
         return
       }
       if let result { (event.start, event.length) = (result.start, result.length) }
-      editor.open(event, at: .slot(store.day(0, from: event.start)), in: store)
+      editor.open(
+        event, at: .slot(store.day(0, from: event.start)), in: store, switchedFrom: drag.switched)
       return editor.presentLater()
     }
     guard var draft = drag.draft else { return }

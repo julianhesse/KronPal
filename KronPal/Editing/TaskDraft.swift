@@ -26,6 +26,8 @@ struct TaskDraft: Equatable {
   /// A tag that is still being typed.
   var newTag = ""
   var important = false
+  /// Becomes time set aside for its project instead of a task. Only for new ones.
+  var reserves = false
   private var oldRhythm: Rhythm?
   private var oldLastDone: Day?
 
@@ -95,7 +97,9 @@ struct TaskDraft: Equatable {
       let place = store.openPlace(projectID, groupID)
       let parent = store.task(parentID).flatMap { store.data.archive.contains($0) ? nil : $0.id }
       let item = store.addTask(
-        name, projectID: place.project, groupID: place.group, parentID: parent,
+        // It may have been time for a whole project, but a task is always in one of its groups.
+        name, projectID: place.project,
+        groupID: place.group ?? store.project(place.project)?.mainGroup?.id, parentID: parent,
         estimate: validEstimate ?? length)
       store.update(item.id) { $0 = applied(to: $0, in: store) }
       saveHabit(item.id, in: store)

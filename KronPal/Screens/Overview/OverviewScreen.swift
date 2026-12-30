@@ -85,7 +85,7 @@ struct OverviewScreen: View {
           store.delete(event)
         }
       }
-      .onAppear { editor.offersEvents = true }
+      .onAppear { editor.offersKinds = true }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }
         if span == .month { span = .week }
