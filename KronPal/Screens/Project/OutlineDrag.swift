@@ -27,14 +27,7 @@ extension Store {
   }
   /// How many tasks are above this one.
   func depth(of task: WorkItem) -> Int {
-    var depth = 0
-    var seen: Set<UUID> = [task.id]
-    var next = self.task(task.parentID)
-    while let parent = next, parent.groupID == task.groupID, seen.insert(parent.id).inserted {
-      depth += 1
-      next = self.task(parent.parentID)
-    }
-    return depth
+    parents(of: task).prefix { $0.groupID == task.groupID }.count
   }
   /// The task a dragged one should follow when it lands below the last row of one or more
   /// branches: the row itself, or one of its parents if the dragged row is further to the left.

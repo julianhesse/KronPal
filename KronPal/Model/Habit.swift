@@ -223,13 +223,7 @@ extension Store {
   /// True for a habit and everything below it.
   func isInHabit(_ task: WorkItem) -> Bool {
     guard !data.habits.isEmpty else { return false }
-    var seen: Set<UUID> = []
-    var next: WorkItem? = task
-    while let item = next, seen.insert(item.id).inserted {
-      if habit(item) != nil { return true }
-      next = item.parentID.flatMap { self.task($0) }
-    }
-    return false
+    return habit(task) != nil || parents(of: task).contains { habit($0) != nil }
   }
   /// Its deadline, or when the habit is due.
   func dueDate(_ task: WorkItem) -> Date? {
@@ -283,18 +277,12 @@ extension Store {
         $0.duration = nil
         $0.deadline = nil
       }
-      var queue = [item.id]
-      var seen = Set(queue)
-      while let id = queue.popLast() {
-        for child in children(id) where seen.insert(child.id).inserted {
-          queue.append(child.id)
-          guard child.done else { continue }
-          reopened.append(child.id)
-          update(child.id) {
-            $0.setDone(false)
-            $0.start = nil
-            $0.duration = nil
-          }
+      for step in descendants(of: item.id) where step.done {
+        reopened.append(step.id)
+        update(step.id) {
+          $0.setDone(false)
+          $0.start = nil
+          $0.duration = nil
         }
       }
     }

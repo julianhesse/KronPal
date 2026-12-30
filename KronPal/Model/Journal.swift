@@ -67,6 +67,13 @@ nonisolated extension Journal {
       }
     }
   }
+  /// Takes out tasks with their habits. The time logged on them stays.
+  mutating func remove(_ ids: Set<UUID>) {
+    hiddenReminders.formUnion(tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))
+    tasks.removeAll { ids.contains($0.id) }
+    habits.removeAll { ids.contains($0.taskID) }
+    habitLog.removeAll { ids.contains($0.taskID) }
+  }
   private enum OldKeys: String, CodingKey { case syncEnabled }
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)

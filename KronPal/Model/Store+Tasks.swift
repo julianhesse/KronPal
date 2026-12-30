@@ -1,6 +1,31 @@
 import Foundation
 
 extension Store {
+  /// The parent of a task, the parent of that one, and so on. Ends where tasks are each other's
+  /// parents, which edits on two devices can lead to.
+  func parents(of task: WorkItem) -> [WorkItem] {
+    var result: [WorkItem] = []
+    var seen: Set<UUID> = [task.id]
+    var next = self.task(task.parentID)
+    while let parent = next, seen.insert(parent.id).inserted {
+      result.append(parent)
+      next = self.task(parent.parentID)
+    }
+    return result
+  }
+  /// The subtasks of a task at any depth.
+  func descendants(of id: UUID) -> [WorkItem] {
+    var result: [WorkItem] = []
+    var seen: Set<UUID> = [id]
+    var queue = [id]
+    while let next = queue.popLast() {
+      for child in children(next) where seen.insert(child.id).inserted {
+        queue.append(child.id)
+        result.append(child)
+      }
+    }
+    return result
+  }
   func toggleDone(_ item: WorkItem) {
     guard let item = task(item.id) else { return }
     tick()
@@ -73,11 +98,7 @@ extension Store {
   }
   /// Moves a task with its subtasks to another project or group. It becomes a top-level task there.
   func assign(_ item: WorkItem, projectID: UUID?, groupID: UUID?) {
-    var ids: Set<UUID> = [item.id]
-    var queue = [item.id]
-    while let id = queue.popLast() {
-      for child in children(id) where ids.insert(child.id).inserted { queue.append(child.id) }
-    }
+    let ids = Set([item.id] + descendants(of: item.id).map(\.id))
     let group = groupID ?? project(projectID)?.mainGroup?.id
     var copy = data
     for i in copy.tasks.indices where ids.contains(copy.tasks[i].id) {
@@ -89,25 +110,14 @@ extension Store {
   }
   func delete(_ item: WorkItem) {
     finishDetails()
-    var ids: Set<UUID> = [item.id]
-    while true {
-      let count = ids.count
-      for t in data.tasks where t.parentID.map(ids.contains) == true { ids.insert(t.id) }
-      if ids.count == count { break }
-    }
+    let ids = Set([item.id] + descendants(of: item.id).map(\.id))
     if let current, ids.contains(current.id) {
       checkpoint()
       data.session = nil
     }
     undoable("Delete") {
       if let draftID, ids.contains(draftID) { self.draftID = nil }
-      var copy = data
-      copy.hiddenReminders.formUnion(
-        copy.tasks.filter { ids.contains($0.id) }.compactMap(\.reminderID))
-      copy.tasks.removeAll { ids.contains($0.id) }
-      copy.habits.removeAll { ids.contains($0.taskID) }
-      copy.habitLog.removeAll { ids.contains($0.taskID) }
-      data = copy
+      data.remove(ids)
     }
   }
   func indent(_ item: WorkItem) {
@@ -145,13 +155,9 @@ extension Store {
     history = UndoHistory()
     var copy = data
     let gone = Set(copy.tasks.filter { $0.projectID == id }.map(\.id))
-    copy.hiddenReminders.formUnion(
-      copy.tasks.filter { gone.contains($0.id) }.compactMap(\.reminderID))
+    copy.remove(gone)
     copy.projects.removeAll { $0.id == id }
-    copy.tasks.removeAll { gone.contains($0.id) }
     copy.log.removeAll { gone.contains($0.taskID) }
-    copy.habits.removeAll { gone.contains($0.taskID) }
-    copy.habitLog.removeAll { gone.contains($0.taskID) }
     copy.notes.removeAll { $0.projectID == id }
     copy.blocks.removeAll { $0.projectID == id }
     if screen == .project(id) { screen = .overview }

@@ -140,13 +140,10 @@ extension Store {
     let blocks = Dictionary(firstWins: open.map { ($0.id, AgendaItem.task($0)) })
     return open.filter { task in
       let step = AgendaItem.task(task)
-      var seen: Set<UUID> = [task.id]
-      var above = task.parentID
-      while let id = above, seen.insert(id).inserted {
-        if let block = blocks[id], block.start <= step.start, step.end <= block.end { return false }
-        above = self.task(id)?.parentID
+      return !parents(of: task).contains { parent in
+        guard let block = blocks[parent.id] else { return false }
+        return block.start <= step.start && step.end <= block.end
       }
-      return true
     }
   }
   /// What to do next: an event you have to leave for, then what is late today, then the plan.

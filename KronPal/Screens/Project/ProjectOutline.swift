@@ -49,11 +49,9 @@ extension ProjectDetail {
     query = ""
     searching = false
     let id = store.beginDraft(in: project.id, at: mark)
-    var next = store.task(id)
-    if let group = next?.groupID { folded.remove(group) }
-    while let parent = store.task(next?.parentID) {
-      folded.remove(parent.id)
-      next = parent
+    if let task = store.task(id) {
+      if let group = task.groupID { folded.remove(group) }
+      folded.subtract(store.parents(of: task).map(\.id))
     }
     begin(id)
   }
