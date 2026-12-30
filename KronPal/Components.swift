@@ -305,52 +305,6 @@ struct CapacityView: View {
     }.font(.system(size: 14))
   }
 }
-struct CalendarBlock: View {
-  @Environment(Store.self) var store
-  var item: AgendaItem
-  var title: String? = nil
-  var body: some View {
-    let task = store.task(item.id)
-    let hue = store.color(item)
-    let buffer: Bool = {
-      if case .event(let event) = item { return event.kind != .event }
-      return false
-    }()
-    let done = task?.done == true
-    let text = title ?? item.label
-    GeometryReader { g in
-      HStack(alignment: .top, spacing: 5) {
-        if let task {
-          Button {
-            store.toggleDone(task)
-          } label: {
-            Image(systemName: done ? "circle.fill" : "circle").font(
-              .system(size: 11, weight: .medium)
-            ).foregroundStyle(hue.ink)
-          }.buttonStyle(.plain)
-        } else if !buffer {
-          Capsule().fill(hue.ink).frame(width: 3)
-        }
-        VStack(alignment: .leading, spacing: 1) {
-          Text(text).font(.system(size: 12, weight: .medium)).lineLimit(g.size.height > 64 ? 2 : 1)
-          if !buffer && g.size.height >= 45 {
-            Text(KP.time(item.start) + "–" + KP.time(item.end)).font(.system(size: 11)).lineLimit(1)
-              .minimumScaleFactor(0.75)
-          }
-        }
-      }.padding(.horizontal, 7).padding(.vertical, min(7, max(0, (g.size.height - 15) / 2))).frame(
-        maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading
-      ).foregroundStyle(buffer || done ? KP.secondary : hue.ink).background(
-        buffer ? .clear : done ? KP.raised : hue.tint, in: RoundedRectangle(cornerRadius: 7)
-      ).overlay {
-        if buffer {
-          RoundedRectangle(cornerRadius: 7).strokeBorder(
-            KP.control, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        }
-      }.clipped()
-    }
-  }
-}
 
 /// A list that scrolls with its scroll bar in the page margin, so the bar never covers the rows.
 struct MarginScroll<Content: View>: View {

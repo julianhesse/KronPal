@@ -160,6 +160,32 @@ private struct StripOffset: ViewModifier {
   }
 }
 
+/// An event without a time, above the hours.
+private struct AllDayLabel: View {
+  @Environment(Store.self) var store
+  let event: Appointment
+
+  var body: some View {
+    let hue = store.color(event)
+    let label = AgendaItem.event(event).label
+    // Time for travel and rest is only outlined.
+    let isBuffer = event.kind != .event
+    HStack(alignment: .top, spacing: 5) {
+      if !isBuffer { Capsule().fill(hue.ink).frame(width: 3) }
+      Text(label).font(.system(size: 12, weight: .medium)).lineLimit(1)
+    }.padding(.horizontal, 7).padding(.vertical, 6.5)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .foregroundStyle(isBuffer ? KP.secondary : hue.ink)
+      .background(isBuffer ? .clear : hue.tint, in: RoundedRectangle(cornerRadius: 7))
+      .overlay {
+        if isBuffer {
+          RoundedRectangle(cornerRadius: 7).strokeBorder(
+            KP.control, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+      }.clipped().frame(height: 28).help(label)
+  }
+}
+
 private struct DayHeading: View {
   @Environment(Store.self) var store
   @Environment(TaskEditor.self) var editor
@@ -178,10 +204,10 @@ private struct DayHeading: View {
                 Button {
                   editor.open(EventDraft(event), at: place, in: store)
                 } label: {
-                  block(item).contentShape(Rectangle())
+                  AllDayLabel(event: event).contentShape(Rectangle())
                 }.buttonStyle(.plain).taskPopover(place)
               } else {
-                EventButton(event: event) { block(item) }
+                EventButton(event: event) { AllDayLabel(event: event) }
               }
             }
           }
@@ -190,9 +216,6 @@ private struct DayHeading: View {
     }.background(
       date == store.today ? KP.surface : KP.canvas,
       in: UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
-  }
-  private func block(_ item: AgendaItem) -> some View {
-    CalendarBlock(item: item).frame(height: 28).help(item.label)
   }
   private var heading: some View {
     let minutes = store.capacity(on: date).minutes
