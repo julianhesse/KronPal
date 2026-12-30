@@ -121,6 +121,8 @@ extension ProjectDetail {
               groupHeader(group, roots: roots).padding(
                 .top, group.id == project.groups.first?.id ? 0 : 3
               ).makesRoom(at: openGap).dropTarget(self, .group(group.id), group: group.id)
+                // The note on its frame reaches over the first row.
+                .zIndex(dropMark?.item == .group(group.id) ? 1 : 0)
               if !folded.contains(group.id) || !query.isEmpty {
                 if roots.isEmpty {
                   Button("Add a task") { add(to: group.id) }.padding(8)
@@ -256,7 +258,7 @@ extension ProjectDetail {
     }.lineLimit(1).padding(.leading, 10).frame(height: 40)
       .background {
         if dropMark == DropMark(item: .group(group.id), edge: nil) {
-          DropFrame()
+          DropFrame(note: dragNote)
         }
       }.onHover { hover(group.id, $0) }
       .contextMenu { groupActions(group) }
@@ -319,14 +321,19 @@ extension ProjectDetail {
               }.taskPopover(.row(task.id), edge: .bottom).id(OutlineItem.task(task.id))
                 .makesRoom(at: openGap).padding(.vertical, 2.5).padding(.leading, left)
                 .dropTarget(self, .task(task.id), group: group)
+                .zIndex(dropMark?.item == .task(task.id) ? 1 : 0)
               if !children.isEmpty && (!folded.contains(task.id) || !query.isEmpty) {
                 branch(children, owner: task.id, group: group, depth: depth + 1, all: showAll)
               }
             }
+            // Its subtasks fade with it, because they move too.
+            .animation(.easeOut(duration: 0.15)) {
+              $0.opacity(dragging == .task(task.id) ? 0.4 : 1)
+            }
             // Around the subtasks too, because what lands below a task comes after all of them.
             .overlay(alignment: dropMark?.edge == .bottom ? .bottom : .top) {
               if dropMark?.item == .task(task.id), dropMark?.edge != nil {
-                DropLine(edge: dropMark?.edge, position: $dropLineY).padding(.leading, left)
+                DropLine(edge: dropMark?.edge, note: dragNote, position: $dropLineY).padding(.leading, left)
               }
             }.zIndex(marked(in: task.id) ? 1 : 0)
           }
@@ -375,7 +382,7 @@ extension ProjectDetail {
       .buttonStyle(.plain).contentShape(Rectangle()).onHover { hover(task.id, $0) }
       .overlay {
         if dropMark == DropMark(item: .task(task.id), edge: nil) {
-          DropFrame()
+          DropFrame(note: dragNote)
         } else if active {
           RoundedRectangle(cornerRadius: 10).stroke(project.color.ink).allowsHitTesting(false)
         }

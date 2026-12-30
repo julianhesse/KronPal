@@ -25,6 +25,11 @@ extension Store {
     }
     return false
   }
+  /// Says what else moves with a task in the outline, also when it is folded. Nil without subtasks.
+  func company(of id: UUID) -> String? {
+    let count = descendants(of: id).count
+    return count == 0 ? nil : count == 1 ? "with 1 subtask" : "with \(count) subtasks"
+  }
   /// How many tasks are above this one.
   func depth(of task: WorkItem) -> Int {
     parents(of: task).prefix { $0.groupID == task.groupID }.count
@@ -125,6 +130,12 @@ extension ProjectDetail {
     }
     return .outlineItem
   }
+  /// Shown where the dragged task would land. Not on what the pointer carries, because on the calendar
+  /// its subtasks stay behind.
+  var dragNote: String? {
+    guard case .task(let id) = dragging else { return nil }
+    return store.company(of: id)
+  }
   /// The result of dropping at a height, given as a fraction of the row. Nil when not possible.
   /// The shift is how far the pointer moved sideways since the drag began.
   func mark(over item: OutlineItem?, group: UUID, at fraction: CGFloat, shift: CGFloat)
@@ -219,6 +230,7 @@ extension UTType {
 /// Fills the gap between two rows, where the dragged item will go.
 struct DropLine: View {
   let edge: VerticalEdge?
+  var note: String?
   /// How far the circle sticks out to the left.
   var overhang: CGFloat = 7
   @Binding var position: CGFloat
@@ -228,6 +240,7 @@ struct DropLine: View {
         Circle().fill(KP.canvas).stroke(KP.focus, lineWidth: 3).frame(width: 11, height: 11)
           .offset(x: -overhang)
       }
+      .overlay(alignment: .trailing) { DropNote(text: note).padding(.trailing, 12) }
       // Centered on the boundary, so it looks the same from the row above and the row below.
       .onGeometryChange(for: CGFloat.self) {
         $0.frame(in: .named("outline")).midY
@@ -239,9 +252,26 @@ struct DropLine: View {
 }
 /// Surrounds the task or group the dragged item will go into.
 struct DropFrame: View {
+  var note: String?
   var body: some View {
     RoundedRectangle(cornerRadius: 10).fill(KP.focus.opacity(0.2))
-      .strokeBorder(KP.focus, lineWidth: 2).allowsHitTesting(false)
+      .strokeBorder(KP.focus, lineWidth: 2)
+      // Mostly below the edge, clear of the text in this row and the next.
+      .overlay(alignment: .bottomTrailing) {
+        DropNote(text: note).padding(.trailing, 12).offset(y: DropNote.height * 0.7)
+      }.allowsHitTesting(false)
+  }
+}
+/// Tells at the drop line or frame that subtasks come along.
+private struct DropNote: View {
+  static let height: CGFloat = 18
+  let text: String?
+  var body: some View {
+    if let text {
+      Text(text).font(.system(size: 11, weight: .semibold)).foregroundStyle(.black)
+        .padding(.horizontal, 8).frame(height: Self.height)
+        .background(KP.focus, in: Capsule()).fixedSize()
+    }
   }
 }
 
