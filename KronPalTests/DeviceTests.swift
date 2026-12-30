@@ -557,6 +557,8 @@ import XCTest
     try sync(a, b)
     b.date += 200
     b.store.toggleDone(write)
+    // As after a restart, so the finished countdown does not go on.
+    b.store.finishedTimers = [:]
     b.store.toggleDone(try XCTUnwrap(b.store.task(write.id)))
     b.store.start(try XCTUnwrap(b.store.task(write.id)))
     b.date += 60

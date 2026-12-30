@@ -301,8 +301,7 @@ extension Store {
           $0.done && $0.reminderID == current.reminderID && wanted($0)
         })
     {
-      checkpoint()
-      data.session = nil
+      finishSession()
       lastCompleted = current
     }
     history.forgetCompletion(of: renewed)

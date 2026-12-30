@@ -30,6 +30,12 @@ struct UndoHistory {
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
     static let complete = "Complete"
+    /// The tasks that are open again once this step is undone.
+    var reopened: Set<UUID> {
+      let open = Set(before.filter { $0.item?.done == false }.map(\.id))
+      return Set(after.filter { $0.item?.done == true && open.contains($0.id) }.map(\.id))
+        .union(newEntries.map(\.taskID))
+    }
     var oldTime: [Entry] = []
     var newTime: [Entry] = []
   }
@@ -150,6 +156,7 @@ extension Store {
       restore(\.habitLog, step.oldEntries, from: step.newEntries, except: kept)
       // The step can archive the task in focus, or move it back to where it is archived by now.
       endSession(in: data.archive)
+      reopenTimers(step.reopened)
     }
     forgetCompleted()
     history.redo.append(step)
@@ -173,8 +180,7 @@ extension Store {
     }
     savingTogether {
       if let current, step.checkedOff == current.id {
-        checkpoint()
-        data.session = nil
+        finishSession()
       }
       restore(step.newArchive, from: step.oldArchive)
       restore(step.after, from: step.before)
@@ -299,8 +305,7 @@ extension Store {
     if let current, let slot = slots.first(where: { $0.id == current.id }),
       slot.item == nil || slot.item?.done == true
     {
-      checkpoint()
-      data.session = nil
+      finishSession()
     }
     let ids = Set(slots.map(\.id))
     let old = Dictionary(

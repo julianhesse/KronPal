@@ -102,6 +102,7 @@ extension Store {
   func show(_ next: Journal) {
     history = UndoHistory()
     lastCompleted = nil
+    finishedTimers = [:]
     celebration = nil
     data = next
     if case .project(let id) = screen, project(id) == nil { screen = .overview }

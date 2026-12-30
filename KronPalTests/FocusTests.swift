@@ -138,6 +138,62 @@ import XCTest
     XCTAssertNil(store.next)
   }
 
+  func testReopeningBringsTheTimerBack() throws {
+    var instant = Date(timeIntervalSince1970: 1_798_000_000)
+    let store = Store(clock: AppClock { instant }, service: FakeCalendarService())
+    let task = store.addTask("Write", estimate: 30)
+    let habit = store.addTask("Practice", estimate: 30)
+    store.setRhythm(habit.id, .on(Set(1...7)))
+    func pass(_ minutes: Int) {
+      for _ in 0..<minutes {
+        instant += 60
+        store.tick()
+      }
+    }
+    for item in [task, habit] {
+      store.start(item)
+      store.adjust(5)
+      pass(2)
+      let reopen: [() -> Void] = [
+        { store.undo() },
+        {
+          store.redo()
+          XCTAssertNil(store.current)
+          store.undo()
+        },
+        { store.task(item.id).map(store.toggleDone) },
+      ]
+      for (i, reopen) in reopen.enumerated() {
+        if i != 1 { store.complete() }
+        XCTAssertEqual(store.current == nil, i != 1)
+        pass(1)
+        reopen()
+        XCTAssertEqual(store.current?.id, item.id, "\(item.title) \(i)")
+        XCTAssertTrue(store.running)
+        XCTAssertNil(store.lastCompleted)
+      }
+      // The pass with redo ran for a minute before it was finished again.
+      XCTAssertEqual(store.remaining, 32 * 60, accuracy: 0.1)
+      XCTAssertEqual(store.invested(item.id), 3 * 60, accuracy: 0.1)
+      store.complete()
+    }
+
+    // Much later, it comes back paused.
+    pass(10)
+    try store.toggleDone(XCTUnwrap(store.task(task.id)))
+    XCTAssertEqual(store.current?.id, task.id)
+    XCTAssertFalse(store.running)
+    XCTAssertEqual(store.remaining, 32 * 60, accuracy: 0.1)
+    // It never replaces another timer, but continues once it is started.
+    store.complete()
+    let other = store.addTask("Other")
+    store.start(other)
+    try store.toggleDone(XCTUnwrap(store.task(task.id)))
+    XCTAssertEqual(store.current?.id, other.id)
+    store.start(task)
+    XCTAssertEqual(store.remaining, 32 * 60, accuracy: 0.1)
+  }
+
   func testStepsFollowTheChosenOrderUntilTheTaskIsLeft() throws {
     let store = Store.demo()
     let task = try XCTUnwrap(store.current)

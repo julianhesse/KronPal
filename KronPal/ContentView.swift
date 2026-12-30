@@ -253,6 +253,20 @@ extension Sidebar {
     }
   }
 }
+/// A plain check that gets its circle once the task is done.
+private struct TimerCheck: View {
+  let done: Bool
+  var body: some View {
+    ZStack {
+      Circle().fill(KP.focus).frame(width: 22, height: 22)
+        .scaleEffect(done ? 1 : 0.2).opacity(done ? 1 : 0)
+      Image(systemName: "checkmark").bold().foregroundStyle(done ? .black : .white)
+        .scaleEffect(done ? 0.8 : 1)
+    }.frame(width: 24, height: 24)
+      .animation(KP.motion(.spring(duration: 0.35, bounce: 0.5)), value: done)
+      .burst(KP.focus, on: done ? 1 : 0).contentShape(Rectangle())
+  }
+}
 /// The running timer. Once its task is done, the card stays for a moment to show the tick.
 struct SidebarTimer: View {
   @Environment(Store.self) var store
@@ -309,7 +323,7 @@ struct SidebarTimer: View {
         Button {
           store.complete()
         } label: {
-          DoneMark(done: done, color: KP.focus, size: 20).frame(width: 24, height: 24)
+          TimerCheck(done: done)
         }.help("Complete").accessibilityLabel(done ? "Completed" : "Complete task")
       }.buttonStyle(PressStyle())
       Text(task.title).lineLimit(1)
