@@ -190,8 +190,7 @@ import XCTest
   }
 
   func testFreeEventsLeaveTheirTimeOpen() async throws {
-    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
+    let folder = try temporaryFolder()
     let file = folder.appending(path: "kronpal.sqlite")
     let fake = FakeCalendarService()
     let store = Store(file: file, service: fake)

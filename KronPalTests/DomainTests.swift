@@ -104,8 +104,7 @@ import XCTest
     XCTAssertEqual(Int(round(s.leaveTime(event).timeIntervalSince(s.now) / 60)), 44)
   }
   func testSleepRelaunchAndQuit() throws {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: url) }
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     let a = make(url)
     let t = a.addTask("Write")
     a.start(t)
@@ -235,7 +234,7 @@ import XCTest
   }
 
   func testReminderImportAndRelaunch() async throws {
-    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     let service = FakeCalendarService()
     let open = WorkItem(title: "Open", touched: Date(), reminderID: "open")
     service.reminders = [

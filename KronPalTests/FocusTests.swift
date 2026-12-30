@@ -25,11 +25,10 @@ import XCTest
 
   func testSwitchingBackContinuesTheCountdown() throws {
     var instant = Date(timeIntervalSince1970: 1_798_000_000)
-    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: url) }
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     func open() -> Store {
       Store(
-        clock: AppClock { instant }, file: url.appending(path: "test.sqlite"),
+        clock: AppClock { instant }, file: url,
         service: FakeCalendarService())
     }
     var store = open()

@@ -267,8 +267,7 @@ import XCTest
   }
 
   func testTimeBlocksAreSavedAlsoInOlderFiles() throws {
-    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: folder) }
+    let folder = try temporaryFolder()
     let file = folder.appending(path: "kronpal.sqlite")
     let a = make(file)
     let p = project(a)

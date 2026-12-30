@@ -4,44 +4,12 @@ import XCTest
 
 /// Several devices that exchange changes only when a test says so.
 @MainActor final class DeviceTests: XCTestCase {
-  private final class Device {
-    var date: Date
-    let store: Store
-    let reminders = FakeCalendarService()
-    init(_ file: URL, _ date: Date) {
-      self.date = date
-      var read: () -> Date = { date }
-      store = Store(clock: AppClock { read() }, file: file, service: reminders)
-      read = { [unowned self] in self.date }
-    }
-    var database: Database { store.database! }
-    var rows: Rows { store.data.rows(database.format) }
-  }
   private var folder = URL.temporaryDirectory
   private let start = Date(timeIntervalSince1970: 1_797_930_000)
-  override func setUp() async throws {
-    folder = .temporaryDirectory.appending(path: UUID().uuidString)
-  }
-  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+  override func setUp() async throws { folder = try temporaryFolder() }
 
   private func device(_ name: String, clock offset: Double = 0) -> Device {
     Device(folder.appending(path: "\(name)/kronpal.sqlite"), start + offset)
-  }
-  /// Goes through JSON, as a real transfer would.
-  private func send(_ from: Device, to others: [Device]) throws {
-    let records = try from.database.outgoing()
-    let data = try JSONEncoder().encode(records)
-    for other in others {
-      other.store.receive(try JSONDecoder().decode([Record].self, from: data))
-      XCTAssertNil(other.store.storageError)
-      XCTAssertNil(other.store.errorMessage)
-    }
-    try from.database.markSent(records)
-  }
-  private func sync(_ devices: Device...) throws {
-    for _ in 0..<2 {
-      for device in devices { try send(device, to: devices.filter { $0 !== device }) }
-    }
   }
 
   func testDifferentFieldsAreBothKept() throws {

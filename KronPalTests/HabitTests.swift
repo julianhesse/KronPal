@@ -7,10 +7,7 @@ import XCTest
   private var instant = Calendar.current.date(
     from: DateComponents(year: 2026, month: 12, day: 22, hour: 9))!
   private var folder = URL.temporaryDirectory
-  override func setUp() async throws {
-    folder = .temporaryDirectory.appending(path: UUID().uuidString)
-  }
-  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+  override func setUp() async throws { folder = try temporaryFolder() }
 
   private func make(_ name: String? = nil, calendar: Calendar = .current) -> Store {
     Store(

@@ -81,8 +81,7 @@ import XCTest
   }
 
   func testAwayGapWaitsForAnswer() throws {
-    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
-    defer { try? FileManager.default.removeItem(at: url) }
+    let url = try temporaryFolder().appending(path: "kronpal.sqlite")
     var time = Date(timeIntervalSinceReferenceDate: 800_000_000)
     func make() -> Store {
       Store(clock: AppClock(read: { time }), file: url, service: FakeCalendarService())

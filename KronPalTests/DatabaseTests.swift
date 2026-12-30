@@ -4,11 +4,7 @@ import XCTest
 
 @MainActor final class DatabaseTests: XCTestCase {
   private var folder = URL.temporaryDirectory
-  override func setUp() async throws {
-    folder = .temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-  }
-  override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+  override func setUp() async throws { folder = try temporaryFolder() }
 
   private var file: URL { folder.appending(path: "kronpal.sqlite") }
   private var legacy: URL { folder.appending(path: "journal.json") }
