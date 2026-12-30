@@ -28,16 +28,30 @@ import XCTest
     XCTAssertEqual(store.inbox.split().open.map(\.title), ["Due later", "Anytime"])
     XCTAssertEqual(store.inbox.split().done.map(\.title), ["Planned"])
   }
-  func testDoneTasksComeLastFinishedFirst() {
+  func testDoneTasksAreSortedAsChosen() {
     let (store, _) = make()
     let start = Date(timeIntervalSince1970: 1_000_000)
-    // The times are in another order than the tasks were made. Two of them are not known.
-    for (name, time) in [("A", 20), ("B", nil), ("C", 30), ("D", nil), ("E", 10)] as [(String, Double?)] {
-      store.data.tasks.append(
-        WorkItem(title: name, done: true, completed: time.map(start.addingTimeInterval), touched: start))
+    // Two finish times are not known.
+    let tasks: [(String, Double?, Double)] = [
+      ("Task 10", 20, 5), ("beta", nil, 0), ("Task 9", 30, 0), ("Alpha", nil, 60), ("task 1", 10, 30),
+    ]
+    for (name, time, spent) in tasks {
+      let task = WorkItem(
+        title: name, done: true, completed: time.map(start.addingTimeInterval), touched: start)
+      store.data.tasks.append(task)
+      if spent > 0 { store.data.log.append(Entry(taskID: task.id, day: start, seconds: spent)) }
     }
-    XCTAssertEqual(store.data.tasks.lastFinishedFirst().map(\.title), ["C", "A", "E", "B", "D"])
-    XCTAssertEqual(store.inbox.split().done.map(\.title), ["C", "A", "E", "D", "B"])
+    let expected: [DoneOrder: [String]] = [
+      .latest: ["Task 9", "Task 10", "task 1", "beta", "Alpha"],
+      .earliest: ["task 1", "Task 10", "Task 9", "beta", "Alpha"],
+      .name: ["Alpha", "beta", "task 1", "Task 9", "Task 10"],
+      .time: ["Alpha", "task 1", "Task 10", "beta", "Task 9"],
+    ]
+    XCTAssertEqual(store.data.doneOrder, .latest)
+    for order in DoneOrder.allCases {
+      store.data.doneOrder = order
+      XCTAssertEqual(store.sortedDone(store.data.tasks).map(\.title), expected[order], order.name)
+    }
   }
   func testFilingMovesSubtasksAndCanBeUndone() {
     let (store, project) = make()

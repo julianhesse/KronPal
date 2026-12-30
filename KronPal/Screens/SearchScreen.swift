@@ -18,7 +18,7 @@ struct SearchScreen: View {
     let held = Dictionary(
       linger.held.map { ($0.id, $0.touched) }, uniquingKeysWith: { first, _ in first })
     let open = found.filter { !$0.done || held[$0.id] != nil }
-    let done = found.filter { $0.done && held[$0.id] == nil }.lastFinishedFirst()
+    let done = store.sortedDone(found.filter { $0.done && held[$0.id] == nil })
     let showsDone = doneShown ?? open.isEmpty
     let tags = store.tags
     VStack(alignment: .leading, spacing: 18) {
@@ -70,7 +70,7 @@ struct SearchScreen: View {
               }
             }
             if !done.isEmpty {
-              doneToggle(done.count, isOn: showsDone)
+              DoneLine(count: done.count, isOpen: showsDone) { doneShown = !showsDone }
               if showsDone { ForEach(done) { row($0, at: 0) } }
             }
           }
@@ -121,20 +121,6 @@ struct SearchScreen: View {
     store.renameTag(tag, to: name)
     if isShown { store.search.tag = name }
   }
-  private func doneToggle(_ count: Int, isOn: Bool) -> some View {
-    Button {
-      doneShown = !isOn
-    } label: {
-      HStack(spacing: 8) {
-        Image(systemName: isOn ? "chevron.down" : "chevron.right")
-          .font(.system(size: 11, weight: .semibold)).frame(width: 16)
-        Text("\(count) done").font(.system(size: 13))
-        Spacer(minLength: 0)
-      }.foregroundStyle(KP.secondary).padding(.horizontal, 11).frame(height: 28)
-        .contentShape(Rectangle())
-    }.buttonStyle(.plain).help(isOn ? "Hide done tasks" : "Show done tasks")
-  }
-
   private func row(_ task: WorkItem, at index: Int) -> some View {
     TaskRow(
       task: task, subtitle: linger.detail(task.id) ?? detail(task),

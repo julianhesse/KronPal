@@ -32,13 +32,45 @@ nonisolated enum TaskOrder: String, Codable, CaseIterable {
   }
 }
 
-extension [WorkItem] {
-  /// The task finished last comes first. Those nobody knows the time of keep their order at the end.
-  func lastFinishedFirst() -> [WorkItem] {
-    enumerated().sorted {
-      let (a, b) = ($0.element.completed ?? .distantPast, $1.element.completed ?? .distantPast)
-      return a == b ? $0.offset < $1.offset : a > b
-    }.map(\.element)
+/// How the done tasks are sorted, the same in all lists.
+nonisolated enum DoneOrder: String, Codable, CaseIterable {
+  case latest, earliest, name, time
+
+  var name: String {
+    switch self {
+    case .latest: "Last finished first"
+    case .earliest: "First finished first"
+    case .name: "Name"
+    case .time: "Most time spent"
+    }
+  }
+  var icon: String {
+    switch self {
+    case .latest: "arrow.down"
+    case .earliest: "arrow.up"
+    case .name: "textformat"
+    case .time: "clock"
+    }
+  }
+}
+
+extension Store {
+  /// Sorts done tasks as chosen. Equal ones keep their order, and those nobody knows the finish
+  /// time of come last either way.
+  func sortedDone(_ tasks: [WorkItem]) -> [WorkItem] {
+    func sorted<Key>(by key: (WorkItem) -> Key, _ before: (Key, Key) -> Bool) -> [WorkItem] {
+      tasks.enumerated().map { (index: $0, task: $1, key: key($1)) }.sorted {
+        if before($0.key, $1.key) { return true }
+        return !before($1.key, $0.key) && $0.index < $1.index
+      }.map(\.task)
+    }
+    switch data.doneOrder {
+    case .latest: return sorted(by: { $0.completed ?? .distantPast }, >)
+    case .earliest: return sorted(by: { $0.completed ?? .distantFuture }, <)
+    case .name:
+      return sorted(by: \.title) { $0.localizedStandardCompare($1) == .orderedAscending }
+    case .time: return sorted(by: { invested($0.id) }, >)
+    }
   }
 }
 
@@ -193,6 +225,46 @@ struct SectionTitle: View {
       Text("\(count)").foregroundStyle(KP.secondary)
     }.font(.system(size: 14)).padding(.leading, 11).padding(.top, 12).padding(.bottom, 3)
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+  }
+}
+/// The line the done tasks hide behind. Once they are shown, it also has their order.
+struct DoneLine: View {
+  @Environment(Store.self) private var store
+  let count: Int
+  let isOpen: Bool
+  let toggle: () -> Void
+  var body: some View {
+    HStack(spacing: 8) {
+      Button(action: toggle) {
+        HStack(spacing: 8) {
+          Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold)).frame(width: 16)
+          Text("\(count) done").font(.system(size: 13))
+          Spacer(minLength: 0)
+        }.frame(height: 28).contentShape(Rectangle())
+      }.buttonStyle(.plain).help(isOpen ? "Hide done tasks" : "Show done tasks")
+      if isOpen, count > 1 {
+        Menu {
+          Picker(
+            "Sort done tasks by",
+            selection: Binding(
+              get: { store.data.doneOrder },
+              set: { new in
+                withAnimation(KP.motion(.smooth(duration: 0.3))) { store.data.doneOrder = new }
+              })
+          ) {
+            ForEach(DoneOrder.allCases, id: \.self) {
+              Label($0.name, systemImage: $0.icon).tag($0)
+            }
+          }.pickerStyle(.inline)
+        } label: {
+          Label(store.data.doneOrder.name, systemImage: "arrow.up.arrow.down")
+            .font(.system(size: 13)).labelStyle(.titleAndIcon)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+          .help("Sort done tasks in all lists")
+          .accessibilityLabel("Sort done tasks by " + store.data.doneOrder.name)
+      }
+    }.foregroundStyle(KP.secondary).padding(.horizontal, 11)
   }
 }
 struct OrderMenu: View {

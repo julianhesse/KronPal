@@ -306,6 +306,7 @@ nonisolated struct Journal: Codable, Equatable {
   var autoPip = true
   var inboxOrder = TaskOrder.newest
   var searchOrder = TaskOrder.match
+  var doneOrder = DoneOrder.latest
   var dismissed: Set<Date> = []
   var sync = SyncSettings()
   var assistant = AssistantSettings()

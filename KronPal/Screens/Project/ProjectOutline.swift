@@ -72,15 +72,15 @@ extension ProjectDetail {
     if !folded.insert(id).inserted { folded.remove(id) }
     selected = nil
   }
-  /// Separates the finished tasks, which hide behind one line, last finished first. A search looks
-  /// through all of them.
+  /// Separates the finished tasks, which hide behind one line and have their own order. A search
+  /// looks through all of them.
   func split(_ items: [WorkItem]) -> (done: [WorkItem], rest: [WorkItem]) {
     guard query.isEmpty else { return ([], items) }
     let done = items.filter { task in
       store.settled(task) && lingering.map { store.contains($0.id, in: task.id) } != true
     }
     let ids = Set(done.map(\.id))
-    return (done.lastFinishedFirst(), items.filter { !ids.contains($0.id) })
+    return (store.sortedDone(done), items.filter { !ids.contains($0.id) })
   }
   /// Whether a task is among the finished ones, which are sorted and cannot be moved by hand.
   func isFiled(_ task: WorkItem) -> Bool { !split([task]).done.isEmpty }
@@ -273,19 +273,10 @@ extension ProjectDetail {
     return store.contains(id, in: root)
   }
   func doneRow(_ owner: UUID, count: Int) -> some View {
-    let open = doneShown.contains(owner)
-    return Button {
+    DoneLine(count: count, isOpen: doneShown.contains(owner)) {
       if !doneShown.insert(owner).inserted { doneShown.remove(owner) }
       selected = nil
-    } label: {
-      HStack(spacing: 8) {
-        Image(systemName: open ? "chevron.down" : "chevron.right")
-          .font(.system(size: 11, weight: .semibold)).frame(width: 16)
-        Text("\(count) done").font(.system(size: 13))
-        Spacer(minLength: 0)
-      }.foregroundStyle(KP.secondary).padding(.horizontal, 11).frame(height: 28)
-        .contentShape(Rectangle())
-    }.buttonStyle(.plain).help(open ? "Hide done tasks" : "Show done tasks")
+    }
   }
   func branch(_ items: [WorkItem], owner: UUID, group: UUID, depth: Int, all: Bool) -> AnyView {
     let left = OutlineInset.left(depth)

@@ -100,6 +100,7 @@ import XCTest
     journal.notifyDeadlines = false
     journal.inboxOrder = .deadline
     journal.searchOrder = .project
+    journal.doneOrder = .name
     let format = DateFormat(.current)
     for delay in [nil, 300] {
       journal.alarmRepeat = delay
@@ -115,6 +116,7 @@ import XCTest
     journal.sync.colors = ["home": .red]
     journal.inboxOrder = .newest
     journal.searchOrder = .match
+    journal.doneOrder = .latest
     XCTAssertEqual(try read(json(journal)), journal)
 
     var old = try json(journal)
