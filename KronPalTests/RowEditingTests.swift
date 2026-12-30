@@ -13,6 +13,8 @@ import XCTest
       store.detailEditors[UUID()] = { [weak self] in self?.endDetails() }
     }
     var visibleRows: [UUID] { store.data.tasks.map(\.id) }
+    var lastingRows: [UUID] { visibleRows.filter { $0 != leaving } }
+    var leaving: UUID?
     func add(below task: WorkItem) { begin(store.beginDraft(in: nil)) }
     func nest(_ task: WorkItem, out: Bool) {}
   }
@@ -119,6 +121,16 @@ import XCTest
     rows.removeWithKey(a)
     XCTAssertNil(rows.selected)
     XCTAssertTrue(store.data.tasks.isEmpty)
+  }
+  func testDeletingWithAKeySkipsATaskThatIsAboutToLeave() {
+    let store = Store(service: FakeCalendarService())
+    let tasks = ["A", "B", "C"].map { store.addTask($0) }
+    let rows = Rows(store)
+    rows.leaving = tasks[1].id
+    rows.removeWithKey(tasks[0])
+    XCTAssertEqual(rows.selected, tasks[2].id)
+    rows.removeWithKey(tasks[2])
+    XCTAssertNil(rows.selected)
   }
   func testDeletingWhileTypingSelectsTheNextTask() throws {
     let store = Store(service: FakeCalendarService())

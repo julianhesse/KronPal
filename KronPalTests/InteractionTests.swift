@@ -1136,6 +1136,37 @@
       await pressCommandD()
       XCTAssertNil(store.task(newer.id))
     }
+    func testCommandDInTheInboxSkipsATaskJustTickedOff() async throws {
+      store = Store(service: FakeCalendarService())
+      for title in ["C", "B", "A"] { store.addTask(title) }
+      await show(InboxScreen())
+      await settle(0.5)
+      await click(52, 155)
+      XCTAssertEqual(store.data.tasks.filter(\.done).map(\.title), ["B"])
+      await click(300, 118)
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.map(\.title), ["C", "B"])
+      await settle(1.8)
+      await pressCommandD()
+      XCTAssertEqual(store.data.tasks.map(\.title), ["B"], "C was selected and still is")
+    }
+    func testHoldingCommandDDeletesOneTask() async throws {
+      let project = await openProject()
+      store.addTask("C", projectID: project)
+      await settle()
+      await click(200, 233)
+      // Through the queue of the app, so that the current event is the one of the shortcut.
+      for isRepeat in [false, true, true] {
+        NSApp.postEvent(
+          NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: isRepeat,
+            keyCode: 2)!, atStart: false)
+        await settle()
+      }
+      XCTAssertEqual(outline(project), ["B", "C"])
+    }
     func testLinksInNotes() async throws {
       let project = await openProject()
       store.setNotes(
