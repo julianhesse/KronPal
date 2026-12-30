@@ -9,33 +9,33 @@ struct UndoHistory {
     /// Nil when the task did not exist.
     let item: WorkItem?
   }
+  /// What a step replaced, and with what.
+  struct Change<Value> {
+    var old: Value
+    var new: Value
+    var reversed: Self { .init(old: new, new: old) }
+  }
   struct Step {
     let name: String
-    var before: [Slot] = []
-    var after: [Slot] = []
+    var tasks = Change<[Slot]>(old: [], new: [])
     /// Time blocks that changed. Their order means nothing.
-    var oldBlocks: [TimeBlock] = []
-    var newBlocks: [TimeBlock] = []
-    var oldHabits: [Habit] = []
-    var newHabits: [Habit] = []
-    var oldEntries: [HabitEntry] = []
-    var newEntries: [HabitEntry] = []
+    var blocks = Change<[TimeBlock]>(old: [], new: [])
+    var habits = Change<[Habit]>(old: [], new: [])
+    var entries = Change<[HabitEntry]>(old: [], new: [])
+    /// When projects and groups were archived, only those that changed.
+    var archive = Change<[UUID: Date]>(old: [:], new: [:])
+    var time = Change<[Entry]>(old: [], new: [])
     /// A change in Apple Calendar. Such a step has nothing else.
     var event: EventChange?
-    /// When projects and groups were archived, only those that changed.
-    var oldArchive: [UUID: Date] = [:]
-    var newArchive: [UUID: Date] = [:]
     /// Steps change either time, an event or everything else.
-    var isTime: Bool { !oldTime.isEmpty || !newTime.isEmpty }
+    var isTime: Bool { !time.old.isEmpty || !time.new.isEmpty }
     /// The habit this step checked off. Editing its last day adds an entry as well.
-    var checkedOff: UUID? { name == Self.complete ? newEntries.first?.taskID : nil }
+    var checkedOff: UUID? { name == Self.complete ? entries.new.first?.taskID : nil }
     static let complete = "Complete"
     /// Everything it could tick off or reopen.
     var taskIDs: Set<UUID> {
-      Set((before + after).map(\.id)).union((oldEntries + newEntries).map(\.taskID))
+      Set((tasks.old + tasks.new).map(\.id)).union((entries.old + entries.new).map(\.taskID))
     }
-    var oldTime: [Entry] = []
-    var newTime: [Entry] = []
   }
   var undo: [Step] = []
   var redo: [Step] = []
@@ -52,11 +52,11 @@ struct UndoHistory {
       return Slot(id: slot.id, index: slot.index, item: item)
     }
     func open(_ step: Step) -> Step? {
-      guard step.before.contains(where: { ids.contains($0.id) }) else { return step }
+      guard step.tasks.old.contains(where: { ids.contains($0.id) }) else { return step }
       // Nothing is left of a step that only completed it.
-      if step.name == Step.complete, ids.isSuperset(of: step.before.map(\.id)) { return nil }
+      if step.name == Step.complete, ids.isSuperset(of: step.tasks.old.map(\.id)) { return nil }
       var copy = step
-      (copy.before, copy.after) = (step.before.map(open), step.after.map(open))
+      copy.tasks = Change(old: step.tasks.old.map(open), new: step.tasks.new.map(open))
       return copy
     }
     undo = undo.compactMap(open)
@@ -65,7 +65,7 @@ struct UndoHistory {
   mutating func forgetTime(_ ids: Set<UUID>) {
     guard !ids.isEmpty else { return }
     func isGone(_ step: Step) -> Bool {
-      (step.oldTime + step.newTime).contains { ids.contains($0.id) }
+      (step.time.old + step.time.new).contains { ids.contains($0.id) }
     }
     undo.removeAll(where: isGone)
     redo.removeAll(where: isGone)
@@ -82,40 +82,35 @@ extension Store {
   @discardableResult func undoable<T>(_ name: String, _ change: () -> T) -> T {
     guard !history.recording else { return change() }
     history.recording = true
-    let before = withoutDraft(data)
-    let (old, oldBlocks) = (before.tasks, before.blocks)
-    let (oldHabits, oldEntries) = (before.habits, before.habitLog)
-    let oldArchive = before.archiveDates
+    let old = withoutDraft(data)
     let result = savingTogether(change)
     history.recording = false
-    let after = withoutDraft(data)
-    let (new, blocks, habits, entries) = (after.tasks, after.blocks, after.habits, after.habitLog)
-    let archive = after.archiveDates
-    func map(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
+    let new = withoutDraft(data)
+    func slots(_ tasks: [WorkItem]) -> [UUID: UndoHistory.Slot] {
       Dictionary(
         firstWins: tasks.enumerated().map {
           ($0.element.id, .init(id: $0.element.id, index: $0.offset, item: $0.element))
         })
     }
-    let (from, to) = (map(old), map(new))
+    let (from, to) = (slots(old.tasks), slots(new.tasks))
     let changed = Set(from.keys).union(to.keys).filter { from[$0]?.item != to[$0]?.item }
+    let (oldArchive, archive) = (old.archiveDates, new.archiveDates)
     guard
-      !changed.isEmpty || oldBlocks != blocks || oldHabits != habits || oldEntries != entries
-        || oldArchive != archive
+      !changed.isEmpty || old.blocks != new.blocks || old.habits != new.habits
+        || old.habitLog != new.habitLog || oldArchive != archive
     else { return result }
     let none = { UndoHistory.Slot(id: $0, index: 0, item: nil) }
     record(
       .init(
-        name: name, before: changed.map { from[$0] ?? none($0) },
-        after: changed.map { to[$0] ?? none($0) },
-        oldBlocks: Self.missing(oldBlocks, in: blocks),
-        newBlocks: Self.missing(blocks, in: oldBlocks),
-        oldHabits: Self.missing(oldHabits, in: habits),
-        newHabits: Self.missing(habits, in: oldHabits),
-        oldEntries: Self.missing(oldEntries, in: entries),
-        newEntries: Self.missing(entries, in: oldEntries),
-        oldArchive: oldArchive.filter { archive[$0.key] != $0.value },
-        newArchive: archive.filter { oldArchive[$0.key] != $0.value }))
+        name: name,
+        tasks: .init(
+          old: changed.map { from[$0] ?? none($0) }, new: changed.map { to[$0] ?? none($0) }),
+        blocks: Self.difference(old.blocks, new.blocks),
+        habits: Self.difference(old.habits, new.habits),
+        entries: Self.difference(old.habitLog, new.habitLog),
+        archive: .init(
+          old: oldArchive.filter { archive[$0.key] != $0.value },
+          new: archive.filter { oldArchive[$0.key] != $0.value })))
     return result
   }
   func record(_ step: UndoHistory.Step) {
@@ -130,62 +125,49 @@ extension Store {
       seriesUndo = change
       return
     }
-    guard var step = history.undo.popLast() else { return }
+    step(from: \.undo, to: \.redo, undoing: true)
+  }
+  func redo() {
+    finishDetails()
+    step(from: \.redo, to: \.undo, undoing: false)
+  }
+  /// Takes the last step of one list back, or makes it again, and moves it to the other list.
+  private func step(
+    from: WritableKeyPath<UndoHistory, [UndoHistory.Step]>,
+    to: WritableKeyPath<UndoHistory, [UndoHistory.Step]>, undoing: Bool
+  ) {
+    guard var step = history[keyPath: from].popLast() else { return }
     if let event = step.event {
-      switch swap(event, undoing: true) {
+      switch swap(event, undoing: undoing) {
       case .done(let now):
         step.event = now
-        history.redo.append(step)
-      case .failed: history.undo.append(step)
+        history[keyPath: to].append(step)
+      case .failed: history[keyPath: from].append(step)
       case .impossible: break
       }
       return
     }
+    func directed<T>(_ change: UndoHistory.Change<T>) -> UndoHistory.Change<T> {
+      undoing ? change.reversed : change
+    }
     if step.isTime {
-      if replaceTime(step.newTime, with: step.oldTime) { history.redo.append(step) }
+      let time = directed(step.time)
+      if replaceTime(time.old, with: time.new) { history[keyPath: to].append(step) }
       return
     }
     followingTicks(of: step.taskIDs) {
-      restore(step.oldArchive, from: step.newArchive)
-      restore(step.before, from: step.after)
-      restore(step.oldBlocks, from: step.newBlocks)
-      let kept = kept(step.before)
-      restore(\.habits, step.oldHabits, from: step.newHabits, except: kept)
-      restore(\.habitLog, step.oldEntries, from: step.newEntries, except: kept)
+      restore(directed(step.archive))
+      let tasks = directed(step.tasks)
+      restore(tasks)
+      restore(directed(step.blocks))
+      let kept = kept(tasks.new)
+      restore(\.habits, directed(step.habits), except: kept)
+      restore(\.habitLog, directed(step.entries), except: kept)
       // The step can archive the task in focus, or move it back to where it is archived by now.
       endSession(in: data.archive)
     }
     forgetCompleted()
-    history.redo.append(step)
-  }
-  func redo() {
-    finishDetails()
-    guard var step = history.redo.popLast() else { return }
-    if let event = step.event {
-      switch swap(event, undoing: false) {
-      case .done(let now):
-        step.event = now
-        history.undo.append(step)
-      case .failed: history.redo.append(step)
-      case .impossible: break
-      }
-      return
-    }
-    if step.isTime {
-      if replaceTime(step.oldTime, with: step.newTime) { history.undo.append(step) }
-      return
-    }
-    followingTicks(of: step.taskIDs) {
-      restore(step.newArchive, from: step.oldArchive)
-      restore(step.after, from: step.before)
-      restore(step.newBlocks, from: step.oldBlocks)
-      let kept = kept(step.after)
-      restore(\.habits, step.newHabits, from: step.oldHabits, except: kept)
-      restore(\.habitLog, step.newEntries, from: step.oldEntries, except: kept)
-      endSession(in: data.archive)
-    }
-    forgetCompleted()
-    history.undo.append(step)
+    history[keyPath: to].append(step)
   }
 
   /// The timer ends when its task is ticked off again, and comes back when the task is reopened.
@@ -205,19 +187,21 @@ extension Store {
   func forgetCompleted() {
     if let last = lastCompleted, task(last.id).map(ticked) != true { lastCompleted = nil }
   }
-  private static func missing<T: Hashable>(_ all: [T], in others: [T]) -> [T] {
+  private static func difference<T: Hashable>(_ old: [T], _ new: [T]) -> UndoHistory.Change<[T]> {
     // Most changes only touch tasks, and there can be years of entries.
-    all == others ? [] : Array(Set(all).subtracting(others))
+    guard old != new else { return .init(old: [], new: []) }
+    return .init(old: Array(Set(old).subtracting(new)), new: Array(Set(new).subtracting(old)))
   }
   /// Tasks this step would have removed, but which were edited elsewhere since.
   private func kept(_ target: [UndoHistory.Slot]) -> Set<UUID> {
     Set(target.filter { $0.item == nil && task($0.id) != nil }.map(\.id))
   }
   private func restore<T: HabitPart>(
-    _ list: WritableKeyPath<Journal, [T]>, _ target: [T], from replaced: [T],
+    _ list: WritableKeyPath<Journal, [T]>, _ change: UndoHistory.Change<[T]>,
     except kept: Set<UUID>
   ) {
-    let replaced = replaced.filter { !kept.contains($0.taskID) }
+    let target = change.new
+    let replaced = change.old.filter { !kept.contains($0.taskID) }
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ items: [T]) -> [UUID: T] {
       Dictionary(firstWins: items.map { ($0.id, $0) })
@@ -229,7 +213,8 @@ extension Store {
       data[keyPath: list].filter { !ids.contains($0.id) }
       + target.filter { ids.contains($0.id) && task($0.taskID) != nil }
   }
-  private func restore(_ target: [UUID: Date], from replaced: [UUID: Date]) {
+  private func restore(_ change: UndoHistory.Change<[UUID: Date]>) {
+    let (target, replaced) = (change.new, change.old)
     guard !target.isEmpty || !replaced.isEmpty else { return }
     let now = data.archiveDates
     // Changed elsewhere since, which wins over an older edit.
@@ -237,7 +222,8 @@ extension Store {
       data.setArchived(id, target[id])
     }
   }
-  private func restore(_ target: [TimeBlock], from replaced: [TimeBlock]) {
+  private func restore(_ change: UndoHistory.Change<[TimeBlock]>) {
+    let (target, replaced) = (change.new, change.old)
     guard !target.isEmpty || !replaced.isEmpty else { return }
     func byID(_ blocks: [TimeBlock]) -> [UUID: TimeBlock] {
       Dictionary(firstWins: blocks.map { ($0.id, $0) })
@@ -283,7 +269,8 @@ extension Store {
       || (now.notes, now.tags, now.important) != (made.notes, made.tags, made.important)
       || !isSynced && (now.title, now.deadline) != (made.title, made.deadline)
   }
-  private func restore(_ target: [UndoHistory.Slot], from replaced: [UndoHistory.Slot]) {
+  private func restore(_ change: UndoHistory.Change<[UndoHistory.Slot]>) {
+    let (target, replaced) = (change.new, change.old)
     let edited = Dictionary(firstWins: replaced.map { ($0.id, $0.item) })
     // Bring back only what the action changed, unless it was synced or edited again since.
     let slots = target.compactMap { slot -> UndoHistory.Slot? in

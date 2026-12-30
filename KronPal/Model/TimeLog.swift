@@ -241,7 +241,7 @@ extension Store {
     if let old = data.log.first(where: { $0.id == id }) { changeTime("Delete Time", [old], []) }
   }
   private func changeTime(_ name: String, _ old: [Entry], _ new: [Entry]) {
-    if replaceTime(old, with: new) { record(.init(name: name, oldTime: old, newTime: new)) }
+    if replaceTime(old, with: new) { record(.init(name: name, time: .init(old: old, new: new))) }
   }
   /// Also corrects the countdown the time belongs to. False if the time was changed elsewhere since,
   /// which wins.

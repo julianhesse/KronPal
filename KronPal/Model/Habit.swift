@@ -295,7 +295,7 @@ extension Store {
     finishDetails()
     let entry = HabitEntry(taskID: item.id, day: Day(today, in: calendar))
     // Right after checking it off, its time and subtasks come back as well.
-    if let step = history.undo.last, step.checkedOff == item.id, step.newEntries.contains(entry) {
+    if let step = history.undo.last, step.checkedOff == item.id, step.entries.new.contains(entry) {
       return undo()
     }
     undoable("Reopen") {
