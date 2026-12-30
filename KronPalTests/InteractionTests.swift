@@ -563,6 +563,83 @@
       XCTAssertNotNil(popover)
       XCTAssertNil(store.revealed)
     }
+    func testResizingATimeBlockRightAfterSelectingIt() async throws {
+      let project = store.data.projects[2]
+      // Friday, 11:00 to 13:00. 11:00 is at y 364, one hour is 64 points.
+      let start = store.day(3).addingTimeInterval(11 * 3600)
+      let id = store.reserve(project.id, start: start).id
+      store.updateBlock(id) { $0.duration = 120 }
+      await settle()
+      await click(600, 440)
+      XCTAssertNotNil(popover)
+      await drag(CGPoint(x: 600, y: 488), CGPoint(x: 600, y: 552), name: "block-stretch")
+      XCTAssertEqual(store.block(id)?.start, start)
+      XCTAssertEqual(store.block(id)?.duration, 180, "bottom, popover open")
+      await drag(CGPoint(x: 600, y: 367), CGPoint(x: 600, y: 303), name: "block-stretch-top")
+      XCTAssertEqual(store.block(id)?.start, start.addingTimeInterval(-3600))
+      XCTAssertEqual(store.block(id)?.duration, 240, "top, popover closed")
+      await click(600, 440)
+      XCTAssertNotNil(popover)
+      await drag(CGPoint(x: 600, y: 303), CGPoint(x: 600, y: 367), name: "block-shrink-top")
+      XCTAssertEqual(store.block(id)?.start, start)
+      XCTAssertEqual(store.block(id)?.duration, 180, "top, popover open")
+    }
+    func testPressesNextToAnOpenTimeBlockLeaveItAlone() async throws {
+      let project = store.data.projects[2]
+      let start = store.day(3).addingTimeInterval(11 * 3600)
+      let id = store.reserve(project.id, start: start, length: 120).id
+      let task = store.addTask("Inside", estimate: 60, start: start.addingTimeInterval(3600))
+      await settle()
+      let block = try XCTUnwrap(store.block(id))
+      // On the task in front, right at the edge that both share, and far away on an empty day.
+      for from in [CGPoint(x: 600, y: 488), CGPoint(x: 719, y: 700)] {
+        await click(600, 385)
+        XCTAssertNotNil(popover)
+        await drag(from, CGPoint(x: from.x, y: from.y + 64), name: "block-beside")
+        XCTAssertNil(popover)
+        XCTAssertEqual(store.block(id), block)
+        XCTAssertEqual(store.task(task.id)?.start, task.start)
+        XCTAssertEqual(store.task(task.id)?.minutes, 60)
+        await settle(0.4)
+      }
+    }
+    func testDraggingCreatesTimeForAProject() async throws {
+      await showCalendar()
+      let (blocks, tasks) = (store.data.blocks.count, store.data.tasks.count)
+      // Friday, 10:30 to 12:00, for the only project.
+      store.data.projects.removeAll { $0.id != store.data.projects[2].id }
+      let project = store.data.projects[0]
+      await settle()
+      await drag(CGPoint(x: 600, y: 370), CGPoint(x: 600, y: 458), name: "project-drag")
+      image("project-task")
+      try await clickPopover(165, 40)
+      image("project-new")
+      // The project is still known after dragging it as an event.
+      store.data.projects.append(Project(name: "Other", color: .blue))
+      try await clickPopover(115, 40)
+      await drag(CGPoint(x: 600, y: 456), CGPoint(x: 600, y: 488), name: "project-as-event")
+      await settle(0.5)
+      await drag(CGPoint(x: 600, y: 488), CGPoint(x: 600, y: 456), name: "project-as-event-back")
+      await settle(0.5)
+      try await clickPopover(165, 40)
+      XCTAssertEqual(store.data.blocks.count, blocks, "Not saved yet")
+      // Its popover has no text field, and the new time can still be stretched to 12:30.
+      await drag(CGPoint(x: 600, y: 456), CGPoint(x: 600, y: 488), name: "project-stretch")
+      await settle(0.5)
+      XCTAssertNotNil(popover, "Goes on editing")
+      XCTAssertEqual(store.data.blocks.count, blocks)
+      await type("\r")
+      XCTAssertNil(popover)
+      XCTAssertEqual(store.data.tasks.count, tasks)
+      let block = try XCTUnwrap(store.data.blocks.last)
+      XCTAssertEqual(store.data.blocks.count, blocks + 1)
+      XCTAssertEqual(block.projectID, project.id)
+      XCTAssertEqual(block.start, store.day(3).addingTimeInterval(10.5 * 3600))
+      XCTAssertEqual(block.duration, 120)
+      // It stays selected.
+      await drag(CGPoint(x: 600, y: 488), CGPoint(x: 600, y: 552), name: "project-stretch-again")
+      XCTAssertEqual(store.block(block.id)?.duration, 180)
+    }
     func testEventAndSidePanelOpenPopovers() async {
       await click(230, 390)
       image("event")
