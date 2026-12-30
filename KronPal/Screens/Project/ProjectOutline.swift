@@ -2,9 +2,11 @@ import SwiftUI
 
 extension ProjectDetail {
   /// Rows in the order they are shown, for keyboard selection.
-  var visibleRows: [UUID] {
+  var visibleRows: [UUID] { rows(lingering: true) }
+  var lastingRows: [UUID] { rows(lingering: false) }
+  private func rows(lingering: Bool) -> [UUID] {
     func walk(_ items: [WorkItem], in owner: UUID, _ all: Bool) -> [UUID] {
-      let (done, rest) = split(items)
+      let (done, rest) = split(items, lingering: lingering)
       return (shown(done, of: owner) + rest).flatMap { task -> [UUID] in
         let show = all || store.finds(SearchWords(query), in: task)
         guard show || matches(task) else { return [] }
@@ -79,8 +81,12 @@ extension ProjectDetail {
     selected = nil
   }
   /// Separates the finished tasks, which hide behind one line. A search looks through all of them.
-  func split(_ items: [WorkItem]) -> (done: [WorkItem], rest: [WorkItem]) {
+  /// One just ticked off only counts as finished without `lingering`.
+  func split(_ items: [WorkItem], lingering keeps: Bool = true)
+    -> (done: [WorkItem], rest: [WorkItem])
+  {
     guard query.isEmpty else { return ([], items) }
+    let lingering = keeps ? lingering : nil
     let done = items.filter { task in
       store.settled(task) && lingering.map { store.contains($0.id, in: task.id) } != true
     }

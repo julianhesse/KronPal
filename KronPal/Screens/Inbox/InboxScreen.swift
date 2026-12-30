@@ -14,7 +14,7 @@ struct InboxScreen: View, RowEditing {
 
   var body: some View {
     let inbox = store.inbox
-    let (lines, done) = content(inbox)
+    let (lines, done) = content(inbox, held: linger.held)
     VStack(spacing: 24) {
       header(inbox)
       if lines.isEmpty && done.isEmpty {
@@ -53,7 +53,7 @@ struct InboxScreen: View, RowEditing {
         guard editor.draft == nil, inline?.draft == nil,
           let task = store.task(inline?.id ?? selected), visibleRows.contains(task.id)
         else { return }
-        remove(task)
+        removeWithKey(task)
       }
       #if os(macOS)
         .background(
@@ -61,16 +61,20 @@ struct InboxScreen: View, RowEditing {
       #endif
   }
 
-  var visibleRows: [UUID] {
+  var visibleRows: [UUID] { rows(held: linger.held) }
+  var lastingRows: [UUID] { rows(held: []) }
+  private func rows(held: [DoneLinger.Held]) -> [UUID] {
     let inbox = store.inbox
-    let (lines, done) = content(inbox)
+    let (lines, done) = content(inbox, held: held)
     let open = lines.compactMap { if case .task(let task) = $0 { task } else { nil } }
     return (open + (doneShown ? done : [])).flatMap { inbox.rows(of: $0).map(\.item.id) }
   }
   /// The lines to show, and the finished tasks for the end of the list.
-  private func content(_ inbox: Inbox) -> (lines: [ListLine], done: [WorkItem]) {
+  private func content(_ inbox: Inbox, held: [DoneLinger.Held])
+    -> (lines: [ListLine], done: [WorkItem])
+  {
     // One just ticked off keeps its place for a moment, also when it was the last open subtask.
-    let held = Dictionary(firstWins: linger.held.map { ($0.id, $0.touched) })
+    let held = Dictionary(firstWins: held.map { ($0.id, $0.touched) })
     let (rows, done) = inbox.split(keeping: Set(held.keys))
     // Where a new task belongs is only known once it is finished. Until then it is on top.
     let new = rows.filter { $0.id == store.draftID }

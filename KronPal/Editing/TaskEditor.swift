@@ -148,9 +148,15 @@ extension View {
       }
   }
   /// Command-D deletes the task that is selected. An open popover has its own button for that.
+  /// Lists select the next task afterwards, so holding the keys must not delete that one too.
   func deletesTask(_ delete: @escaping () -> Void) -> some View {
     background {
-      Button("Delete task", action: delete).keyboardShortcut("d").opacity(0)
+      Button("Delete task") {
+        #if os(macOS)
+          if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+        #endif
+        delete()
+      }.keyboardShortcut("d").opacity(0)
         .allowsHitTesting(false).accessibilityHidden(true)
     }
   }
