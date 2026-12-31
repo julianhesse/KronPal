@@ -56,6 +56,46 @@ import XCTest
     store.data.tasks = []
     XCTAssertTrue(open().data.tasks.isEmpty)
   }
+  func testLegacyImportRejectsRepeatedIDsBeforeReplacingAnything() throws {
+    let store = open()
+    store.addTask("Keep")
+    var journal = full()
+    journal.notes = [Note(text: "Note")]
+    journal.log = [Entry(taskID: UUID(), day: store.today, seconds: 60)]
+    let duplicates: [(inout Journal) -> Void] = [
+      { $0.projects.append($0.projects[0]) }, { $0.tasks.append($0.tasks[0]) },
+      { $0.notes.append($0.notes[0]) }, { $0.events.append($0.events[0]) },
+      { $0.blocks.append($0.blocks[0]) }, { $0.log.append($0.log[0]) },
+      { $0.projects[1].groups.append($0.projects[0].groups[0]) },
+    ]
+    for duplicate in duplicates {
+      var copy = journal
+      duplicate(&copy)
+      try JSONEncoder().encode(copy).write(to: legacy)
+      XCTAssertThrowsError(try store.importFile(legacy)) {
+        XCTAssertTrue($0.localizedDescription.contains("used twice"))
+      }
+    }
+    XCTAssertTrue(store.backups.isEmpty)
+    XCTAssertEqual(open().data.tasks.map(\.title), ["Keep"])
+  }
+  func testAutomaticConversionKeepsBothRecordsWithTheSameID() throws {
+    var journal = full()
+    journal.tasks.append(journal.tasks[0])
+    let group = journal.projects[0].groups[0]
+    journal.projects[1].groups.append(group)
+    journal.tasks.append(WorkItem(title: "Second", projectID: journal.projects[1].id,
+      groupID: group.id, touched: Date()))
+    try JSONEncoder().encode(journal).write(to: legacy)
+    XCTAssertNil(open().storageError)
+    let copy = open().data
+    XCTAssertEqual(Set(copy.tasks.map(\.id)).count, journal.tasks.count)
+    let groups = copy.projects.flatMap(\.groups)
+    XCTAssertEqual(Set(groups.map(\.id)).count, journal.projects.flatMap(\.groups).count)
+    let second = try XCTUnwrap(copy.tasks.first { $0.title == "Second" })
+    XCTAssertNotEqual(second.groupID, group.id)
+    XCTAssertEqual(second.groupID, copy.projects[1].groups.last?.id)
+  }
   func testOddOldFilesAreConverted() throws {
     var journal = full()
     journal.tasks[5].duration = 0

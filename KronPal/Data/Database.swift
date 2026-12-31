@@ -113,7 +113,8 @@ final class Database {
     let draft = url.appendingPathExtension("new")
     func clean() { for end in ["", "-wal", "-shm"] { try? files.removeItem(atPath: draft.path + end) } }
     clean()
-    let original = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: legacy))
+    var original = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: legacy))
+    try original.checkLegacyIDs(converting: true)
     let journal = original.cleaned(DateFormat(calendar))
     guard journal.projects.count == original.projects.count,
       journal.tasks.count == original.tasks.count, journal.notes.count == original.notes.count,
