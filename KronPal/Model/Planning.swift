@@ -111,16 +111,13 @@ extension Store {
     agendaCache = result
     return result
   }
-  var upcoming: [AgendaItem] {
-    let focused = data.session?.taskID
-    let cutoff = minute
-    return agenda.filter { item in
-      guard item.start > cutoff else { return false }
-      switch item {
-      case .task(let t): return !t.done && t.id != focused && t.id != draftID
-      case .event(let e): return !e.allDay && e.kind == .event
-      case .block(let b, _): return !openTasks(in: b).isEmpty
-      }
+  var upcoming: [AgendaItem] { agenda.filter(isUpcoming) }
+  private func isUpcoming(_ item: AgendaItem) -> Bool {
+    guard item.start > minute else { return false }
+    switch item {
+    case .task(let t): return !t.done && t.id != data.session?.taskID && t.id != draftID
+    case .event(let e): return !e.allDay && e.kind == .event
+    case .block(let b, _): return !openTasks(in: b).isEmpty
     }
   }
   var stillOpen: [WorkItem] { openTasks(in: agenda) }
@@ -146,27 +143,36 @@ extension Store {
       }
     }
   }
+  /// Focus already shows the steps of the current task.
+  private func outsideFocus(_ item: AgendaItem) -> Bool {
+    guard case .task(let task) = item, let focused = current else { return true }
+    if let parent = task.parentID, contains(parent, in: focused.id) { return false }
+    if let parent = focused.parentID, contains(parent, in: task.id) { return false }
+    return true
+  }
+  /// Today's late tasks and running blocks, with tasks first at the same time.
+  private func dueItems(in items: [AgendaItem]) -> [AgendaItem] {
+    let late = openTasks(in: items, from: today).map(AgendaItem.task)
+    let cutoff = minute
+    let running = items.prefix { $0.start <= cutoff }.filter { item in
+      guard case .block(let block, _) = item else { return false }
+      return block.end > cutoff && !openTasks(in: block).isEmpty
+    }
+    return running.isEmpty ? late : (late + running).sorted { $0.start < $1.start }
+  }
+  var alarmItems: [AgendaItem] {
+    let items = agenda(on: today)
+    // An imported start can fall between the minute mark and the current second.
+    let started = items.prefix { $0.start <= now }.filter(isUpcoming)
+    return (dueItems(in: items) + started).filter(outsideFocus)
+  }
   /// What to do next: an event you have to leave for, then what is late today, then the plan.
   var nextItems: [AgendaItem] {
-    let focused = current
     let soon = eventSoon.map(AgendaItem.event)
-    let late = openTasks(in: agenda(on: today), from: today).map(AgendaItem.task)
-    let cutoff = minute
-    // Time set aside that is running now, as long as something is left to do in it.
-    let running = agenda(on: today).filter { item in
-      guard case .block(let block, _) = item else { return false }
-      return block.start <= cutoff && block.end > cutoff && !openTasks(in: block).isEmpty
+    let due = dueItems(in: agenda(on: today))
+    return [soon].compactMap { $0 } + (due + upcoming).filter {
+      $0.id != soon?.id && outsideFocus($0)
     }
-    let due = running.isEmpty ? late : (late + running).sorted { $0.start < $1.start }
-    let rest = (due + upcoming).filter { item in
-      guard case .task(let task) = item else { return item.id != soon?.id }
-      guard let focused else { return true }
-      // Focus already shows the steps of the current task.
-      if let parent = task.parentID, contains(parent, in: focused.id) { return false }
-      if let parent = focused.parentID, contains(parent, in: task.id) { return false }
-      return true
-    }
-    return [soon].compactMap { $0 } + rest
   }
   var next: AgendaItem? { nextItems.first }
   /// The task that can be started now, nil when an event comes first.

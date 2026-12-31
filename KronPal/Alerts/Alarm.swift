@@ -34,7 +34,7 @@ extension Store {
   /// Everything there is an alarm for right now, answered or not.
   private var dueAlarms: [Alarm] {
     guard data.alarms, awaySince == nil else { return [] }
-    var due = nextItems.compactMap { item -> Alarm? in
+    var due = alarmItems.compactMap { item -> Alarm? in
       guard item.start <= now else { return nil }
       let alarm = Alarm(taskID: item.id, reason: .start(item.start))
       if case .block(let block, _) = item { return workedOn(block) ? nil : alarm }

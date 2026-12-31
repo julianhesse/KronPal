@@ -23,6 +23,38 @@ import XCTest
     }
   }
 
+  func testOnlyDueItemsOutsideFocusRingInPlanOrder() {
+    let store = make()
+    let project = Project(name: "Work", color: .green)
+    store.data.projects = [project]
+    store.addTask("Unplanned", projectID: project.id)
+    let block = store.reserve(project.id, start: instant)
+    let focused = store.addTask("Focus", start: instant)
+    store.addTask("Focus step", parentID: focused.id, start: instant)
+    store.start(focused)
+    let parent = store.addTask("Parent", start: instant)
+    store.addTask("Inside", parentID: parent.id, estimate: 5, start: instant)
+    let later = store.addTask("Seconds", start: instant + 10)
+    store.reserve(project.id, start: instant + 3600)
+    pass(10, store)
+    XCTAssertEqual(store.alarmItems.map(\.id), [parent.id, block.id, later.id])
+    XCTAssertEqual(store.alarm?.taskID, parent.id)
+    store.dismissAlarm()
+    pass(1, store)
+    XCTAssertNil(store.alarm)
+  }
+
+  func testSnoozeSurvivesMidnight() {
+    instant = Calendar.current.startOfDay(for: instant) - 60
+    let store = make()
+    let task = store.addTask("Late", start: instant)
+    store.checkAlarm()
+    store.snoozeAlarm()
+    pass(300, store)
+    XCTAssertTrue(store.alarmItems.isEmpty)
+    XCTAssertEqual(store.alarm?.taskID, task.id)
+  }
+
   func testRingsWhenATaskIsDueAndRepeatsUntilStarted() {
     let store = make()
     let task = store.addTask("Write", start: instant + 60)
