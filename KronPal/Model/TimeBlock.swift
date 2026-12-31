@@ -111,11 +111,16 @@ extension Store {
   /// The next time this fits into the working hours of the next two weeks.
   func freeSlot(_ minutes: Int, except id: UUID? = nil) -> Date {
     for offset in 0..<14 {
-      for gap in free(on: day(offset), except: id) {
-        if let start = fit(minutes, in: gap) { return start }
-      }
+      if let start = freeSlot(minutes, on: day(offset), except: id) { return start }
     }
     return nextSlot
+  }
+  /// The first time this fits into the working hours of a day.
+  func freeSlot(_ minutes: Int, on date: Date, except id: UUID? = nil) -> Date? {
+    for gap in free(on: date, except: id) {
+      if let start = fit(minutes, in: gap) { return start }
+    }
+    return nil
   }
   /// The first quarter hour of the gap that leaves enough room.
   private func fit(_ minutes: Int, in gap: DateInterval) -> Date? {

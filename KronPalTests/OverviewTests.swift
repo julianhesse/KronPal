@@ -24,11 +24,11 @@ import XCTest
 
   func testStillOpenActionsUndoInOneStep() throws {
     let store = Store.demo()
-    let task = store.addTask("Write", start: store.day(-4) + 9.5 * 3600)
+    let task = store.addTask("Write", start: store.day(-4) + 12.5 * 3600)
     store.update(task.id) { $0.duration = 45 }
     let original = try XCTUnwrap(store.task(task.id))
     store.moveToTomorrow(original)
-    XCTAssertEqual(store.task(task.id)?.start, store.day(1) + 9.5 * 3600)
+    XCTAssertEqual(store.task(task.id)?.start, store.day(1) + 12.5 * 3600)
     XCTAssertEqual(store.task(task.id)?.minutes, 45)
     store.undo()
     XCTAssertEqual(store.task(task.id), original)

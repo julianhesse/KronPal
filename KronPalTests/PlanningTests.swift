@@ -48,6 +48,45 @@ import XCTest
     XCTAssertEqual(s.freeSlot(30), s.day(1) + Double(s.data.openMinute) * 60)
   }
 
+  func testMovingToAnotherDayFindsAFreeTime() throws {
+    let s = make()
+    let open = s.day(1) + Double(s.data.openMinute) * 60
+    let task = s.addTask("Write", estimate: 60, start: instant)
+    s.moveToTomorrow(task)
+    XCTAssertEqual(s.task(task.id)?.start, s.day(1) + 9 * 3600, "Free, so the same time")
+    s.undo()
+    s.data.events = [
+      Appointment(title: "Call", start: s.day(1) + 9 * 3600, duration: 90),
+      Appointment(title: "Holiday", start: s.day(1), duration: 1439, allDay: true),
+    ]
+    s.moveToTomorrow(task)
+    XCTAssertEqual(s.task(task.id)?.start, s.day(1) + 10.5 * 3600, "The first gap is too short")
+    s.undo()
+    let short = s.addTask("Mail", estimate: 15, start: instant)
+    s.moveToTomorrow(short)
+    XCTAssertEqual(s.task(short.id)?.start, open)
+    // A time outside the working hours was picked on purpose.
+    let late = s.addTask("Read", estimate: 60, start: s.today + 21 * 3600)
+    s.moveToTomorrow(late)
+    XCTAssertEqual(s.task(late.id)?.start, s.day(1) + 21 * 3600)
+    // A full day is no reason to refuse.
+    s.data.events = [Appointment(title: "Trip", start: s.day(1), duration: 1440)]
+    s.moveToTomorrow(task)
+    XCTAssertEqual(s.task(task.id)?.start, s.day(1) + 9 * 3600)
+  }
+
+  func testSuggestionTargetsAFreeTime() throws {
+    let s = make()
+    s.addTask("Long", estimate: 480, start: instant - 1800)
+    let task = s.addTask("Mail", estimate: 60, start: s.today + 17 * 3600)
+    s.data.events = [Appointment(title: "Call", start: s.day(1) + 17 * 3600, duration: 30)]
+    let move = try XCTUnwrap(s.suggestion(on: s.today))
+    XCTAssertEqual(move.task.id, task.id)
+    XCTAssertEqual(move.target, s.day(1) + Double(s.data.openMinute) * 60)
+    s.move(move)
+    XCTAssertEqual(s.task(task.id)?.start, move.target)
+  }
+
   func testDroppingOnTheCalendar() throws {
     let s = make()
     let p = project(s)
