@@ -328,6 +328,33 @@
       await pressCommandD()
       XCTAssertEqual(store.data.tasks.count, count)
     }
+    func testStartFocusUsesTheTypedTitleOnce() async {
+      store.screen = .focus
+      store.chooseFocus(in: FocusPlace(projectID: store.data.projects[0].id))
+      await show(FocusScreen())
+      await click(250, 857)
+      await type("Write outline")
+      await click(620, 857)
+      XCTAssertEqual(store.current?.title, "Write outline")
+      XCTAssertEqual(store.data.tasks.filter { $0.title == "Write outline" }.count, 1)
+    }
+    func testFinishingFocusEditsKeepsTheOriginalParentAndNote() async throws {
+      let parent = try XCTUnwrap(store.current)
+      await show(BreakDown(task: parent).frame(width: 320))
+      await click(550, 450)
+      await type("Check draft")
+      store.start(store.addTask("Other"))
+      store.finishEditing()
+      store.finishEditing()
+      XCTAssertEqual(store.children(parent.id).filter { $0.title == "Check draft" }.count, 1)
+      store.addNote("Before")
+      let note = try XCTUnwrap(store.data.notes.last)
+      await show(NoteRow(note: note).frame(width: 320))
+      await doubleClick(500, 450)
+      await type("After")
+      store.finishEditing()
+      XCTAssertTrue(store.data.notes.last?.text.contains("After") == true)
+    }
     func testEscapeKeepsATaskTypedInFocus() async throws {
       store.screen = .focus
       await show(FocusScreen())

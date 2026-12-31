@@ -117,10 +117,11 @@ struct FocusPicker: View {
       .onKeyPress(.return) {
         // A title that was typed is added first.
         guard focus == .list || draft.isEmpty, let selected else { return .ignored }
-        store.start(selected)
+        startRow(selected)
         return .handled
       }
       .onAppear { focus = .list }
+      .finishesEditing(saveTitle)
       .onChange(of: place) {
         picked = nil
         target = nil
@@ -236,14 +237,14 @@ struct FocusPicker: View {
           guard !task.done else { return }
           // Clicking the picked task once more starts it.
           #if os(macOS)
-            if active, (NSApp.currentEvent?.clickCount ?? 1) > 1 { return store.start(task) }
+            if active, (NSApp.currentEvent?.clickCount ?? 1) > 1 { return startRow(task) }
           #endif
           picked = task.id
           focus = .list
         }
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAction { picked = task.id }
-        .contextMenu { if !task.done { Button("Start focus") { store.start(task) } } }
+        .contextMenu { if !task.done { Button("Start focus") { startRow(task) } } }
         .id(task.id)
     }
   }
@@ -253,6 +254,8 @@ struct FocusPicker: View {
   ) -> some View {
     let groups = lists.compactMap(\.group)
     let group = group(in: lists)
+    let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = title.isEmpty ? selected?.title : title
     return HStack(spacing: 12) {
       HStack(spacing: 10) {
         Image(systemName: "plus").foregroundStyle(KP.secondary)
@@ -273,9 +276,9 @@ struct FocusPicker: View {
       }.font(.system(size: 14)).padding(.horizontal, 13).frame(height: 38)
         .inputBox(active: focus == .title)
       PillButton(title: "Start focus", icon: "play.fill", fill: KP.focus, ink: .black) {
-        if let selected { store.start(selected) }
-      }.fixedSize().disabled(selected == nil).opacity(selected == nil ? 0.4 : 1)
-        .help(selected.map { "Start with " + $0.title } ?? "Add a task first")
+        if let task = add(place, group) ?? selected { store.start(task) }
+      }.fixedSize().disabled(name == nil).opacity(name == nil ? 0.4 : 1)
+        .help(name.map { "Start with " + $0 } ?? "Add a task first")
     }
   }
   /// The group a new task goes to.
@@ -283,14 +286,24 @@ struct FocusPicker: View {
     let groups = lists.compactMap(\.group)
     return groups.first { $0.id == target } ?? groups.first
   }
-  private func add(_ place: FocusPlace, _ group: TaskGroup?) {
+  private func startRow(_ task: WorkItem) {
+    saveTitle()
+    store.start(task)
+  }
+  private func saveTitle() {
+    guard !draft.isEmpty else { return }
+    let place = store.currentPlace
+    add(place, group(in: store.focusLists(in: place)))
+  }
+  @discardableResult private func add(_ place: FocusPlace, _ group: TaskGroup?) -> WorkItem? {
     let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     draft = ""
     focus = .title
-    guard !title.isEmpty else { return }
+    guard !title.isEmpty else { return nil }
     let task = store.undoable("New Task") {
       store.addTask(title, projectID: place.projectID, groupID: group?.id)
     }
     picked = task.id
+    return task
   }
 }

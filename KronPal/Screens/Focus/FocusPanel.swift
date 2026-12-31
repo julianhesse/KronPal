@@ -33,7 +33,13 @@ struct FocusPanel: View {
       case .now: nowPage
       case .history: FocusHistory().environment(timeEditor)
       }
-    }.background(KP.surface)
+    }.background(KP.surface).finishesEditing(saveNote)
+  }
+
+  private func saveNote() {
+    let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    draft = ""
+    if !text.isEmpty { store.addNote(text) }
   }
 
   private var nowPage: some View {
@@ -91,11 +97,7 @@ struct FocusPanel: View {
               )
               .textFieldStyle(.plain).focused($writing)
               .onSubmit {
-                let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                  withAnimation(KP.motion(.smooth(duration: 0.25))) { store.addNote(text) }
-                }
-                draft = ""
+                withAnimation(KP.motion(.smooth(duration: 0.25))) { saveNote() }
                 writing = true
                 Task { @MainActor in
                   await Task.yield()
