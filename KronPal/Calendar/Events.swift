@@ -339,17 +339,13 @@ extension Store {
       data = copy
       // Others of a repeating event changed as well.
       let repeats = (change.before ?? change.after)?.details?.repeats ?? event?.details?.repeats
-      if future || repeats != nil { reloadEvents() }
+      if future || repeats != nil { Task { await loadEvents() } }
       return .success(written)
     } catch {
       errorMessage = error.localizedDescription
-      reloadEvents()
+      Task { await loadEvents() }
       return .failure(error)
     }
-  }
-  /// Keeps an error on screen, unlike a normal refresh.
-  private func reloadEvents() {
-    Task { if let error = await loadEvents() { errorMessage = error.localizedDescription } }
   }
 
   enum Swap {

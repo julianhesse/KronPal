@@ -67,6 +67,8 @@ private struct TaskIndex {
   var isSaved: Bool { database != nil }
   private(set) var storageError: String?
   var errorMessage: String?
+  /// What went wrong with the last sync of each app. The next one that works clears it.
+  var syncErrors: [SyncKind: String] = [:]
   var backupError: String?
   let openFolder = OpenFolder()
   /// Runs after each successful save.

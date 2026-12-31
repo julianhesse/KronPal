@@ -89,7 +89,7 @@ import SwiftUI
               get: { on || loading },
               set: { if $0 { connect() } else { store.disconnect(kind) } })
           ).disabled(loading)
-          if let error = store.errorMessage { Text(error).foregroundStyle(KP.urgent) }
+          if let error = store.syncErrors[kind] { Text(error).foregroundStyle(KP.urgent) }
         } footer: {
           Text(
             kind == .calendar

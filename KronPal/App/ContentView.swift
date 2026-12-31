@@ -83,7 +83,10 @@ struct ContentView: View {
       #endif
   }
   @ViewBuilder private var errorBanner: some View {
-    if let message = store.storageError ?? store.errorMessage {
+    let failed = SyncKind.allCases.first { store.syncErrors[$0] != nil }
+    if let message = store.storageError ?? store.errorMessage
+      ?? failed.flatMap({ store.syncErrors[$0] })
+    {
       HStack(spacing: 12) {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
         Text(message).lineLimit(3)
@@ -97,7 +100,11 @@ struct ContentView: View {
         #endif
         if store.storageError == nil {
           Button {
-            store.errorMessage = nil
+            if store.errorMessage != nil {
+              store.errorMessage = nil
+            } else if let failed {
+              store.syncErrors[failed] = nil
+            }
           } label: {
             Image(systemName: "xmark")
           }.buttonStyle(.plain).help("Dismiss")

@@ -120,18 +120,13 @@ extension Store {
 
   /// Turns syncing on for one app and asks for access if needed.
   func connect(_ kind: SyncKind) async {
-    errorMessage = await sync(kind, connecting: true)?.localizedDescription
+    await sync(kind, connecting: true)
   }
   /// Refreshes existing connections without ever prompting.
   func refreshConnection() async {
-    let kinds = SyncKind.allCases.filter { connected($0) && service.authorized($0) }
-    guard !kinds.isEmpty else { return }
-    var failure: Error?
-    for kind in kinds {
-      let error = await sync(kind, connecting: false)
-      failure = failure ?? error
+    for kind in SyncKind.allCases where connected(kind) && service.authorized(kind) {
+      await sync(kind, connecting: false)
     }
-    errorMessage = failure?.localizedDescription
   }
   func disconnect(_ kind: SyncKind) {
     finishDetails()
@@ -140,6 +135,7 @@ extension Store {
     if kind == .reminders { copy.sync.unsent = nil }
     copy.removeUnsynced()
     data = copy
+    syncErrors[kind] = nil
   }
   /// Turning a source off takes effect right away. Turning it on needs a refresh to load its items.
   func setSynced(_ source: SyncSource, _ on: Bool) {
@@ -158,7 +154,7 @@ extension Store {
       if data.sync.unsent?.contains(id) == true { setUnsent(id, false) }
     } catch {
       setUnsent(id, true)
-      errorMessage = CalendarFailure.unsent(item.title).localizedDescription
+      syncErrors[.reminders] = CalendarFailure.unsent(item.title).localizedDescription
     }
   }
   /// As of the last refresh whose answer counted, like everything else that is shown.
@@ -213,12 +209,14 @@ extension Store {
       if writes[kind] == before { return result }
     }
   }
-  func loadEvents() async -> Error? {
-    guard connected(.calendar) else { return nil }
-    return await sync(.calendar, connecting: false)
+  func loadEvents() async {
+    guard connected(.calendar) else { return }
+    await sync(.calendar, connecting: false)
   }
-  private func sync(_ kind: SyncKind, connecting: Bool) async -> Error? {
+  /// Loads one of the apps. Only this replaces its error, and only when the answer counts.
+  private func sync(_ kind: SyncKind, connecting: Bool) async {
     do {
+      var failure: CalendarFailure?
       switch kind {
       case .calendar:
         let end = day(366)
@@ -226,22 +224,23 @@ extension Store {
         guard
           let (sources, events) = try await fresh(
             kind, { try await service.events(from: from, to: end) })
-        else { return nil }
+        else { return }
         // It may have been turned off while loading.
-        guard connecting || connected(kind) else { return nil }
+        guard connecting || connected(kind) else { return }
         apply(sources, events, until: end)
       case .reminders:
         guard
           let (sources, reminders, ids, repeating) = try await fresh(
             kind, { try await service.reminders() })
-        else { return nil }
-        guard connecting || connected(kind) else { return nil }
-        if let title = apply(sources, reminders, ids, repeating) {
-          return CalendarFailure.unsent(title)
-        }
+        else { return }
+        guard connecting || connected(kind) else { return }
+        failure = apply(sources, reminders, ids, repeating).map(CalendarFailure.unsent)
       }
-      return nil
-    } catch { return error }
+      syncErrors[kind] = failure?.localizedDescription
+    } catch {
+      guard connecting || connected(kind) else { return }
+      syncErrors[kind] = error.localizedDescription
+    }
   }
   private func apply(_ sources: [SyncSource], _ events: [Appointment], until end: Date) {
     var copy = data
