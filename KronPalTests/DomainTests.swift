@@ -163,6 +163,28 @@ import XCTest
       XCTAssertEqual(s.invested(t.id, on: date - 60), 60)
     }
   }
+  func testDaysBeginAtMidnightWhereTheClocksChangeThen() throws {
+    for (zone, month, day) in [
+      ("Africa/Cairo", 4, 24), ("America/Santiago", 9, 6), ("Asia/Beirut", 3, 29),
+    ] {
+      var c = Calendar(identifier: .gregorian)
+      c.timeZone = try XCTUnwrap(TimeZone(identifier: zone))
+      func hour(_ date: Date) -> Int { c.component(.hour, from: date) }
+      // At noon on the day that has no midnight.
+      instant = c.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))!
+      let s = make(calendar: c)
+      XCTAssertEqual(hour(s.today), 1, zone)
+      for offset in [-7, -1, 1, 2, 200] {
+        XCTAssertEqual(hour(s.day(offset)), 0, "\(zone) \(offset)")
+        XCTAssertEqual(s.day(-offset, from: s.day(offset)), s.today, "\(zone) \(offset)")
+      }
+      XCTAssertEqual(s.day(1, from: s.day(-1)), s.today)
+      // Otherwise it would not be found on its day.
+      let task = s.addTask("Early", start: s.day(1) + 1800)
+      XCTAssertEqual(s.agenda(on: s.day(1)).map(\.id), [task.id])
+      XCTAssertTrue(s.agenda(on: s.today).isEmpty)
+    }
+  }
   func testExactLimitAndExclusions() {
     let s = make()
     s.addTask("A", estimate: 240, start: s.today)

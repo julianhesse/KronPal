@@ -243,7 +243,8 @@ private struct TaskIndex {
   }
   func day(_ offset: Int, from date: Date? = nil) -> Date {
     let start = date.map { calendar.startOfDay(for: $0) } ?? today
-    return calendar.date(byAdding: .day, value: offset, to: start)!
+    // Where the clocks change at midnight, a day can begin at 1:00, but the next one does not.
+    return calendar.startOfDay(for: calendar.date(byAdding: .day, value: offset, to: start)!)
   }
   func task(_ id: UUID?) -> WorkItem? { id.flatMap { indexedTasks().byID[$0] } }
   func project(_ id: UUID?) -> Project? { data.projects.first { $0.id == id } }
