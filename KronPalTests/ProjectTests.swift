@@ -23,6 +23,29 @@ import XCTest
     XCTAssertEqual(store.progress(changed).total, count)
     XCTAssertEqual(store.children(try XCTUnwrap(store.current).id).count, 3)
   }
+  func testUndoNoteDeletionKeepsItsPlaceAndLaterEdits() {
+    let store = Store(service: FakeCalendarService())
+    let project = Project(name: "P", color: .blue)
+    store.data.projects = [project]
+    store.addNote("First")
+    store.addNote("Middle", projectID: project.id)
+    store.addNote("Last")
+    let notes = store.data.notes
+    store.deleteNote(notes[1])
+    store.undo()
+    XCTAssertEqual(store.data.notes, notes)
+    store.redo()
+    XCTAssertEqual(store.data.notes, [notes[0], notes[2]])
+    store.undo()
+    store.editNote(notes[1], "Changed elsewhere")
+    store.redo()
+    XCTAssertEqual(store.data.notes[1].text, "Changed elsewhere")
+    store.deleteNote(store.data.notes[1])
+    store.data.notes.append(notes[1])
+    store.undo()
+    XCTAssertEqual(store.data.notes, [notes[0], notes[2], notes[1]])
+    XCTAssertFalse(store.canRedo)
+  }
   func testNotesCanBeEdited() {
     let store = Store(service: FakeCalendarService())
     store.addNote("Old")
