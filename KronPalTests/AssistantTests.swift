@@ -84,8 +84,9 @@ import XCTest
     XCTAssertEqual(new[2].groupID, project.groups[1].id)
     XCTAssertEqual(store.calendar.component(.hour, from: new[0].start!), 10)
     XCTAssertNil(new[3].projectID)
-    XCTAssertEqual(store.undoTitle, "Undo Add 4 Tasks")
+    XCTAssertEqual(store.undoTitle, "Undo AI: Add 4 Tasks")
     store.undo()
+    XCTAssertEqual(store.redoTitle, "Redo AI: Add 4 Tasks")
     XCTAssertEqual(store.data.tasks, before)
   }
   func testInvalidRequestChangesNothing() {
@@ -160,6 +161,7 @@ import XCTest
     _ = try change(["start": NSNull()])
     XCTAssertNil(store.task(task.id)?.start)
     XCTAssertEqual(store.task(task.id)?.minutes, 60)
+    XCTAssertEqual(store.undoTitle, "Undo AI: Schedule Task")
     store.undo()
     XCTAssertNotNil(store.task(task.id)?.start)
   }

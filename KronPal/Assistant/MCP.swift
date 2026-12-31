@@ -117,7 +117,7 @@ enum AssistantCatalog {
     get_agenda for free time. Plan into the free slots. Days work best with at most 80% of the \
     working hours planned. That is a gentle recommendation, never a limit, so follow the user if \
     they want more. All times are in the user's local time. The user can undo each change in \
-    KronPal with Command-Z.
+    KronPal with Command-Z, until KronPal is closed. Those steps start with "AI:" in the Edit menu.
     """
   private typealias JSON = [String: Any]
   private static func text(_ about: String) -> JSON { ["type": "string", "description": about] }

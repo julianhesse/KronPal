@@ -166,6 +166,11 @@ struct AssistantTools {
 
   // MARK: Changing
 
+  /// Names the step so that the Edit menu tells it from what the user did.
+  private func undoable(_ name: String, _ change: () -> Void) {
+    store.undoable("AI: " + name, change)
+  }
+
   /// Most tasks one request may create, counting subtasks.
   static let createLimit = 200
   private static let overlapLimit = 10
@@ -202,7 +207,7 @@ struct AssistantTools {
       }
       for subtask in draft.subtasks { add(subtask, to: item.id) }
     }
-    store.undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
+    undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
       for draft in drafts { add(draft, to: draft.parent) }
     }
     return changed("created", created)
@@ -270,7 +275,7 @@ struct AssistantTools {
     guard Set(changes.map(\.id)).count == changes.count else {
       throw AssistantError("Each task can only appear once per request.")
     }
-    store.undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
+    undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
       for change in changes {
         store.update(change.id) {
           $0.start = change.start
