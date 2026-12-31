@@ -247,6 +247,30 @@ import XCTest
     XCTAssertEqual(rows(result, "days").map { $0["free"] != nil }, [true, false])
     XCTAssertNotNil(result["notes"])
   }
+  func testSaysWhenEventsAreUnknown() async throws {
+    let fake = FakeCalendarService()
+    let store = Store(service: fake)
+    store.data.assistant.enabled = true
+    let far = AssistantDates(calendar: store.calendar).day(store.day(365))
+    func agenda(_ arguments: JSON = [:]) throws -> (days: [JSON], notes: [String]) {
+      let result = try AssistantTools(store: store).call("get_agenda", arguments)
+      return (rows(result, "days"), result["notes"] as? [String] ?? [])
+    }
+    let without = try agenda()
+    XCTAssertTrue(without.days.allSatisfy { $0["free"] != nil })
+    XCTAssertEqual(without.notes.count, 1)
+    XCTAssertTrue(without.notes[0].contains("not connected"))
+
+    await store.connect(.calendar)
+    XCTAssertTrue(try agenda().notes.isEmpty)
+
+    fake.denied = [.calendar]
+    let denied = try agenda(["from": far, "days": 2])
+    XCTAssertEqual(denied.days.map { $0["free"] != nil }, [true, false])
+    XCTAssertEqual(denied.notes.count, 2)
+    XCTAssertTrue(denied.notes[0].contains("no longer allowed"))
+    XCTAssertTrue(denied.notes[1].contains("too far ahead"))
+  }
 
   // MARK: Protocol
 

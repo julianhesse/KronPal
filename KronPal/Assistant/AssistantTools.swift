@@ -140,11 +140,23 @@ struct AssistantTools {
       return json
     }
     var result: JSON = ["days": days]
-    if days.contains(where: { $0["free"] == nil }) {
-      result["notes"] = [
-        "Days without free slots listed are too far ahead. Their calendar events are not loaded yet."
-      ]
+    var notes: [String] = []
+    if !store.connected(.calendar) {
+      notes.append(
+        "Apple Calendar is not connected, so KronPal does not know the user's events there. Free "
+          + "slots may be taken. The user can connect it in KronPal under Settings > Calendar.")
+    } else if !store.service.authorized(.calendar) {
+      // Events from before then are still there.
+      notes.append(
+        "KronPal is no longer allowed to read Apple Calendar, so events may be missing or outdated "
+          + "and free slots may be taken. The user can allow it in System Settings > Privacy & "
+          + "Security > Calendars.")
     }
+    if days.contains(where: { $0["free"] == nil }) {
+      notes.append(
+        "Days without free slots listed are too far ahead. Their calendar events are not loaded yet.")
+    }
+    if !notes.isEmpty { result["notes"] = notes }
     return result
   }
 
