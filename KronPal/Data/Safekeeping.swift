@@ -21,7 +21,13 @@ extension Store {
   }
   /// Keeps one backup per day, with everything as it was when the app first ran that day.
   func backUp() {
-    guard let database, !data.projects.isEmpty || !data.tasks.isEmpty || !data.notes.isEmpty
+    guard let database else { return }
+    let journal = withoutDraft(data)
+    guard !journal.projects.isEmpty || !journal.tasks.isEmpty || !journal.notes.isEmpty
+      || !journal.log.isEmpty || journal.events.contains(where: { $0.externalID == nil })
+      || !journal.blocks.isEmpty || !journal.habits.isEmpty || !journal.habitLog.isEmpty
+      || !journal.dismissed.isEmpty || !journal.hiddenReminders.isEmpty
+      || journal.settings != Journal().settings
     else { return }
     do {
       let name = database.format.day(now) + ".json"

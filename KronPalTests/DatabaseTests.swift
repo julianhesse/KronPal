@@ -526,6 +526,27 @@ import XCTest
     try store.importFile(file)
     XCTAssertEqual(store.data.tasks.map(\.title), ["A", "B"])
   }
+  func testDailyBackupWaitsForMoreThanADraftOrCalendarCache() throws {
+    let store = open()
+    store.beginDraft(in: nil)
+    store.data.events = [Appointment(title: "Apple", start: Date(), duration: 30, externalID: "x")]
+    store.backUp()
+    XCTAssertTrue(store.backups.isEmpty)
+    store.data.events[0].externalID = nil
+    store.backUp()
+    let url = try XCTUnwrap(store.backups.first)
+    let copy = try Portable.decode(Data(contentsOf: url), DateFormat(.current))
+    XCTAssertTrue(copy.tasks.isEmpty)
+    XCTAssertEqual(copy.events.map(\.title), ["Apple"])
+  }
+  func testDailyBackupKeepsTimeAfterItsTaskIsGone() throws {
+    let store = open()
+    store.data.log = [Entry(taskID: UUID(), day: store.today, seconds: 123)]
+    store.backUp()
+    let url = try XCTUnwrap(store.backups.first)
+    let copy = try Portable.decode(Data(contentsOf: url), DateFormat(.current))
+    XCTAssertEqual(copy.log, store.data.log)
+  }
   func testBackupsOncePerDay() throws {
     var date = Date()
     let store = Store(clock: AppClock { date }, file: file, service: FakeCalendarService())
