@@ -464,6 +464,78 @@ import XCTest
     XCTAssertNotNil(store.data.tasks[0].start)
   }
 
+  func testCompletionWaitsForItsList() async throws {
+    // Turns off one list, or Apple Reminders as a whole.
+    for whole in [false, true] {
+      let (store, fake) = make()
+      func turn(_ on: Bool) async {
+        if whole {
+          if on { await store.connect(.reminders) } else { store.disconnect(.reminders) }
+        } else {
+          store.setSynced(errands, on)
+          await store.refreshConnection()
+        }
+      }
+      await store.connect(.reminders)
+      let milk = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+      let bread = try XCTUnwrap(store.data.tasks.first { $0.title == "Bread" })
+      for task in [milk, bread] { store.update(task.id) { $0.start = store.now } }
+      await turn(false)
+      store.toggleDone(milk)
+      let completed = try XCTUnwrap(store.task(milk.id)?.completed)
+      // Its plan was all that kept it here.
+      store.update(milk.id) { $0.start = nil }
+      // Taken back here, and completed on the phone after that.
+      store.toggleDone(bread)
+      store.toggleDone(bread)
+      fake.reminders[1].setDone(true)
+      await store.refreshConnection()
+      XCTAssertTrue(fake.completions.isEmpty)
+      XCTAssertTrue(store.syncErrors.isEmpty)
+      XCTAssertFalse(store.hasUnsent, "Coming back to KronPal does not need a refresh for this")
+      await turn(true)
+      XCTAssertEqual(fake.completions, ["Milk": true])
+      XCTAssertEqual(fake.completionDates["Milk"], completed)
+      XCTAssertEqual(store.task(milk.id)?.done, true)
+      XCTAssertEqual(store.task(bread.id)?.done, true)
+      XCTAssertNil(store.data.sync.unsent)
+    }
+  }
+
+  func testFailedCompletionSurvivesTurningItsListOff() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    fake.failure = nil
+    store.setSynced(errands, false)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    store.setSynced(errands, true)
+    await store.refreshConnection()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+  }
+
+  func testWaitingCompletionDoesNotFinishTheNextRound() async throws {
+    let (store, fake) = make()
+    fake.repeating = ["Milk"]
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    store.update(task.id) { $0.start = store.now }
+    store.setSynced(errands, false)
+    store.toggleDone(task)
+    // Completed on the phone in the meantime.
+    fake.reminders[0].deadline = store.day(7)
+    await store.refreshConnection()
+    store.setSynced(errands, true)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(7))
+  }
+
   func testColorsFollowAppleUntilPicked() async throws {
     let (store, _) = make()
     await store.connect(.calendar)

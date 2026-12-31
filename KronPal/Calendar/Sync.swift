@@ -30,8 +30,9 @@ nonisolated struct SyncSettings: Codable, Equatable {
   /// The reminders seen on this device: their ID here and the one they have everywhere. Nil before
   /// the first sync that knew the difference.
   var reminderIDs: [String: String]?
-  /// Reminders completed or reopened here that Apple Reminders did not accept yet. Optional, as
-  /// settings saved by older versions do not have it.
+  /// Reminders completed or reopened here that Apple Reminders does not know about yet, because it
+  /// did not accept that or because their list is off. Optional, as settings saved by older versions
+  /// do not have it.
   var unsent: Set<String>?
 
   func includes(_ kind: SyncKind, _ source: String?) -> Bool {
@@ -96,14 +97,16 @@ nonisolated extension Journal {
     events.removeAll { $0.externalID != nil && !sync.includes(.calendar, $0.calendarID) }
     removeImports { !sync.includes(.reminders, $0.listID) }
   }
-  /// Removes these reminders, except those the user planned, organized or worked on here.
+  /// Removes these reminders, except those the user planned, organized or worked on here, or
+  /// completed without Apple Reminders knowing.
   mutating func removeImports(where isUnwanted: (WorkItem) -> Bool) {
     let used = Set(
       log.map(\.taskID) + tasks.compactMap(\.parentID) + [session?.taskID].compactMap { $0 })
     tasks.removeAll {
       $0.reminderID != nil && $0.start == nil && $0.projectID == nil && $0.parentID == nil
         && $0.estimate == WorkItem.defaultEstimate && $0.notes.isEmpty && $0.tags.isEmpty
-        && !$0.important && !used.contains($0.id) && isUnwanted($0)
+        && !$0.important && !used.contains($0.id)
+        && sync.unsent?.contains($0.reminderID ?? "") != true && isUnwanted($0)
     }
   }
 }
@@ -147,7 +150,6 @@ extension Store {
     finishDetails()
     var copy = data
     copy.sync.enabled.remove(kind)
-    if kind == .reminders { copy.sync.unsent = nil }
     copy.removeUnsynced()
     data = copy
     syncErrors[kind] = nil
@@ -161,9 +163,13 @@ extension Store {
     copy.removeUnsynced()
     data = copy
   }
-  /// Writes a completion back to Apple Reminders, unless its list is not synced.
+  /// Writes a completion back to Apple Reminders. While its list is off, it is only remembered.
   func syncCompletion(_ item: WorkItem) {
-    guard let id = item.reminderID, isSyncedReminder(item) else { return }
+    guard let id = item.reminderID else { return }
+    guard isSyncedReminder(item) else {
+      // The second change takes the first one back, so there is nothing left to send.
+      return setUnsent(id, data.sync.unsent?.contains(id) != true)
+    }
     writes[.reminders, default: 0] += 1
     do {
       try service.setCompleted(id, local: localID(id), item.done, at: item.completed)
@@ -185,9 +191,13 @@ extension Store {
     data.sync.unsent = ids.isEmpty ? nil : ids
   }
   /// Whether there is something to send that Apple Reminders could accept now.
-  var hasUnsent: Bool { data.sync.unsent != nil && service.authorized(.reminders) }
-  /// Tries completions again that failed before. What the user did here counts until it worked, so
-  /// a refresh does not take it back. Returns the title of one that still fails.
+  var hasUnsent: Bool {
+    guard let unsent = data.sync.unsent, service.authorized(.reminders) else { return false }
+    return data.tasks.contains { isSyncedReminder($0) && unsent.contains($0.reminderID ?? "") }
+  }
+  /// Tries completions again that failed before or had to wait for their list. What the user did
+  /// here counts until it worked, so a refresh does not take it back. Returns the title of one that
+  /// still fails.
   private func sendAgain(_ reminders: inout [WorkItem], _ repeating: Set<String>) -> String? {
     guard let unsent = data.sync.unsent else { return nil }
     var failed: String?
@@ -195,9 +205,12 @@ extension Store {
     for i in reminders.indices {
       guard let id = reminders[i].reminderID, unsent.contains(id),
         let task = data.tasks.first(where: { $0.reminderID == id }),
-        data.sync.excluded.contains(reminders[i].listID ?? "") == false,
         task.done != reminders[i].done
       else { continue }
+      if data.sync.excluded.contains(reminders[i].listID ?? "") {
+        rest.insert(id)
+        continue
+      }
       // It moved on to the next time elsewhere, which is not the one that was completed here.
       if repeating.contains(id), task.done, task.deadline != reminders[i].deadline { continue }
       do {
