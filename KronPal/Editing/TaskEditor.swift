@@ -60,6 +60,16 @@ import SwiftUI
     openings += 1
     if case .block(let id, _) = place { selected = id }
   }
+  /// Goes on with an event that could not be saved, at the event itself if it is still there.
+  func reopen(_ unsaved: UnsavedEvent, in store: Store) {
+    store.dropUnsaved(unsaved.id)
+    let draft = unsaved.draft.renewed(in: store)
+    let place: Anchor =
+      if let event = draft.original, store.canEdit(event) {
+        .block(event.id, store.day(0, from: event.start))
+      } else { .slot(store.day(0, from: draft.start)) }
+    open(draft, at: place, in: store)
+  }
   /// Keeps what was typed, and the time.
   func makeEvent(in store: Store) {
     guard let old = draft else { return }

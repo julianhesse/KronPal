@@ -53,6 +53,30 @@ struct EventDraft: Equatable {
     alert = event.details?.alerts?.first
   }
 
+  /// The same edit for the event as it is by now. A new event if that is gone.
+  func renewed(in store: Store) -> EventDraft {
+    guard let original else { return self }
+    let edited = applied(store.calendar)
+    if let now = store.latest(original),
+      let merged = try? now.edited(from: original, to: edited, keepingNewer: false)
+    {
+      var draft = EventDraft(merged)
+      draft.original = now
+      return draft
+    }
+    // It is only hidden, and comes back when its calendar is turned on.
+    guard store.data.sync.includes(.calendar, original.calendarID) else { return self }
+    var draft = self
+    draft.original = nil
+    draft.title = edited.title
+    // The others of a series are still there, so this must not start a second one.
+    if original.details?.repeats != nil { draft.repeats = nil }
+    if !store.writableCalendars.contains(where: { $0.id == calendarID }) {
+      draft.calendarID = store.defaultCalendar?.id
+    }
+    return draft
+  }
+
   private static func days(_ event: Appointment) -> Int {
     max(1, Int((Double(event.duration) / 1440).rounded()))
   }
@@ -127,6 +151,13 @@ struct EventDraft: Equatable {
     event.details = details == EventDetails() ? nil : details
     return event
   }
+}
+
+/// An edit that could not be saved. It is kept until the user goes on with it or drops it.
+struct UnsavedEvent: Identifiable {
+  let id = UUID()
+  let draft: EventDraft
+  var title: String { draft.name.isEmpty ? draft.original?.title ?? "" : draft.name }
 }
 
 /// One change to an event in Apple Calendar.
@@ -262,33 +293,52 @@ extension Store {
       && data.sync.includes(.calendar, event.calendarID)
   }
 
+  /// The event as it is by now. It can have another time, and so another ID here.
+  func latest(_ old: Appointment) -> Appointment? {
+    if let same = event(old.id) { return same }
+    let moved = data.events.filter { $0.externalID != nil && $0.externalID == old.externalID }
+    // All times of a repeating event share one ID, so any of them could be meant.
+    return moved.count == 1 && old.details?.repeats == nil ? moved[0] : nil
+  }
+
   /// Saves what was edited. Asks first which ones are meant when the event repeats.
-  /// Returns the event as it is now, unless nothing was saved yet.
+  /// Returns the event as it is now, unless nothing was saved yet. When saving fails, now or after
+  /// the answer, the draft goes to `unsavedEvents`.
   @discardableResult func save(_ draft: EventDraft) -> Appointment? {
     let event = draft.applied(calendar)
     if draft.original == nil, draft.name.isEmpty { return nil }
     guard event != draft.original else { return event }
-    return request(EventChange(before: draft.original, after: event))
+    return request(EventChange(before: draft.original, after: event), from: draft)
+  }
+  /// The user goes on with it or does not want it any more.
+  func dropUnsaved(_ id: UUID) {
+    unsavedEvents.removeAll { $0.id == id }
+    errorMessage = nil
   }
   /// Returns the event with its new time.
   @discardableResult func move(_ event: Appointment, to start: Date, length: Int) -> Appointment? {
     var draft = EventDraft(event)
     (draft.start, draft.length) = (start, length)
-    return save(draft)
+    let moved = draft.applied(calendar)
+    // Nothing was typed, so there is no draft to keep.
+    return moved == event ? event : request(EventChange(before: event, after: moved))
   }
   func delete(_ event: Appointment) { request(EventChange(before: event)) }
-  @discardableResult private func request(_ change: EventChange) -> Appointment? {
+  @discardableResult private func request(_ change: EventChange, from draft: EventDraft? = nil)
+    -> Appointment?
+  {
     guard change.before?.details?.repeats == nil else {
       eventQuestion = change
+      questionDraft = draft
       return nil
     }
-    return perform(change)
+    return perform(change, from: draft)
   }
   /// The answer to which times of a repeating event to change.
   func answerEventQuestion(future: Bool) {
     guard let change = eventQuestion else { return }
     eventQuestion = nil
-    perform(change, future: future)
+    perform(change, from: questionDraft, future: future)
   }
   /// The user agreed to remove the later times of a repeating event.
   func confirmSeriesUndo() {
@@ -296,10 +346,13 @@ extension Store {
     seriesUndo = nil
     if history.undo.last?.event == change { undo(agreed: true) }
   }
-  @discardableResult private func perform(_ change: EventChange, future: Bool = false)
-    -> Appointment?
-  {
-    guard case .success(let written) = write(change, future: future) else { return nil }
+  @discardableResult private func perform(
+    _ change: EventChange, from draft: EventDraft?, future: Bool = false
+  ) -> Appointment? {
+    guard case .success(let written) = write(change, future: future) else {
+      if let draft { unsavedEvents.append(UnsavedEvent(draft: draft)) }
+      return nil
+    }
     let event = written.after
     // All future ones cannot be brought back exactly. It was asked for that.
     guard !future else { return event }

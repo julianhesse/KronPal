@@ -75,6 +75,7 @@ struct ContentView: View {
         VStack(spacing: 10) {
           AlarmBanner()
           errorBanner
+          unsavedBanner
           ForEach(SyncKind.allCases, id: \.self) { accessBanner($0) }
         }.padding(20)
           .animation(KP.motion(.spring(duration: 0.4, bounce: 0.2)), value: store.alarm)
@@ -108,6 +109,20 @@ struct ContentView: View {
             }
           }
         }
+      }.modifier(WarningBanner())
+    }
+  }
+  /// One at a time, as there can be several.
+  @ViewBuilder private var unsavedBanner: some View {
+    if let unsaved = store.unsavedEvents.first {
+      HStack(spacing: 12) {
+        Image(systemName: "calendar.badge.exclamationmark").foregroundStyle(KP.warning)
+        Text("Your changes to “\(unsaved.title)” are not saved yet.").lineLimit(3)
+        Button("Open again") {
+          store.screen = .overview
+          store.reopenedEvent = unsaved.id
+        }
+        Button("Discard") { store.dropUnsaved(unsaved.id) }
       }.modifier(WarningBanner())
     }
   }

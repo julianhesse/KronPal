@@ -83,6 +83,12 @@ private struct TaskIndex {
   @ObservationIgnored var writes: [SyncKind: Int] = [:]
   /// A change to a repeating event, waiting for which ones are meant.
   var eventQuestion: EventChange?
+  /// What was typed for it. Nil when it was only moved or deleted.
+  @ObservationIgnored var questionDraft: EventDraft?
+  /// Edits of events that failed to save, the oldest first.
+  var unsavedEvents: [UnsavedEvent] = []
+  /// One of them the calendar should open again.
+  var reopenedEvent: UUID?
   /// An undo that would remove the later times of a repeating event, until the user agrees.
   var seriesUndo: EventChange?
   var lastCompleted: WorkItem?

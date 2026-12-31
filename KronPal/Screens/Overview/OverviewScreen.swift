@@ -88,16 +88,28 @@ struct OverviewScreen: View {
       .onAppear { editor.offersKinds = true }
       .task(id: store.revealed) {
         guard let block = store.block(store.revealed) else { return }
-        if span == .month { span = .week }
         let day = store.day(0, from: block.start)
-        let days = span == .day ? 1 : 7
-        if day < first || day >= store.day(days, from: first) { anchor = start(of: span, for: day) }
-        // The day has to be on screen before the popover can point to it.
-        try? await Task.sleep(for: .milliseconds(400))
+        await scroll(to: day)
         guard !Task.isCancelled else { return }
         store.revealed = nil
         editor.showBlock(block.id, on: day, in: store)
       }
+      .task(id: store.reopenedEvent) {
+        guard let unsaved = store.unsavedEvents.first(where: { $0.id == store.reopenedEvent })
+        else { return }
+        let draft = unsaved.draft.renewed(in: store)
+        await scroll(to: store.day(0, from: draft.original?.start ?? draft.start))
+        guard !Task.isCancelled else { return }
+        store.reopenedEvent = nil
+        editor.reopen(unsaved, in: store)
+      }
+  }
+  /// The day has to be on screen before a popover can point to it.
+  private func scroll(to day: Date) async {
+    if span == .month { span = .week }
+    let days = span == .day ? 1 : 7
+    if day < first || day >= store.day(days, from: first) { anchor = start(of: span, for: day) }
+    try? await Task.sleep(for: .milliseconds(400))
   }
 
   func show(_ new: CalendarSpan) {
