@@ -4,7 +4,7 @@ import Foundation
 /// this process. Tool calls are passed on to the open KronPal app, which owns the data.
 struct MCP {
   typealias JSON = [String: Any]
-  static let version = "2026-07-28"
+  nonisolated static let version = "2026-07-28"
   /// Before 2026-07-28 a client opens with `initialize`. Many AI apps still do.
   static let handshakeVersions = ["2025-11-25", "2025-06-18", "2024-11-05"]
   private static let meta = "io.modelcontextprotocol/"

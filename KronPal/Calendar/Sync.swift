@@ -401,7 +401,7 @@ extension Store {
   private func renewed(
     _ reminders: [WorkItem], repeating: Set<String>, linked: [String: Int], before: Set<String>?
   ) -> Set<UUID> {
-    struct Round: Hashable {
+    nonisolated struct Round: Hashable {
       let title: String, list: String?, deadline: Date?
       init(_ item: WorkItem) { (title, list, deadline) = (item.title, item.listID, item.deadline) }
     }

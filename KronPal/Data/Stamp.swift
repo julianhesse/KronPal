@@ -55,7 +55,7 @@ struct Record: Codable, Equatable {
 /// Which edits a text already contains: for each device the stamp of its last one. This tells text
 /// that was written after reading the other one from text written at the same time.
 /// Kept among the stamps as `notes@a1b2c3d4e5f6`, so it travels with the row.
-struct TextEdits: Equatable {
+nonisolated struct TextEdits: Equatable {
   private static let start = "notes@"
   private(set) var last: [String: String]
   init(_ stamps: [String: String]) { last = stamps.filter { $0.key.hasPrefix(Self.start) } }
