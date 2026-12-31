@@ -4,10 +4,12 @@ import SwiftUI
 struct SlotSelection: Equatable {
   let start: Int
   let length: Int
+  private let click: Bool
   init(from: CGFloat, to: CGFloat, hour: CGFloat) {
     func minute(_ y: CGFloat) -> Double { min(1440, max(0, Double(y / hour) * 60)) }
     let (a, b) = (minute(min(from, to)), minute(max(from, to)))
-    if abs(to - from) < 5 {
+    click = abs(to - from) < 5
+    if click {
       // A plain click gets one hour, starting at the half hour that was clicked.
       start = min(1380, Int(minute(from) / 30) * 30)
       length = 60
@@ -15,6 +17,28 @@ struct SlotSelection: Equatable {
       start = min(1425, Int(a / 15) * 15)
       length = max(15, min(1440, Int((b / 15).rounded(.up)) * 15) - start)
     }
+  }
+  func span(on day: Date, calendar: Calendar) -> BlockDrag.Span? {
+    guard let begin = BlockDrag.time(start, on: day, calendar: calendar),
+      let end = BlockDrag.time(start + length, on: day, calendar: calendar)
+    else { return nil }
+    let elapsed = click ? length : max(15, Int(end.timeIntervalSince(begin) / 60))
+    return BlockDrag.Span(id: BlockDrag.newTask, start: begin, length: elapsed)
+  }
+}
+
+extension Store {
+  /// The grid always shows 24 hours, even on days when the clocks change.
+  func gridFrame(_ start: Date, _ end: Date, on day: Date) -> ClosedRange<CGFloat> {
+    let top = gridHour(start, on: day) * HourGrid.hour + 1
+    let bottom = gridHour(end, on: day) * HourGrid.hour - 1
+    return top...max(top + 1, bottom)
+  }
+  func gridHour(_ time: Date, on date: Date) -> Double {
+    if time <= date { return 0 }
+    if time >= day(1, from: date) { return 24 }
+    let parts = calendar.dateComponents([.hour, .minute, .second], from: time)
+    return Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60 + Double(parts.second ?? 0) / 3600
   }
 }
 
@@ -78,8 +102,9 @@ struct DayColumn: View {
     var frame: CGRect { CGRect(x: left, y: top + 1, width: max(1, width), height: height) }
   }
   private func spot(_ p: Placement, inset: CGFloat, in column: CGFloat) -> Spot {
-    let top = y(p.item.start)
-    let height = max(1, y(p.item.end) - top - 2)
+    let frame = store.gridFrame(p.item.start, p.item.end, on: date)
+    let top = frame.lowerBound - 1
+    let height = frame.upperBound - frame.lowerBound
     let width = (column - inset) / CGFloat(p.columns)
     let left = inset + CGFloat(p.column) * width + 3
     return Spot(left: left, top: top, width: width - 6, height: height, column: column)
@@ -106,17 +131,13 @@ struct DayColumn: View {
         selection = nil
         ignoring = false
       }
-      guard let selection else { return }
-      var draft = TaskDraft(start: time(selection.start))
-      draft.length = selection.length
-      draft.estimate = String(selection.length)
+      guard let span = selection?.span(on: date, calendar: store.calendar) else { return }
+      var draft = TaskDraft(start: span.start)
+      draft.length = span.length
+      draft.estimate = String(span.length)
       draft.scheduled = true
       editor.open(draft, at: .slot(date), in: store)
     }
-  }
-  private func time(_ minute: Int) -> Date {
-    store.calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: date)
-      ?? date
   }
 
   /// Shows the range while dragging, then the unsaved task while its popover is open.
@@ -135,11 +156,8 @@ struct DayColumn: View {
       )
       .allowsHitTesting(false).taskPopover(.slot(date)).offset(x: 3, y: top)
     }
-    if let selection {
-      shape(
-        "New task", from: time(selection.start),
-        to: time(selection.start).adding(minutes: selection.length), hue: Hue.blue.tone,
-        width: width)
+    if let span = selection?.span(on: date, calendar: store.calendar) {
+      shape("New task", from: span.start, to: span.end, hue: Hue.blue.tone, width: width)
     } else if let draft = newEntry, store.calendar.isDate(draft.start, inSameDayAs: date) {
       let top = y(draft.start)
       let height = max(14, y(draft.end) - top - 2)
@@ -212,12 +230,7 @@ struct DayColumn: View {
   }
 
   private func y(_ time: Date) -> CGFloat {
-    if time <= date { return 0 }
-    if time >= store.day(1, from: date) { return 24 * hour }
-    let parts = store.calendar.dateComponents([.hour, .minute, .second], from: time)
-    return hour
-      * (CGFloat(parts.hour ?? 0) + CGFloat(parts.minute ?? 0) / 60 + CGFloat(parts.second ?? 0)
-        / 3600)
+    hour * store.gridHour(time, on: date)
   }
 
   @ViewBuilder private func block(
