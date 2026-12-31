@@ -24,9 +24,9 @@ import SwiftUI
           Toggle("Allow AI apps to use KronPal", isOn: $store.data.assistant.enabled)
         } footer: {
           Text(
-            "Connected AI apps can read your projects, tasks, tags and free time, and add or schedule "
-              + "tasks while KronPal is open. They cannot delete anything. What they read may be "
-              + "sent to the company behind the AI."
+            "Connected AI apps can read your projects, tasks, tags and calendar while KronPal is "
+              + "open. They can add tasks, and schedule, move or unschedule existing ones. They "
+              + "cannot delete anything. What they read may be sent to the company behind the AI."
           ).foregroundStyle(.secondary)
         }
         if store.data.assistant.enabled {

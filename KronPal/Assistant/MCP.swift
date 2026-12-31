@@ -134,13 +134,14 @@ enum AssistantCatalog {
   private static func list(_ item: JSON, _ about: String, _ low: Int, _ high: Int) -> JSON {
     ["type": "array", "description": about, "items": item, "minItems": low, "maxItems": high]
   }
+  /// `changes` is for tools that can alter what is there already, not just add to it.
   private static func tool(
-    _ name: String, _ title: String, _ about: String, reads: Bool, _ input: JSON
+    _ name: String, _ title: String, _ about: String, reads: Bool, changes: Bool, _ input: JSON
   ) -> JSON {
     [
       "name": name, "title": title, "description": about, "inputSchema": input,
       "annotations": [
-        "readOnlyHint": reads, "destructiveHint": false, "openWorldHint": false,
+        "readOnlyHint": reads, "destructiveHint": changes, "openWorldHint": false,
       ],
     ]
   }
@@ -163,12 +164,12 @@ enum AssistantCatalog {
       "list_projects", "List projects",
       "Lists all projects with their groups, deadline and progress, and the tags in use. Archived "
         + "projects and groups are left out, here and in the other tools. Only get_agenda still "
-        + "shows what was finished in them.", reads: true, object([:])),
+        + "shows what was finished in them.", reads: true, changes: false, object([:])),
     tool(
       "list_tasks", "List tasks",
       "Lists tasks. Shows open tasks unless status says otherwise. Tasks with repeats are habits: "
         + "they stay open and start over each time they are done. Their health_percent falls from "
-        + "100 to 0 until next_due.", reads: true,
+        + "100 to 0 until next_due.", reads: true, changes: false,
       object([
         "project_id": text("Only tasks of this project"),
         "status": ["type": "string", "enum": ["open", "done", "all"]] as JSON,
@@ -186,7 +187,7 @@ enum AssistantCatalog {
       "get_agenda", "Get agenda",
       "Shows scheduled tasks, events, planned time and free slots within working hours for each "
         + "day. Events may appear only as Busy. Items of type project_time are reserved for the "
-        + "tasks of that project or group, so plan those tasks there.", reads: true,
+        + "tasks of that project or group, so plan those tasks there.", reads: true, changes: false,
       object([
         "from": text("First date, like 2026-12-24. Today if left out"),
         "days": number("How many days. 7 if left out", 1, 31),
@@ -196,6 +197,7 @@ enum AssistantCatalog {
       "Creates one or more tasks, optionally with subtasks and a time on the calendar. Create "
         + "related tasks in one call, so the user can undo them together. At most "
         + "\(AssistantTools.createLimit) tasks per call, counting subtasks.", reads: false,
+      changes: false,
       object(
         [
           "tasks": list(
@@ -213,7 +215,7 @@ enum AssistantCatalog {
     tool(
       "schedule_tasks", "Schedule tasks",
       "Puts existing open tasks on the calendar, moves them or takes them off again. Make related "
-        + "changes in one call, so the user can undo them together.", reads: false,
+        + "changes in one call, so the user can undo them together.", reads: false, changes: true,
       object(
         [
           "changes": list(

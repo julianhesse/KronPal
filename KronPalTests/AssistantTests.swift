@@ -314,6 +314,12 @@ import XCTest
     let listed = try XCTUnwrap(send("tools/list")["result"] as? JSON)
     XCTAssertEqual(listed["resultType"] as? String, "complete")
     XCTAssertEqual(rows(listed, "tools").count, 5)
+    func hinted(_ hint: String) -> [String] {
+      rows(listed, "tools").filter { ($0["annotations"] as? JSON)?[hint] as? Bool == true }
+        .compactMap { $0["name"] as? String }
+    }
+    XCTAssertEqual(hinted("readOnlyHint"), ["list_projects", "list_tasks", "get_agenda"])
+    XCTAssertEqual(hinted("destructiveHint"), ["schedule_tasks"])
     let called = try XCTUnwrap(send("tools/call", ["name": "list_projects"])["result"] as? JSON)
     XCTAssertEqual(called["isError"] as? Bool, false)
     func code(_ answer: JSON) -> Int? { (answer["error"] as? JSON)?["code"] as? Int }
