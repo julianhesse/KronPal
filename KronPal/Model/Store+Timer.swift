@@ -153,9 +153,10 @@ extension Store {
   }
   /// Saves what is still being typed and the time so far. A timer from another device keeps running
   /// there.
-  func quit() {
+  @discardableResult func quit() -> Bool {
     finishEditing()
     if ownsTimer { checkpoint() }
+    return !isUnsaved || save()
   }
   func toggleTimer() { if running { pause() } else { resume() } }
   func adjust(_ minutes: Int) {

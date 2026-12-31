@@ -136,6 +136,32 @@ import XCTest
     XCTAssertEqual(late.data.closeMinute, 1439)
     XCTAssertFalse(late.free(on: late.day(1)).isEmpty)
   }
+  func testQuitRetriesOnlyUnsavedWork() throws {
+    let store = open()
+    let sql = try SQLite(file.path)
+    try sql.run("CREATE TRIGGER fail BEFORE INSERT ON task BEGIN SELECT RAISE(ABORT, 'Full'); END")
+    store.addTask("Keep")
+    XCTAssertFalse(store.quit())
+    try sql.run("DROP TRIGGER fail")
+    XCTAssertTrue(store.quit())
+    XCTAssertEqual(open().data.tasks.map(\.title), ["Keep"])
+  }
+
+  func testQuitAfterFailedLoadOffersTheEditsForExport() throws {
+    try Data("broken".utf8).write(to: file)
+    let store = open()
+    XCTAssertTrue(store.quit())
+    store.editors[UUID()] = { [weak store] in
+      store?.editors = [:]
+      store?.addTask("Keep")
+    }
+    XCTAssertFalse(store.quit())
+    let url = folder.appending(path: "copy.json")
+    try store.exportJSON(to: url)
+    let copy = try Portable.decode(Data(contentsOf: url), DateFormat(.current))
+    XCTAssertEqual(copy.tasks.map(\.title), ["Keep"])
+  }
+
   func testDamagedFilesAreLeftAlone() async throws {
     let garbage = Data("not a journal".utf8)
     try garbage.write(to: legacy)

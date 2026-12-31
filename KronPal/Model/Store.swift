@@ -33,7 +33,8 @@ private struct TaskIndex {
       }
       if data.habits != oldValue.habits || data.habitLog != oldValue.habitLog { habitCache = nil }
       noticesChanged = true
-      if holdsSaving { isUnsaved = true } else { save() }
+      if data != oldValue { isUnsaved = true }
+      if !holdsSaving { save() }
     }
   }
   @ObservationIgnored var agendaCache: AgendaCache?
@@ -58,7 +59,7 @@ private struct TaskIndex {
   let clock: AppClock
   @ObservationIgnored let database: Database?
   @ObservationIgnored private var holdsSaving = false
-  @ObservationIgnored private var isUnsaved = false
+  @ObservationIgnored private(set) var isUnsaved = false
   /// False for demos and tests, and when the saved data could not be read.
   var isSaved: Bool { database != nil }
   private(set) var storageError: String?
@@ -198,14 +199,12 @@ private struct TaskIndex {
     holdsSaving = true
     let result = change()
     holdsSaving = false
-    if isUnsaved {
-      isUnsaved = false
-      save()
-    }
+    if isUnsaved { save() }
     return result
   }
   @discardableResult func save() -> Bool {
     guard commit(data) else { return false }
+    isUnsaved = false
     if database != nil { onSave() }
     return true
   }

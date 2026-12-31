@@ -19,6 +19,7 @@ struct MyApp: App {
   @State private var store: Store
   private let ticker: AnyCancellable
   #if os(macOS)
+    @NSApplicationDelegateAdaptor(QuitDelegate.self) private var delegate
     private let termination: AnyCancellable
     private let calendarChanges: AnyCancellable
     private let switches: [AnyCancellable]
@@ -61,7 +62,6 @@ struct MyApp: App {
       termination = NotificationCenter.default.publisher(
         for: NSApplication.willTerminateNotification
       ).sink { _ in
-        initial.quit()
         notifier?.finish()
         initial.openFolder.finish()
       }
@@ -85,6 +85,7 @@ struct MyApp: App {
             Task { @MainActor in await initial.refreshConnection() }
           },
       ]
+      delegate.store = initial
       Task { @MainActor in await initial.refreshConnection() }
       if initial.isSaved {
         AssistantLink.listen(at: AssistantLink.path()) { AssistantTools(store: initial).answer($0) }
@@ -121,6 +122,39 @@ struct MyApp: App {
   }
 }
 #if os(macOS)
+  private final class QuitDelegate: NSObject, NSApplicationDelegate {
+    weak var store: Store?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+      guard let store else { return .terminateNow }
+      while !store.quit() {
+        let alert = NSAlert()
+        alert.messageText = "Your changes haven’t been saved."
+        alert.informativeText = store.storageError ?? ""
+        if store.isSaved { alert.addButton(withTitle: "Try Again") }
+        let export = alert.addButton(withTitle: "Export JSON and Quit…")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        let discard = alert.addButton(withTitle: "Quit Anyway")
+        discard.hasDestructiveAction = true
+        sender.activate()
+        let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        guard alert.buttons.indices.contains(index) else { return .terminateCancel }
+        let choice = alert.buttons[index]
+        if choice === discard { return .terminateNow }
+        if choice === export {
+          do { return try store.exportJSON() ? .terminateNow : .terminateCancel }
+          catch {
+            NSAlert(error: error).runModal()
+            return .terminateCancel
+          }
+        }
+        if choice === cancel { return .terminateCancel }
+      }
+      return .terminateNow
+    }
+  }
+
   struct MenuActions: View {
     @Environment(Store.self) var store
     @Environment(\.openWindow) var openWindow
@@ -141,7 +175,6 @@ struct MyApp: App {
       }
       SettingsLink { Text("Settings") }
       Button("Quit") {
-        store.quit()
         NSApp.terminate(nil)
       }
     }

@@ -31,7 +31,7 @@ import UniformTypeIdentifiers
         }
         Section {
           LabeledContent("All your data in one file") {
-            Button("Export…") { export() }
+            Button("Export…") { attempt { _ = try store.exportJSON() } }
             Button("Import…") { pickImport() }
           }
           LabeledContent("Backups") {
@@ -108,16 +108,22 @@ import UniformTypeIdentifiers
       panel.allowedContentTypes = [.json]
       if panel.runModal() == .OK { importing = panel.url }
     }
-    private func export() {
+  }
+
+  extension Store {
+    func exportJSON() throws -> Bool {
       let panel = NSSavePanel()
       panel.allowedContentTypes = [.json]
       panel.nameFieldStringValue = "kronpal.json"
-      guard panel.runModal() == .OK, let url = panel.url, let database = store.database else { return }
+      guard panel.runModal() == .OK, let url = panel.url else { return false }
+      try exportJSON(to: url)
+      return true
+    }
+    func exportJSON(to url: URL) throws {
+      finishEditing()
       // Files leave out the running timer, so its time so far has to be in the log.
-      if store.ownsTimer { store.checkpoint() }
-      attempt {
-        try Portable.encode(store.withoutDraft(store.data), database.format).write(to: url, options: .atomic)
-      }
+      if ownsTimer { checkpoint() }
+      try Portable.encode(withoutDraft(data), DateFormat(calendar)).write(to: url, options: .atomic)
     }
   }
 #endif
