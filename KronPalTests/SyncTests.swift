@@ -313,6 +313,30 @@ import XCTest
     XCTAssertEqual(store.deadlineLabel(time)?.hasSuffix(", 15:00"), true)
   }
 
+  func testReminderDeadlinesAreGregorian() throws {
+    let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+    func date(_ text: String) throws -> Date {
+      try Date(text, strategy: .iso8601)
+    }
+    var due = DateComponents(year: 2026, month: 12, day: 24)
+    let midnight = try date("2026-12-23T23:00:00Z")
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), midnight)
+    // Only a day, so neither of these moves it.
+    due.timeZone = tokyo
+    due.calendar = Calendar(identifier: .buddhist)
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), midnight)
+    (due.hour, due.minute) = (15, 30)
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), try date("2026-12-24T06:30:00Z"))
+    due.timeZone = nil
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), try date("2026-12-24T14:30:00Z"))
+    // There is no midnight in Cairo on this day.
+    let cairo = try XCTUnwrap(TimeZone(identifier: "Africa/Cairo"))
+    let spring = DateComponents(year: 2026, month: 4, day: 24)
+    XCTAssertEqual(
+      AppleCalendarService.deadline(spring, in: cairo), try date("2026-04-23T22:00:00Z"))
+  }
+
   func testReturningReminderBringsItsNewTitle() async throws {
     let (store, fake) = make()
     await store.connect(.reminders)
