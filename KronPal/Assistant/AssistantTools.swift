@@ -174,6 +174,7 @@ struct AssistantTools {
   /// Most tasks one request may create, counting subtasks.
   static let createLimit = 200
   private static let overlapLimit = 10
+  static let titleLimit = 300
   static let notesLimit = 10_000
   static let tagLimit = 20
 
@@ -214,8 +215,14 @@ struct AssistantTools {
   }
 
   private func draft(_ input: AssistantInput, nested: Bool = false) throws -> Draft {
-    let title = (try input.string("title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    // Titles are a single line, as when typing them.
+    let title = (try input.string("title") ?? "").components(separatedBy: .newlines)
+      .joined(separator: " ").trimmingCharacters(in: .whitespaces)
     guard !title.isEmpty else { throw AssistantError("Every task needs a title.") }
+    guard title.count <= Self.titleLimit else {
+      throw AssistantError(
+        "title can have at most \(Self.titleLimit) characters. Put the details in notes.")
+    }
     var draft = Draft(
       title: title,
       estimate: try input.int("estimate_minutes", in: 1...1440) ?? WorkItem.defaultEstimate,

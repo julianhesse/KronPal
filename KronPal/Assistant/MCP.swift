@@ -146,7 +146,10 @@ enum AssistantCatalog {
     ]
   }
   private static let taskFields: JSON = [
-    "title": text("Short name of the task"),
+    "title": [
+      "type": "string", "maxLength": AssistantTools.titleLimit,
+      "description": "Short name of the task in one line. Details belong in notes",
+    ] as JSON,
     "estimate_minutes": number("Expected effort. 30 if left out", 1, 1440),
     "start": text("Local start time like 2026-12-24T14:00. Leave out to keep it unscheduled"),
     "deadline": text("Date like 2026-12-24"),

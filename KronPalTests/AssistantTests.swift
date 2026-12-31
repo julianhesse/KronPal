@@ -89,6 +89,21 @@ import XCTest
     XCTAssertEqual(store.redoTitle, "Redo AI: Add 4 Tasks")
     XCTAssertEqual(store.data.tasks, before)
   }
+  func testTitlesAreOneShortLine() throws {
+    let (store, tools) = make()
+    let long = String(repeating: "a", count: 300)
+    _ = try tools.call(
+      "create_tasks",
+      ["tasks": [["title": "\nCall Emily\nabout the exam \n", "subtasks": [["title": long]]]]])
+    XCTAssertEqual(store.data.tasks.suffix(2).map(\.title), ["Call Emily about the exam", long])
+    let before = store.data.tasks
+    for task: JSON in [["title": long + "a"], ["title": "A", "subtasks": [["title": long + "a"]]]] {
+      XCTAssertThrowsError(try tools.call("create_tasks", ["tasks": [task]])) {
+        XCTAssertTrue($0.localizedDescription.contains("notes"))
+      }
+    }
+    XCTAssertEqual(store.data.tasks, before)
+  }
   func testInvalidRequestChangesNothing() {
     let (store, tools) = make()
     let before = store.data.tasks
