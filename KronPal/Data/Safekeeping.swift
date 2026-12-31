@@ -218,26 +218,43 @@ extension Journal {
 
   /// "KronPal", unless something else has that name.
   static func freeName(in folder: URL) -> String {
-    let files = FileManager.default
-    func isFree(_ name: String) -> Bool {
-      let target = folder.appending(path: name)
-      guard files.fileExists(atPath: target.path) else { return true }
-      if let content = try? files.contentsOfDirectory(atPath: target.path),
-        content.allSatisfy({ $0 == ".DS_Store" })
-      {
-        return true
-      }
-      let export = try? JSONSerialization.jsonObject(
-        with: Data(contentsOf: target.appending(path: "kronpal.json")))
-      return (export as? [String: Any])?["format"] as? String == "kronpal"
-    }
     var name = "KronPal"
     var n = 2
-    while !isFree(name) {
+    while !canAdopt(folder.appending(path: name)) {
       name = "KronPal \(n)"
       n += 1
     }
     return name
+  }
+
+  /// A copied kronpal.json alone tells us nothing about the other files beside it.
+  nonisolated private static func canAdopt(_ target: URL) -> Bool {
+    let disk = FileManager.default
+    func linked(_ url: URL) -> Bool {
+      (try? disk.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+    guard !linked(target) else { return false }
+    guard disk.fileExists(atPath: target.path) else { return true }
+    guard let names = try? disk.contentsOfDirectory(atPath: target.path) else { return false }
+    if names.allSatisfy({ $0 == ".DS_Store" }) { return true }
+    let json = target.appending(path: "kronpal.json")
+    guard !linked(json), !linked(target.appending(path: "projects")),
+      let data = try? Data(contentsOf: json),
+      let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      file["format"] as? String == "kronpal",
+      let journal = try? Portable.decode(data, DateFormat(.current)),
+      let expected = try? OpenFiles(journal: journal, calendar: .current).all()
+    else { return false }
+    for (name, contents) in expected where name != "kronpal.json" && !name.contains("/") {
+      let url = target.appending(path: name)
+      guard !linked(url) else { return false }
+      guard disk.fileExists(atPath: url.path) else { continue }
+      guard let found = try? Data(contentsOf: url) else { return false }
+      // The guide says something else in every version, below the same title.
+      let title = contents.prefix { $0 != UInt8(ascii: "\n") }
+      guard found == contents || name == "README.md" && found.starts(with: title) else { return false }
+    }
+    return true
   }
 
   #if os(macOS)

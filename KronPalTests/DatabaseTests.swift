@@ -650,6 +650,51 @@ import XCTest
       atPath: target.appending(path: "projects").path)
     XCTAssertEqual(Set(left), ["My own.md", "Home-Garden- 1.md", "home-garden- 1 2.md"])
   }
+  func testChoosingAFolderProtectsFilesBesideACopiedExport() throws {
+    let store = open()
+    let files = try OpenFiles(journal: full(), calendar: .current).all()
+    let mine = Data("My own file".utf8)
+    let target = folder.appending(path: "KronPal")
+    try OpenFolder.write(files, to: target)
+    for name in ["README.md", "time.csv", "inbox.md", "plan.ics"] {
+      let url = target.appending(path: name)
+      try mine.write(to: url)
+      XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal 2")
+      try XCTUnwrap(files[name]).write(to: url)
+    }
+    XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal")
+    let readme = target.appending(path: "README.md")
+    let guide = try XCTUnwrap(files["README.md"])
+    try (guide + Data("Changed in a later version".utf8)).write(to: readme)
+    XCTAssertEqual(OpenFolder.freeName(in: folder), "KronPal", "Other versions have another guide")
+    try mine.write(to: readme)
+    store.openFolder.start(store)
+    store.openFolder.choose(folder)
+    store.openFolder.finish()
+    XCTAssertEqual(store.openFolder.target?.lastPathComponent, "KronPal 2")
+    XCTAssertEqual(try Data(contentsOf: readme), mine)
+    XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appending(path: "KronPal 2/kronpal.json").path))
+    store.openFolder.stop()
+  }
+  func testChosenFolderIsUpdatedAfterRelaunch() throws {
+    var store = open()
+    store.addTask("First")
+    store.openFolder.start(store)
+    store.openFolder.choose(folder)
+    store.openFolder.finish()
+    let target = try XCTUnwrap(store.openFolder.target)
+    // As if another version of KronPal had written it.
+    let time = target.appending(path: "time.csv")
+    try Data("old\n".utf8).write(to: time)
+    store = open()
+    store.openFolder.start(store)
+    store.addTask("Second")
+    store.openFolder.finish()
+    XCTAssertNotEqual(try Data(contentsOf: time), Data("old\n".utf8))
+    let inbox = try String(contentsOf: target.appending(path: "inbox.md"), encoding: .utf8)
+    XCTAssertTrue(inbox.contains("Second"))
+    store.openFolder.stop()
+  }
   func testOpenFolderLeavesOtherFilesAlone() throws {
     let other = folder.appending(path: "KronPal/projects")
     try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
