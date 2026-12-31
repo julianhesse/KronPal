@@ -10,6 +10,38 @@ import UniformTypeIdentifiers
 
     var body: some View {
       let folder = store.openFolder
+      if !store.isSaved, let file = store.storageURL {
+        Form {
+          Section("Saving is disabled") {
+            Text(store.storageError ?? "")
+            if let error { Text(error).foregroundStyle(KP.urgent) }
+            Button("Show Data Folder") { show(file.deletingLastPathComponent()) }
+            Button("Export New Changes…") { attempt { _ = try store.exportJSON() } }
+          }
+          Section("Backups") {
+            Button("Show Backups") { store.backupFolder.map(show) }.disabled(store.backups.isEmpty)
+            Button("Restore from Backup…") { pickImport() }
+          }
+        }.formStyle(.grouped)
+          .confirmationDialog(
+            "Start again from “\(importing?.lastPathComponent ?? "")”?",
+            isPresented: Binding(get: { importing != nil }, set: { if !$0 { importing = nil } }),
+            presenting: importing
+          ) { url in
+            Button("Move Original Aside and Restore", role: .destructive) {
+              attempt {
+                try store.recover(from: url)
+                store.errorMessage = "Backup restored. Reopen KronPal to start notifications and AI connections."
+              }
+            }
+          } message: { _ in
+            Text("KronPal keeps the original database in the data folder and saves new edits separately in Backups.")
+          }
+      } else {
+        normal(folder)
+      }
+    }
+    private func normal(_ folder: OpenFolder) -> some View {
       Form {
         if let error { Text(error).foregroundStyle(KP.urgent) }
         Section {
@@ -106,6 +138,7 @@ import UniformTypeIdentifiers
     private func pickImport() {
       let panel = NSOpenPanel()
       panel.allowedContentTypes = [.json]
+      if !store.isSaved { panel.directoryURL = store.backupFolder }
       if panel.runModal() == .OK { importing = panel.url }
     }
   }

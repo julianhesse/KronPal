@@ -136,6 +136,45 @@ final class Database {
     try files.moveItem(at: draft, to: url)
   }
 
+  /// Build a complete replacement before moving the original and its SQLite side files together.
+  static func recover(
+    _ journal: Journal, at url: URL, calendar: Calendar, now: @escaping () -> Date
+  ) throws {
+    let files = FileManager.default
+    let folder = url.deletingLastPathComponent()
+    let draft = folder.appending(path: UUID().uuidString + ".sqlite")
+    defer {
+      for end in ["", "-wal", "-shm", "-journal"] { try? files.removeItem(atPath: draft.path + end) }
+    }
+    let replacement = try Database(draft, calendar: calendar, now: now)
+    defer { replacement.close() }
+    try replacement.commit(journal)
+    _ = try replacement.load()
+    try replacement.sql.run("PRAGMA journal_mode = DELETE")
+    replacement.close()
+
+    let original = folder.appending(path: "KronPal before recovery \(UUID()).sqlite")
+    var moved: [(URL, URL)] = []
+    do {
+      for end in ["-wal", "-shm", "-journal", ""] {
+        let source = URL(fileURLWithPath: url.path + end)
+        guard files.fileExists(atPath: source.path) else { continue }
+        guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+          throw DataError("The original database is not a regular file.")
+        }
+        let destination = URL(fileURLWithPath: original.path + end)
+        try files.moveItem(at: source, to: destination)
+        moved.append((source, destination))
+      }
+      try files.moveItem(at: draft, to: url)
+    } catch {
+      for (source, destination) in moved.reversed() {
+        try files.moveItem(at: destination, to: source)
+      }
+      throw error
+    }
+  }
+
   // MARK: Reading
 
   private func row(_ table: Table, _ raw: [String: Value]) -> Row {

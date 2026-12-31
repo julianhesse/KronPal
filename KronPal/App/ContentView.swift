@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
   @Environment(Store.self) private var store
   #if os(macOS)
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
   #endif
   var body: some View {
@@ -86,6 +87,14 @@ struct ContentView: View {
       HStack(spacing: 12) {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
         Text(message).lineLimit(3)
+        #if os(macOS)
+          if store.storageError != nil {
+            Button("Data Settings…") {
+              store.settingsTab = "Data"
+              openSettings()
+            }
+          }
+        #endif
         if store.storageError == nil {
           Button {
             store.errorMessage = nil

@@ -162,6 +162,45 @@ import XCTest
     XCTAssertEqual(copy.tasks.map(\.title), ["Keep"])
   }
 
+  func testRecoveryKeepsTheOriginalAndNewEdits() throws {
+    let original = Data("damaged".utf8)
+    try original.write(to: file)
+    let store = open()
+    let backups = try XCTUnwrap(store.backupFolder)
+    try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+    let backup = backups.appending(path: "earlier.json")
+    try original.write(to: backup)
+    XCTAssertEqual(store.backups, [backup])
+    XCTAssertThrowsError(try store.recover(from: backup))
+    XCTAssertEqual(try Data(contentsOf: file), original)
+    store.addTask("New")
+    let format = DateFormat(.current)
+    try Portable.encode(Journal(notes: [Note(text: "Old")]), format).write(to: backup)
+    try store.recover(from: backup)
+    XCTAssertNil(store.storageError)
+    XCTAssertEqual(open().data.notes.map(\.text), ["Old"])
+    let edits = try XCTUnwrap(store.backups.first { $0.lastPathComponent.hasPrefix("Edits") })
+    XCTAssertEqual(try Portable.decode(Data(contentsOf: edits), format).tasks.map(\.title), ["New"])
+    XCTAssertEqual(try savedOriginal(), original)
+  }
+  private func savedOriginal() throws -> Data {
+    let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    return try Data(contentsOf: XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("KronPal before") }))
+  }
+  func testRecoveryMovesANewerDatabaseAside() throws {
+    let sql = try SQLite(file.path)
+    try sql.run("PRAGMA user_version = 99")
+    sql.close()
+    let original = try Data(contentsOf: file)
+    let store = open()
+    XCTAssertFalse(store.isSaved)
+    let backup = folder.appending(path: "backup.json")
+    try Portable.encode(Journal(), DateFormat(.current)).write(to: backup)
+    try store.recover(from: backup)
+    XCTAssertTrue(store.isSaved)
+    XCTAssertEqual(try savedOriginal(), original)
+  }
+
   func testDamagedFilesAreLeftAlone() async throws {
     let garbage = Data("not a journal".utf8)
     try garbage.write(to: legacy)

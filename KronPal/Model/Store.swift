@@ -57,7 +57,9 @@ private struct TaskIndex {
   private(set) var today: Date
   private(set) var calendar: Calendar
   let clock: AppClock
-  @ObservationIgnored let database: Database?
+  let storageURL: URL?
+  var database: Database?
+  var settingsTab = "General"
   @ObservationIgnored private var holdsSaving = false
   @ObservationIgnored private(set) var isUnsaved = false
   /// False for demos and tests, and when the saved data could not be read.
@@ -111,6 +113,7 @@ private struct TaskIndex {
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
     file: URL? = nil, legacy: URL? = nil, service: any CalendarService
   ) {
+    storageURL = file
     self.clock = clock
     self.calendar = calendar
     let date = clock.read()

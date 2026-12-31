@@ -5,7 +5,7 @@ extension Store {
   private static let dailyBackups = 30
   private static let importBackups = 10
   var backupFolder: URL? {
-    database?.url.deletingLastPathComponent().appending(path: "Backups")
+    storageURL?.deletingLastPathComponent().appending(path: "Backups")
   }
   /// Newest first.
   var backups: [URL] {
@@ -49,6 +49,30 @@ extension Store {
       named("[0-9]{4}-[0-9]{2}-[0-9]{2}").dropFirst(Self.dailyBackups)
       + named("[-0-9T]{19} before import").dropFirst(Self.importBackups)
     for url in old { try files.removeItem(at: url) }
+  }
+
+  func recover(from backup: URL) throws {
+    guard let storageURL, database == nil else { throw DataError("Recovery is unavailable.") }
+    let accessing = backup.startAccessingSecurityScopedResource()
+    defer { if accessing { backup.stopAccessingSecurityScopedResource() } }
+    let format = DateFormat(calendar)
+    var next = try Portable.decode(Data(contentsOf: backup), format)
+    next.events.removeAll { $0.externalID != nil }
+    next.sync = SyncSettings()
+    next.assistant = AssistantSettings()
+    finishEditing()
+    finishDraft("")
+    if ownsTimer { checkpoint() }
+    if isUnsaved, let backupFolder {
+      try FileManager.default.createDirectory(at: backupFolder, withIntermediateDirectories: true)
+      let copy = backupFolder.appending(path: "Edits before recovery \(UUID()).json")
+      try Portable.encode(data, format).write(to: copy, options: .withoutOverwriting)
+    }
+    try Database.recover(next, at: storageURL, calendar: calendar, now: clock.read)
+    let opened = try Database(storageURL, calendar: calendar, now: clock.read)
+    let loaded = try opened.load()
+    database = opened
+    show(loaded)
   }
 
   /// Replaces all projects, tasks, time blocks, notes and logged time with those of a file. What is there now is
