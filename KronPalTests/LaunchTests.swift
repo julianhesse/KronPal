@@ -48,6 +48,13 @@ import XCTest
     XCTAssertFalse(files.fileExists(atPath: file.path))
   }
 
+  func testProblemReportOnlyNamesTheVersions() {
+    let system = OperatingSystemVersion(majorVersion: 27, minorVersion: 1, patchVersion: 0)
+    XCTAssertEqual(
+      ProjectPage.newIssue(app: "1.0", system: system).absoluteString,
+      ProjectPage.home.absoluteString + "/issues/new?body=%0A%0AKronPal%201.0%0AmacOS%2027.1.0")
+  }
+
   func testInvalidFolderDoesNotCountAsAnotherCopy() throws {
     try Data().write(to: folder)
     guard case .unavailable = LaunchLock.acquire(folder) else { return XCTFail() }

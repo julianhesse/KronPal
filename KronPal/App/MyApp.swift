@@ -108,6 +108,7 @@ struct MyApp: App {
         UndoCommands(store: store)
         SearchCommands(store: store)
         PipCommands(store: store)
+        ProjectPageCommands()
       }
       Settings { Preferences().environment(store).preferredColorScheme(.dark) }
       MenuBarExtra {
