@@ -117,7 +117,7 @@ extension Store {
     switch item {
     case .task(let t): return !t.done && t.id != data.session?.taskID && t.id != draftID
     case .event(let e): return !e.allDay && e.kind == .event
-    case .block(let b, _): return !openTasks(in: b).isEmpty
+    case .block(let b, _): return !openTasks(in: b, limit: 1).isEmpty
     }
   }
   var stillOpen: [WorkItem] { openTasks(in: agenda) }
@@ -156,7 +156,7 @@ extension Store {
     let cutoff = minute
     let running = items.prefix { $0.start <= cutoff }.filter { item in
       guard case .block(let block, _) = item else { return false }
-      return block.end > cutoff && !openTasks(in: block).isEmpty
+      return block.end > cutoff && !openTasks(in: block, limit: 1).isEmpty
     }
     return running.isEmpty ? late : (late + running).sorted { $0.start < $1.start }
   }
@@ -167,26 +167,41 @@ extension Store {
     return (dueItems(in: items) + started).filter(outsideFocus)
   }
   /// What to do next: an event you have to leave for, then what is late today, then the plan.
-  var nextItems: [AgendaItem] {
-    let soon = eventSoon.map(AgendaItem.event)
-    let due = dueItems(in: agenda(on: today))
-    return [soon].compactMap { $0 } + (due + upcoming).filter {
-      $0.id != soon?.id && outsideFocus($0)
-    }
+  var nextItems: [AgendaItem] { nextItems(limit: .max) }
+  func nextItems(limit: Int) -> [AgendaItem] {
+    nextItems(limit: limit, leaving: eventSoon)
   }
-  var next: AgendaItem? { nextItems.first }
+  func nextItems(limit: Int, leaving: Appointment?) -> [AgendaItem] {
+    guard limit > 0 else { return [] }
+    var result: [AgendaItem] = []
+    if let leaving {
+      result.append(.event(leaving))
+      if result.count == limit { return result }
+    }
+    for item in dueItems(in: agenda(on: today)) where outsideFocus(item) {
+      result.append(item)
+      if result.count == limit { return result }
+    }
+    for item in agenda where item.id != leaving?.id && isUpcoming(item) && outsideFocus(item) {
+      result.append(item)
+      if result.count == limit { break }
+    }
+    return result
+  }
+  var next: AgendaItem? { nextItems(limit: 1).first }
   /// The task that can be started now, nil when an event comes first.
-  var nextTask: WorkItem? {
-    switch next {
+  var nextTask: WorkItem? { taskToStart(next) }
+  func taskToStart(_ item: AgendaItem?) -> WorkItem? {
+    switch item {
     case .task(let task): task
-    case .block(let block, _): openTasks(in: block).first
+    case .block(let block, _): openTasks(in: block, limit: 1).first
     case .event, nil: nil
     }
   }
   /// Time that is running stands for its first task.
   func nextTitle(_ item: AgendaItem) -> String {
     guard case .block(let block, _) = item, block.start <= minute,
-      let task = openTasks(in: block).first
+      let task = openTasks(in: block, limit: 1).first
     else { return item.label }
     return task.title
   }

@@ -14,18 +14,29 @@ extension Store {
 
   /// The event to leave for within 15 minutes. Nothing planned earlier may hide it.
   var eventSoon: Appointment? {
-    let events = upcoming.compactMap { item -> Appointment? in
-      // One that just started makes way for the next while the seconds count.
-      guard case .event(let event) = item, !running || event.start > now else { return nil }
-      return minutesUntil(leaveTime(event)) <= 15 ? event : nil
+    let cutoff = running ? max(minute, now) : minute
+    var best: Appointment?
+    var earliest = Date.distantFuture
+    for event in data.events where event.kind == .event && !event.allDay && event.start > cutoff {
+      let leave = leaveTime(event)
+      // The agenda breaks equal departure times by start, then by calendar order.
+      if minutesUntil(leave) <= 15,
+        leave < earliest || leave == earliest && event.start < (best?.start ?? .distantFuture)
+      {
+        best = event
+        earliest = leave
+      }
     }
-    return events.min { leaveTime($0) < leaveTime($1) }
+    return best
   }
 
   /// Leaving on time matters more than the plan, so it wins over overtime.
   var pipRow: PipRow {
     if awaySince != nil { return .away }
-    if eventSoon != nil { return .leave }
+    return pipRow(leaving: eventSoon != nil)
+  }
+  func pipRow(leaving: Bool) -> PipRow {
+    if leaving { return .leave }
     return current != nil && remaining < 0 ? .overtime : .next
   }
 
@@ -39,9 +50,11 @@ extension Store {
   }
 
   /// When the next item needs you, short enough for one row.
-  func pipDetail(_ item: AgendaItem) -> String {
+  func pipDetail(_ item: AgendaItem, leaving: Bool? = nil) -> String {
     // Leaving tonight for an event after midnight matters more than its date.
-    if case .event(let event) = item, event.id == eventSoon?.id, let text = leaveText(event) {
+    if case .event(let event) = item, leaving ?? (event.id == eventSoon?.id),
+      let text = leaveText(event)
+    {
       return text
     }
     guard calendar.isDate(item.start, inSameDayAs: today) else {

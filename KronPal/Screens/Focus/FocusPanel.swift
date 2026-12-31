@@ -66,7 +66,9 @@ struct FocusPanel: View {
           }
           VStack(alignment: .leading, spacing: 8) {
             Text("Next")
-            let rows = linger.rows(store.nextItems, store: store, make: AgendaItem.task).prefix(3)
+            let plan = store.nextItems(limit: 3)
+            let first = store.taskToStart(plan.first)?.id
+            let rows = linger.rows(plan, store: store, make: AgendaItem.task).prefix(3)
             if rows.isEmpty { Text("Nothing else scheduled").foregroundStyle(KP.secondary) }
             ForEach(rows) { item in
               switch item {
@@ -74,13 +76,13 @@ struct FocusPanel: View {
                 TaskRow(
                   task: task, subtitle: focusRange(item.start, item.end, store),
                   willToggle: { linger.willToggle(task, among: rows) },
-                  start: task.id == store.nextTask?.id ? { store.start(task) } : nil
+                  start: task.id == first ? { store.start(task) } : nil
                 )
                 .help(task.title).contextMenu {
                   if !task.done { Button("Start focus") { store.start(task) } }
                 }
               case .event(let event): eventRow(event)
-              case .block(let block, let name): blockRows(block, name)
+              case .block(let block, let name): blockRows(block, name, first: first)
               }
             }
           }
@@ -113,11 +115,11 @@ struct FocusPanel: View {
   }
 
   /// Time set aside, with the tasks to do in it once it has begun.
-  private func blockRows(_ block: TimeBlock, _ name: String) -> some View {
+  private func blockRows(_ block: TimeBlock, _ name: String, first: UUID?) -> some View {
     let hue = store.color(block)
     let list = block.id.uuidString
-    let open = block.start <= store.minute ? store.openTasks(in: block).prefix(3) : []
-    let rows = linger.rows(Array(open), in: list, store: store) { $0 }
+    let open = block.start <= store.minute ? store.openTasks(in: block, limit: 3) : []
+    let rows = linger.rows(open, in: list, store: store) { $0 }
     return VStack(alignment: .leading, spacing: 8) {
       VStack(alignment: .leading, spacing: 0) {
         Text(name).font(.system(size: 14))
@@ -131,7 +133,7 @@ struct FocusPanel: View {
         TaskRow(
           task: task,
           willToggle: { linger.willToggle(task, in: list, among: rows) },
-          start: task.id == store.nextTask?.id ? { store.start(task) } : nil
+          start: task.id == first ? { store.start(task) } : nil
         ).help(task.title).padding(.leading, 14).contextMenu {
           if !task.done { Button("Start focus") { store.start(task) } }
         }

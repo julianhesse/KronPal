@@ -17,6 +17,26 @@ import XCTest
     return project
   }
 
+  func testShortPlanSkipsEmptyBlocksAndKeepsDepartureOrder() {
+    let store = make()
+    let owner = project(store)
+    let task = store.addTask("Write", projectID: owner.id)
+    store.reserve(owner.id, group: owner.groups[1].id, start: instant + 60)
+    let block = store.reserve(owner.id, start: instant + 120)
+    let later = Appointment(title: "Later", start: instant + 1800, duration: 30)
+    let first = Appointment(title: "First", start: instant + 600, duration: 5)
+    store.data.events = [
+      later, Appointment(title: "Travel", start: instant + 600, duration: 20, kind: .travel),
+      first, Appointment(title: "Break", start: instant + 30, duration: 5, kind: .rest),
+    ]
+    let late = store.addTask("Late", start: instant)
+    XCTAssertEqual(store.eventSoon?.id, first.id)
+    XCTAssertEqual(store.next?.id, first.id)
+    XCTAssertEqual(store.nextItems(limit: 3).map(\.id), [first.id, late.id, block.id])
+    XCTAssertEqual(store.nextItems.map(\.id), [first.id, late.id, block.id, later.id])
+    XCTAssertEqual(store.openTasks(in: block, limit: 1), [task])
+  }
+
   func testStepCountLooksOneLevelDown() {
     let s = make()
     let task = s.addTask("Trip")
