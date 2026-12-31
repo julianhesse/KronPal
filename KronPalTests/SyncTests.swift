@@ -66,6 +66,74 @@ import XCTest
     XCTAssertTrue(store.syncErrors.isEmpty)
   }
 
+  func testLostAccessIsShownAndKeepsWhatWasLoaded() async throws {
+    let (store, fake) = make()
+    fake.sources[1].isWritable = true
+    await store.connect(.calendar)
+    await store.connect(.reminders)
+    let events = store.data.events
+    fake.denied = [.calendar]
+    fake.events = []
+    await store.cameBack()
+    XCTAssertEqual(store.noAccess, [.calendar])
+    XCTAssertTrue(store.connected(.calendar))
+    XCTAssertEqual(store.data.events, events)
+    XCTAssertTrue(store.syncErrors.isEmpty, "The missing access says it all")
+    // Also when the user tries it by hand, or the access goes away while loading.
+    await store.connect(.calendar)
+    await store.loadEvents()
+    XCTAssertEqual(store.data.events, events)
+    XCTAssertTrue(store.syncErrors.isEmpty)
+    let event = try XCTUnwrap(events.first { $0.calendarID == "home" })
+    XCTAssertNil(store.move(event, to: event.start + 900, length: 30))
+    XCTAssertEqual(
+      store.errorMessage, CalendarFailure.denied(.calendar).localizedDescription)
+    store.toldNoAccess = [.calendar]
+    fake.denied = []
+    fake.events = [events[0]]
+    await store.cameBack()
+    XCTAssertTrue(store.noAccess.isEmpty)
+    XCTAssertTrue(store.toldNoAccess.isEmpty, "Tells again when it happens again")
+    XCTAssertEqual(store.data.events.map(\.title), [events[0].title])
+    // Nothing changed, so nothing is loaded.
+    fake.events = []
+    await store.cameBack()
+    XCTAssertEqual(store.data.events.count, 1)
+    fake.denied = [.calendar]
+    store.checkAccess()
+    store.disconnect(.calendar)
+    XCTAssertTrue(store.noAccess.isEmpty)
+  }
+
+  func testAccessLostWhileLoadingDeletesNothing() async {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let tasks = store.data.tasks
+    fake.reminders = []
+    fake.onAnswer = { fake.denied = [.reminders] }
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.tasks, tasks)
+    XCTAssertEqual(store.noAccess, [.reminders])
+  }
+
+  func testCompletionWithoutAccessIsSentLater() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.denied = [.reminders]
+    await store.cameBack()
+    store.toldNoAccess = [.reminders]
+    store.toggleDone(task)
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertEqual(store.noAccess, [.reminders])
+    XCTAssertTrue(store.toldNoAccess.isEmpty)
+    XCTAssertFalse(store.hasUnsent, "Nothing to try before there is access")
+    fake.denied = []
+    await store.cameBack()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+    XCTAssertEqual(store.task(task.id)?.done, true)
+  }
+
   func testExcludedCalendarStaysOut() async {
     let (store, fake) = make()
     store.data.events = [Appointment(title: "Local", start: store.now, duration: 30)]

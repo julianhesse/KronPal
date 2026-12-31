@@ -69,6 +69,10 @@ private struct TaskIndex {
   var errorMessage: String?
   /// What went wrong with the last sync of each app. The next one that works clears it.
   var syncErrors: [SyncKind: String] = [:]
+  /// Apps that are connected, but that macOS does not let KronPal read any more.
+  var noAccess: Set<SyncKind> = [] { didSet { noticesChanged = true } }
+  /// Those among them whose banner was closed. Settings still tells.
+  var toldNoAccess: Set<SyncKind> = []
   var backupError: String?
   let openFolder = OpenFolder()
   /// Runs after each successful save.

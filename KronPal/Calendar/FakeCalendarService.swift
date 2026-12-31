@@ -35,6 +35,7 @@ final class FakeCalendarService: CalendarService {
   private(set) var completionDates: [String: Date] = [:]
   func setCompleted(_ id: String, local: String?, _ done: Bool, at date: Date?) throws {
     if let failure { throw failure }
+    if denied.contains(.reminders) { throw CalendarFailure.missing }
     completedLocalID = local
     completions[id] = done
     completionDates[id] = date

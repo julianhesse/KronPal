@@ -52,6 +52,30 @@ import XCTest
     XCTAssertTrue(store.notices.isEmpty)
   }
 
+  func testOutdatedEventsStaySilentWithoutAccess() async {
+    let store = make()
+    let fake = FakeCalendarService()
+    store.service = fake
+    let system = FakeNotices()
+    let notifier = Notifier(store, system)
+    fake.events = [
+      Appointment(title: "Dentist", start: instant + 3600, duration: 30, externalID: "a")
+    ]
+    await store.connect(.calendar)
+    store.data.events.append(Appointment(title: "Own", start: instant + 3600, duration: 30))
+    store.addTask("Write", start: instant + 7200)
+    notifier.update()
+    XCTAssertEqual(Set(system.titles), ["Dentist", "Own", "Write"])
+    fake.denied = [.calendar]
+    await store.cameBack()
+    notifier.update()
+    XCTAssertEqual(system.titles, ["Own", "Write"])
+    fake.denied = []
+    await store.cameBack()
+    notifier.update()
+    XCTAssertEqual(Set(system.titles), ["Dentist", "Own", "Write"])
+  }
+
   func testArchivedTasksStaySilent() {
     let store = make()
     let project = Project(name: "Old", color: .blue)

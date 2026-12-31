@@ -322,6 +322,8 @@ extension Store {
       where !data.sync.includes(.calendar, event.calendarID) {
         throw CalendarFailure.notSynced
       }
+      // Otherwise it would look as if the event was gone.
+      guard service.authorized(.calendar) else { throw CalendarFailure.denied(.calendar) }
       var written = WrittenEvent()
       if let after = change.after {
         written = try service.save(

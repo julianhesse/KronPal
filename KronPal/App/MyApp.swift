@@ -81,8 +81,7 @@ struct MyApp: App {
         center.publisher(for: NSApplication.didBecomeActiveNotification)
           .sink { _ in
             FocusPip.shared.cameBack()
-            guard initial.hasUnsent else { return }
-            Task { @MainActor in await initial.refreshConnection() }
+            Task { @MainActor in await initial.cameBack() }
           },
       ]
       delegate.store = initial

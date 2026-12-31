@@ -124,9 +124,24 @@ extension Store {
   }
   /// Refreshes existing connections without ever prompting.
   func refreshConnection() async {
+    checkAccess()
     for kind in SyncKind.allCases where connected(kind) && service.authorized(kind) {
       await sync(kind, connecting: false)
     }
+  }
+  /// The user is back, perhaps from System Settings. Only loads again when there is a reason to.
+  func cameBack() async {
+    let before = noAccess
+    checkAccess()
+    if hasUnsent || !before.isSubset(of: noAccess) { await refreshConnection() }
+  }
+  /// Notices when macOS took the access away or gave it back. What was loaded before stays.
+  func checkAccess() {
+    let now = Set(SyncKind.allCases.filter { connected($0) && !service.authorized($0) })
+    toldNoAccess.formIntersection(now)
+    // Trying again could not work, so there is nothing else to say.
+    for kind in now { syncErrors[kind] = nil }
+    if now != noAccess { noAccess = now }
   }
   func disconnect(_ kind: SyncKind) {
     finishDetails()
@@ -136,6 +151,7 @@ extension Store {
     copy.removeUnsynced()
     data = copy
     syncErrors[kind] = nil
+    checkAccess()
   }
   /// Turning a source off takes effect right away. Turning it on needs a refresh to load its items.
   func setSynced(_ source: SyncSource, _ on: Bool) {
@@ -155,6 +171,8 @@ extension Store {
     } catch {
       setUnsent(id, true)
       syncErrors[.reminders] = CalendarFailure.unsent(item.title).localizedDescription
+      toldNoAccess.remove(.reminders)
+      checkAccess()
     }
   }
   /// As of the last refresh whose answer counted, like everything else that is shown.
@@ -166,7 +184,8 @@ extension Store {
     if on { ids.insert(id) } else { ids.remove(id) }
     data.sync.unsent = ids.isEmpty ? nil : ids
   }
-  var hasUnsent: Bool { data.sync.unsent != nil }
+  /// Whether there is something to send that Apple Reminders could accept now.
+  var hasUnsent: Bool { data.sync.unsent != nil && service.authorized(.reminders) }
   /// Tries completions again that failed before. What the user did here counts until it worked, so
   /// a refresh does not take it back. Returns the title of one that still fails.
   private func sendAgain(_ reminders: inout [WorkItem], _ repeating: Set<String>) -> String? {
@@ -210,7 +229,9 @@ extension Store {
     }
   }
   func loadEvents() async {
-    guard connected(.calendar) else { return }
+    checkAccess()
+    // Asking for the events could show a prompt.
+    guard connected(.calendar), service.authorized(.calendar) else { return }
     await sync(.calendar, connecting: false)
   }
   /// Loads one of the apps. Only this replaces its error, and only when the answer counts.
@@ -227,6 +248,8 @@ extension Store {
         else { return }
         // It may have been turned off while loading.
         guard connecting || connected(kind) else { return }
+        // Without access there are no events, which does not mean that they were deleted.
+        guard service.authorized(kind) else { throw CalendarFailure.denied(kind) }
         apply(sources, events, until: end)
       case .reminders:
         guard
@@ -234,12 +257,15 @@ extension Store {
             kind, { try await service.reminders() })
         else { return }
         guard connecting || connected(kind) else { return }
+        guard service.authorized(kind) else { throw CalendarFailure.denied(kind) }
         failure = apply(sources, reminders, ids, repeating).map(CalendarFailure.unsent)
       }
       syncErrors[kind] = failure?.localizedDescription
+      checkAccess()
     } catch {
       guard connecting || connected(kind) else { return }
       syncErrors[kind] = error.localizedDescription
+      checkAccess()
     }
   }
   private func apply(_ sources: [SyncSource], _ events: [Appointment], until end: Date) {
