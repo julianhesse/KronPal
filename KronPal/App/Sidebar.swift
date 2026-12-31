@@ -5,10 +5,6 @@ struct Sidebar: View {
   @State private var adding = false
   @State fileprivate var archiveShown = false
   @State fileprivate var deleting: Project?
-  @State private var name = ""
-  @State private var color = Hue.blue
-  @State private var due = false
-  @State private var deadline: Date?
   func row(
     _ title: String, _ screen: Screen, _ icon: String? = nil, _ project: Project? = nil,
     count: Int? = nil
@@ -83,35 +79,41 @@ struct Sidebar: View {
       } message: { _ in
         Text("Its tasks, notes and invested time will be deleted too. This can’t be undone.")
       }
-      .sheet(isPresented: $adding) {
-        VStack(alignment: .leading, spacing: 16) {
-          Text("New project").font(.title2)
-          TextField("Project name", text: $name)
-          ColorPalette(selection: color) { color = $0 }
-          Toggle("Set deadline", isOn: $due)
-          if due {
-            DatePicker(
-              "Deadline",
-              selection: Binding(get: { deadline ?? store.today }, set: { deadline = $0 }),
-              displayedComponents: .date)
-          }
-          HStack {
-            Spacer()
-            Button("Cancel") { adding = false }.keyboardShortcut(.cancelAction)
-            Button("Create") {
-              let p = Project(
-                name: name, color: color, deadline: due ? deadline ?? store.today : nil)
-              store.data.projects.append(p)
-              store.screen = .project(p.id)
-              adding = false
-              name = ""
-              due = false
-              deadline = nil
-            }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-              .keyboardShortcut(.defaultAction)
-          }
-        }.padding(24).frame(width: 410)
+      .sheet(isPresented: $adding) { NewProject() }
+  }
+}
+/// A view of its own, so that it starts empty each time it opens.
+private struct NewProject: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  @State private var name = ""
+  @State private var color = Hue.blue
+  @State private var due = false
+  @State private var deadline: Date?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("New project").font(.title2)
+      TextField("Project name", text: $name)
+      ColorPalette(selection: color) { color = $0 }
+      Toggle("Set deadline", isOn: $due)
+      if due {
+        DatePicker(
+          "Deadline",
+          selection: Binding(get: { deadline ?? store.today }, set: { deadline = $0 }),
+          displayedComponents: .date)
       }
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Create") {
+          let project = store.addProject(
+            name, color: color, deadline: due ? deadline ?? store.today : nil)
+          store.screen = .project(project.id)
+          dismiss()
+        }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+          .keyboardShortcut(.defaultAction)
+      }
+    }.padding(24).frame(width: 410)
   }
 }
 extension Sidebar {

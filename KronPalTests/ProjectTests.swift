@@ -46,6 +46,15 @@ import XCTest
     XCTAssertEqual(store.data.notes, [notes[0], notes[2], notes[1]])
     XCTAssertFalse(store.canRedo)
   }
+  func testNewProjectIsSavedWithoutStraySpaces() {
+    let store = Store(service: FakeCalendarService())
+    let project = store.addProject("  Move house \n", color: .orange, deadline: store.day(7))
+    XCTAssertEqual(store.data.projects, [project])
+    XCTAssertEqual(project.name, "Move house")
+    XCTAssertEqual(project.color, .orange)
+    XCTAssertEqual(project.deadline, store.day(7))
+    XCTAssertEqual(project.groups.count, 1, "It needs a group for new tasks")
+  }
   func testNotesCanBeEdited() {
     let store = Store(service: FakeCalendarService())
     store.addNote("Old")
