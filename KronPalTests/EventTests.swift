@@ -523,6 +523,48 @@ import XCTest
     XCTAssertEqual(fake.events[0].title, "Call", "Escape drops an edit")
   }
 
+  func testAnEventKeepsItsDetailsWhileItIsSomethingElse() async throws {
+    let store = await make()
+    store.data.projects = [Project(name: "P", color: .blue)]
+    let editor = TaskEditor()
+    var draft = TaskDraft(start: store.day(1) + 36000)
+    draft.title = "Call"
+    draft.scheduled = true
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.makeEvent(in: store)
+    XCTAssertEqual(editor.event?.length, 30)
+    editor.event?.calendarID = "work"
+    editor.event?.location = "Main Street 1"
+    editor.event?.repeats = .week
+    editor.event?.alert = 15
+    editor.event?.setAllDay(true, in: store)
+    editor.event?.setEnd(store.day(2), calendar: store.calendar)
+    var expected = try XCTUnwrap(editor.event)
+    for asProject in [false, true] {
+      if asProject { editor.makeProject(in: store) } else { editor.makeTask() }
+      XCTAssertNotNil(editor.draft)
+      // Dragging it on the calendar closes the editor and opens it again.
+      let (task, event) = (try XCTUnwrap(editor.draft), editor.switchedEvent)
+      editor.close(in: store, save: false)
+      XCTAssertNil(editor.switchedEvent)
+      editor.open(task, at: .slot(store.day(1)), in: store, switchedFrom: event)
+      editor.draft?.title += "!"
+      editor.draft?.notes = "Ask about the date"
+      editor.draft?.start += 86400
+      editor.draft?.length = 45
+      (expected.title, expected.notes) = (expected.title + "!", "Ask about the date")
+      (expected.start, expected.length) = (expected.start + 86400, 45)
+      editor.makeEvent(in: store)
+      XCTAssertEqual(editor.event, expected)
+    }
+    // The next entry starts from scratch.
+    editor.close(in: store, save: false)
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.makeEvent(in: store)
+    XCTAssertEqual(editor.event?.location, "")
+    XCTAssertEqual(editor.event?.calendarID, "home")
+  }
+
   func testTasksTurnIntoTimeForAProjectAndBack() async throws {
     let store = await make()
     let groups = ["One", "Two"].map { TaskGroup(name: $0) }

@@ -18,6 +18,7 @@ import SwiftUI
   var event: EventDraft?
   /// What the new event was before, so that it can still turn back.
   @ObservationIgnored var switched: TaskDraft?
+  @ObservationIgnored var switchedEvent: EventDraft?
   /// Stands for the new task in a preview.
   static let newTask = UUID()
   /// Stands for a project or group dragged in from outside.

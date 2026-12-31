@@ -21,6 +21,8 @@ import SwiftUI
   var kind: Kind { event != nil ? .event : draft?.reserves == true ? .project : .task }
   /// What the new event was before, as a task has more to it, such as its tags.
   @ObservationIgnored private(set) var switched: TaskDraft?
+  /// The same for an event that became a task or time for a project, with its calendar and alert.
+  @ObservationIgnored private(set) var switchedEvent: EventDraft?
   /// Whether a new task can become an event or time for a project.
   @ObservationIgnored var offersKinds = false
   private(set) var anchor: Anchor?
@@ -41,10 +43,13 @@ import SwiftUI
 
   /// Other popovers report closing too, so their dismissing click is ignored as well.
   func noteClosed() { closedAt = ProcessInfo.processInfo.systemUptime }
-  func open(_ new: TaskDraft, at place: Anchor, in store: Store) {
+  func open(
+    _ new: TaskDraft, at place: Anchor, in store: Store, switchedFrom old: EventDraft? = nil
+  ) {
     close(in: store)
     deselect()
     draft = new
+    switchedEvent = old
     anchor = place
     openings += 1
     if case .block(let id, _) = place { selected = id }
@@ -73,8 +78,8 @@ import SwiftUI
   /// Keeps what was typed, and the time.
   func makeEvent(in store: Store) {
     guard let old = draft else { return }
-    var new = EventDraft(start: old.start, length: old.length, in: store)
-    (new.title, new.notes) = (old.title, old.notes)
+    var new = switchedEvent ?? EventDraft(start: old.start, in: store)
+    (new.start, new.length, new.title, new.notes) = (old.start, old.length, old.title, old.notes)
     (draft, event, switched) = (nil, new, old)
   }
   func makeTask() {
@@ -87,7 +92,7 @@ import SwiftUI
     new.scheduled = true
     // It may have been time for a project before it was an event.
     new.reserves = false
-    (draft, event, switched) = (new, nil, nil)
+    (draft, event, switched, switchedEvent) = (new, nil, nil, old)
   }
   /// Time for a project, which keeps the project that was picked for the task.
   func makeProject(in store: Store) {
@@ -125,7 +130,7 @@ import SwiftUI
       openBlock = nil
       noteClosed()
     }
-    switched = nil
+    (switched, switchedEvent) = (nil, nil)
     if let old = event {
       event = nil
       anchor = nil
