@@ -58,7 +58,7 @@ extension Store {
   }
 
   func recover(from backup: URL) throws {
-    guard let storageURL, database == nil else { throw DataError("Recovery is unavailable.") }
+    guard locked, let storageURL, database == nil else { throw DataError("Recovery is unavailable.") }
     let accessing = backup.startAccessingSecurityScopedResource()
     defer { if accessing { backup.stopAccessingSecurityScopedResource() } }
     let format = DateFormat(calendar)

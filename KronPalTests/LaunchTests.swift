@@ -32,6 +32,22 @@ import XCTest
     try next.close()
   }
 
+  func testUnavailableLockDisablesOpeningAndRestoring() throws {
+    let files = FileManager.default
+    let lock = folder.appending(path: ".kronpal.lock")
+    try files.createDirectory(at: lock, withIntermediateDirectories: true)
+    let file = folder.appending(path: "kronpal.sqlite")
+    let store = Store(file: file, locked: LaunchLock.protect(folder), service: FakeCalendarService())
+    XCTAssertFalse(store.isSaved)
+    XCTAssertTrue(try XCTUnwrap(store.storageError).contains("file locking"))
+    store.addTask("Only in memory")
+    XCTAssertFalse(store.quit())
+    let backup = folder.appending(path: "copy.json")
+    try store.exportJSON(to: backup)
+    XCTAssertThrowsError(try store.recover(from: backup))
+    XCTAssertFalse(files.fileExists(atPath: file.path))
+  }
+
   func testInvalidFolderDoesNotCountAsAnotherCopy() throws {
     try Data().write(to: folder)
     guard case .unavailable = LaunchLock.acquire(folder) else { return XCTFail() }

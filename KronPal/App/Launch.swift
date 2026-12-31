@@ -12,10 +12,12 @@ import Foundation
     // Keep the file open until the process exits, even while the app is quitting.
     private static var held: FileHandle?
 
-    static func protect(_ folder: URL) {
+    static func protect(_ folder: URL) -> Bool {
       switch acquire(folder, wait: .seconds(2)) {
-      case .acquired(let file): held = file
-      case .unavailable: break
+      case .acquired(let file):
+        held = file
+        return true
+      case .unavailable: return false
       case .busy(let pid):
         if let pid, pid > 0, let app = NSRunningApplication(processIdentifier: pid),
           let id = Bundle.main.bundleIdentifier, app.bundleIdentifier == id
@@ -76,14 +78,15 @@ extension Store {
         value("--data-dir").map { URL(fileURLWithPath: $0) }
         ?? URL.applicationSupportDirectory.appending(path: "KronPal")
       #if os(macOS)
-        LaunchLock.protect(dir)
+        let locked = LaunchLock.protect(dir)
         let service = AppleCalendarService()
       #else
+        let locked = true
         let service = FakeCalendarService()
       #endif
       store = Store(
         file: dir.appending(path: "kronpal.sqlite"), legacy: dir.appending(path: "journal.json"),
-        service: service)
+        locked: locked, service: service)
       #if os(macOS)
         store.openFolder.start(store)
       #endif

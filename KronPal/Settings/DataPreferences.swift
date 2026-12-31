@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
           }
           Section("Backups") {
             Button("Show Backups") { store.backupFolder.map(show) }.disabled(store.backups.isEmpty)
-            Button("Restore from Backup…") { pickImport() }
+            Button("Restore from Backup…") { pickImport() }.disabled(!store.locked)
           }
         }.formStyle(.grouped)
           .confirmationDialog(

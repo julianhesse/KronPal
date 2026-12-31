@@ -58,6 +58,7 @@ private struct TaskIndex {
   private(set) var calendar: Calendar
   let clock: AppClock
   let storageURL: URL?
+  let locked: Bool
   var database: Database?
   var settingsTab = "General"
   @ObservationIgnored private var holdsSaving = false
@@ -111,9 +112,10 @@ private struct TaskIndex {
   @ObservationIgnored var onAlarm: (Bool) -> Void = { _ in }
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
-    file: URL? = nil, legacy: URL? = nil, service: any CalendarService
+    file: URL? = nil, legacy: URL? = nil, locked: Bool = true, service: any CalendarService
   ) {
     storageURL = file
+    self.locked = locked
     self.clock = clock
     self.calendar = calendar
     let date = clock.read()
@@ -123,7 +125,11 @@ private struct TaskIndex {
     self.service = service
     var initial = data
     var database: Database?
-    if let file {
+    if !locked {
+      storageError =
+        "KronPal couldn’t lock the data folder. Saving and restoring are disabled. "
+        + "Check write access or choose a drive that supports file locking."
+    } else if let file {
       do {
         let opened = try Database(file, legacy: legacy, calendar: calendar, now: clock.read)
         initial = try opened.load()
