@@ -5,6 +5,9 @@ import SwiftUI
     @Environment(Store.self) var store
     /// The app itself, started by the AI app as its connection to KronPal.
     private var program: String { Bundle.main.executablePath ?? "" }
+    /// Opened right after downloading, macOS runs an app from a hidden folder with another path each
+    /// time, so a copied one would soon lead nowhere.
+    static func isTemporary(_ path: String) -> Bool { path.contains("/AppTranslocation/") }
     private var command: String {
       let quoted = "'" + program.replacingOccurrences(of: "'", with: "'\\''") + "'"
       return "claude mcp add --scope user kronpal -- \(quoted) --mcp"
@@ -42,21 +45,32 @@ import SwiftUI
             Text("When this is off, AI apps only see which tasks have notes, but not the text.")
               .foregroundStyle(.secondary)
           }
-          Section {
-            LabeledContent("Claude Code") { CopyButton(title: "Copy command", text: command) }
-            LabeledContent("Claude and other apps") {
-              CopyButton(title: "Copy configuration", text: configuration)
+          if Self.isTemporary(program) {
+            Section("Connect") {
+              Text(
+                "Move KronPal to the Applications folder and open it from there first. Then you can "
+                  + "connect AI apps here.")
             }
-          } header: {
-            Text("Connect")
-          } footer: {
-            Text(
-              "Run the command in Terminal, or add the configuration to the MCP settings of "
-                + "your AI app. You only need to do this once."
-            ).foregroundStyle(.secondary)
+          } else {
+            connect
           }
         }
       }.formStyle(.grouped)
+    }
+    private var connect: some View {
+      Section {
+        LabeledContent("Claude Code") { CopyButton(title: "Copy command", text: command) }
+        LabeledContent("Claude and other apps") {
+          CopyButton(title: "Copy configuration", text: configuration)
+        }
+      } header: {
+        Text("Connect")
+      } footer: {
+        Text(
+          "Run the command in Terminal, or add the configuration to the MCP settings of "
+            + "your AI app. You only need to do this once."
+        ).foregroundStyle(.secondary)
+      }
     }
   }
 

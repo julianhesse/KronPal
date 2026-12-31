@@ -353,6 +353,13 @@ import XCTest
       XCTAssertEqual((answer["result"] as? JSON)?["protocolVersion"] as? String, version)
     }
   }
+  func testConnectionNeedsAPathThatStays() {
+    XCTAssertTrue(
+      AssistantPreferences.isTemporary(
+        "/private/var/folders/ab/cd/X/AppTranslocation/0A1B/d/KronPal.app/Contents/MacOS/KronPal"))
+    XCTAssertFalse(
+      AssistantPreferences.isTemporary("/Applications/KronPal.app/Contents/MacOS/KronPal"))
+  }
   func testLinkCarriesRequestsToTheApp() async throws {
     let (_, tools) = make()
     let path = URL.libraryDirectory.appending(path: "t\(UUID().uuidString.prefix(6)).sock").path
