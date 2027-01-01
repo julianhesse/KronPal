@@ -71,8 +71,12 @@ extension Store {
   }
   private var eventNotices: [Notice] {
     guard let lead = data.notifyEvents else { return [] }
+    // They may have been moved or deleted since KronPal could read them last.
+    let isOutdated = noAccess.contains(.calendar)
     return agenda.compactMap { item in
-      guard case .event(let event) = item, event.kind == .event, !event.allDay else { return nil }
+      guard case .event(let event) = item, event.kind == .event, !event.allDay,
+        !isOutdated || event.externalID == nil
+      else { return nil }
       let date = event.start - Double(lead) * 60
       guard date > now - Self.noticeGrace else { return nil }
       return Notice(

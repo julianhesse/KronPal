@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension SyncKind {
+  var noAccessText: String {
+    self == .calendar
+      ? "KronPal has no access to Calendar any more. The events you see may be out of date."
+      : "KronPal has no access to Reminders any more. Tasks are not synced until you allow it again."
+  }
+}
+
 #if os(macOS)
   struct Preferences: View {
     @Environment(Store.self) var store
@@ -89,7 +97,14 @@ import SwiftUI
               get: { on || loading },
               set: { if $0 { connect() } else { store.disconnect(kind) } })
           ).disabled(loading)
-          if let error = store.errorMessage { Text(error).foregroundStyle(KP.urgent) }
+          if store.noAccess.contains(kind) {
+            HStack {
+              Text(kind.noAccessText).foregroundStyle(KP.urgent)
+              Spacer()
+              AccessButton(kind: kind)
+            }
+          }
+          if let error = store.syncErrors[kind] { Text(error).foregroundStyle(KP.urgent) }
         } footer: {
           Text(
             kind == .calendar
@@ -118,6 +133,27 @@ import SwiftUI
       Task {
         await store.connect(kind)
         loading = false
+      }
+    }
+  }
+
+  /// Leads to where the user can give access back.
+  struct AccessButton: View {
+    @Environment(Store.self) private var store
+    let kind: SyncKind
+    var body: some View {
+      Button("Open System Settings") {
+        Task {
+          // Asks if macOS never did, as KronPal is not listed there before. Otherwise this does
+          // nothing without access.
+          await store.connect(kind)
+          let pane = kind == .calendar ? "Privacy_Calendars" : "Privacy_Reminders"
+          guard store.noAccess.contains(kind),
+            let url = URL(
+              string: "x-apple.systempreferences:com.apple.preference.security?" + pane)
+          else { return }
+          NSWorkspace.shared.open(url)
+        }
       }
     }
   }

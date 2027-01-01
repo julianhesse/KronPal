@@ -67,6 +67,12 @@ private struct TaskIndex {
   var isSaved: Bool { database != nil }
   private(set) var storageError: String?
   var errorMessage: String?
+  /// What went wrong with the last sync of each app. The next one that works clears it.
+  var syncErrors: [SyncKind: String] = [:]
+  /// Apps that are connected, but that macOS does not let KronPal read any more.
+  var noAccess: Set<SyncKind> = [] { didSet { noticesChanged = true } }
+  /// Those among them whose banner was closed. Settings still tells.
+  var toldNoAccess: Set<SyncKind> = []
   var backupError: String?
   let openFolder = OpenFolder()
   /// Runs after each successful save.
@@ -77,6 +83,12 @@ private struct TaskIndex {
   @ObservationIgnored var writes: [SyncKind: Int] = [:]
   /// A change to a repeating event, waiting for which ones are meant.
   var eventQuestion: EventChange?
+  /// What was typed for it. Nil when it was only moved or deleted.
+  @ObservationIgnored var questionDraft: EventDraft?
+  /// Edits of events that failed to save, the oldest first.
+  var unsavedEvents: [UnsavedEvent] = []
+  /// One of them the calendar should open again.
+  var reopenedEvent: UUID?
   /// An undo that would remove the later times of a repeating event, until the user agrees.
   var seriesUndo: EventChange?
   var lastCompleted: WorkItem?
@@ -231,7 +243,8 @@ private struct TaskIndex {
   }
   func day(_ offset: Int, from date: Date? = nil) -> Date {
     let start = date.map { calendar.startOfDay(for: $0) } ?? today
-    return calendar.date(byAdding: .day, value: offset, to: start)!
+    // Where the clocks change at midnight, a day can begin at 1:00, but the next one does not.
+    return calendar.startOfDay(for: calendar.date(byAdding: .day, value: offset, to: start)!)
   }
   func task(_ id: UUID?) -> WorkItem? { id.flatMap { indexedTasks().byID[$0] } }
   func project(_ id: UUID?) -> Project? { data.projects.first { $0.id == id } }

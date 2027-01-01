@@ -253,6 +253,7 @@ import XCTest
     XCTAssertFalse(store.save())
     XCTAssertEqual(store.storageError, problem)
     XCTAssertNil(store.errorMessage)
+    XCTAssertTrue(store.syncErrors.isEmpty)
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     try garbage.write(to: file)
     let again = open()
@@ -287,10 +288,11 @@ import XCTest
     XCTAssertFalse(store.save())
     fake.denied = [.reminders]
     await store.connect(.reminders)
-    XCTAssertNotNil(store.errorMessage)
+    XCTAssertNotNil(store.syncErrors[.reminders])
     XCTAssertEqual(store.storageError, problem)
     await store.refreshConnection()
-    XCTAssertNil(store.errorMessage)
+    XCTAssertNil(store.syncErrors[.calendar])
+    XCTAssertNotNil(store.syncErrors[.reminders], "Loading events says nothing about reminders")
     XCTAssertEqual(store.storageError, problem)
     try sql.run("DROP TRIGGER fail_save")
     XCTAssertTrue(store.save())
@@ -307,7 +309,7 @@ import XCTest
     try FileManager.default.removeItem(at: file)
     await store.connect(.reminders)
     XCTAssertNotNil(store.storageError)
-    XCTAssertNil(store.errorMessage)
+    XCTAssertTrue(store.syncErrors.isEmpty)
     XCTAssertEqual(store.data.tasks, [old])
   }
 

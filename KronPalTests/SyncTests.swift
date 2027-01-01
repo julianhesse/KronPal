@@ -28,20 +28,110 @@ import XCTest
     let (store, fake) = make()
     fake.denied = [.reminders]
     await store.connect(.calendar)
-    XCTAssertNil(store.errorMessage)
+    XCTAssertTrue(store.syncErrors.isEmpty)
     XCTAssertEqual(store.data.events.count, 2)
     XCTAssertTrue(store.data.tasks.isEmpty)
     await store.connect(.reminders)
-    XCTAssertNotNil(store.errorMessage)
+    XCTAssertNotNil(store.syncErrors[.reminders])
     XCTAssertFalse(store.connected(.reminders))
     XCTAssertTrue(store.connected(.calendar))
     fake.denied = []
     await store.connect(.reminders)
-    XCTAssertNil(store.errorMessage)
+    XCTAssertNil(store.syncErrors[.reminders])
     store.disconnect(.calendar)
     await store.refreshConnection()
     XCTAssertTrue(store.data.events.isEmpty)
     XCTAssertEqual(store.data.tasks.count, 2)
+  }
+
+  func testARefreshOnlyClearsItsOwnError() async throws {
+    let (store, fake) = make()
+    fake.sources[1].isWritable = true
+    await store.connect(.calendar)
+    await store.connect(.reminders)
+    let event = try XCTUnwrap(store.data.events.first { $0.calendarID == "home" })
+    let task = try XCTUnwrap(store.data.tasks.first)
+    fake.failure = CocoaError(.fileWriteUnknown)
+    store.move(event, to: event.start + 900, length: 30)
+    store.toggleDone(task)
+    let failed = try XCTUnwrap(store.errorMessage)
+    XCTAssertNotNil(store.syncErrors[.reminders])
+    XCTAssertNil(store.syncErrors[.calendar], "It has nothing to do with loading events")
+    await store.connect(.calendar)
+    XCTAssertEqual(store.errorMessage, failed)
+    XCTAssertNotNil(store.syncErrors[.reminders])
+    fake.failure = nil
+    await store.refreshConnection()
+    XCTAssertEqual(store.errorMessage, failed, "The event is still not saved")
+    XCTAssertTrue(store.syncErrors.isEmpty)
+  }
+
+  func testLostAccessIsShownAndKeepsWhatWasLoaded() async throws {
+    let (store, fake) = make()
+    fake.sources[1].isWritable = true
+    await store.connect(.calendar)
+    await store.connect(.reminders)
+    let events = store.data.events
+    fake.denied = [.calendar]
+    fake.events = []
+    await store.cameBack()
+    XCTAssertEqual(store.noAccess, [.calendar])
+    XCTAssertTrue(store.connected(.calendar))
+    XCTAssertEqual(store.data.events, events)
+    XCTAssertTrue(store.syncErrors.isEmpty, "The missing access says it all")
+    // Also when the user tries it by hand, or the access goes away while loading.
+    await store.connect(.calendar)
+    await store.loadEvents()
+    XCTAssertEqual(store.data.events, events)
+    XCTAssertTrue(store.syncErrors.isEmpty)
+    let event = try XCTUnwrap(events.first { $0.calendarID == "home" })
+    XCTAssertNil(store.move(event, to: event.start + 900, length: 30))
+    XCTAssertEqual(
+      store.errorMessage, CalendarFailure.denied(.calendar).localizedDescription)
+    store.toldNoAccess = [.calendar]
+    fake.denied = []
+    fake.events = [events[0]]
+    await store.cameBack()
+    XCTAssertTrue(store.noAccess.isEmpty)
+    XCTAssertTrue(store.toldNoAccess.isEmpty, "Tells again when it happens again")
+    XCTAssertEqual(store.data.events.map(\.title), [events[0].title])
+    // Nothing changed, so nothing is loaded.
+    fake.events = []
+    await store.cameBack()
+    XCTAssertEqual(store.data.events.count, 1)
+    fake.denied = [.calendar]
+    store.checkAccess()
+    store.disconnect(.calendar)
+    XCTAssertTrue(store.noAccess.isEmpty)
+  }
+
+  func testAccessLostWhileLoadingDeletesNothing() async {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let tasks = store.data.tasks
+    fake.reminders = []
+    fake.onAnswer = { fake.denied = [.reminders] }
+    await store.refreshConnection()
+    XCTAssertEqual(store.data.tasks, tasks)
+    XCTAssertEqual(store.noAccess, [.reminders])
+  }
+
+  func testCompletionWithoutAccessIsSentLater() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.denied = [.reminders]
+    await store.cameBack()
+    store.toldNoAccess = [.reminders]
+    store.toggleDone(task)
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertEqual(store.noAccess, [.reminders])
+    XCTAssertTrue(store.toldNoAccess.isEmpty)
+    XCTAssertFalse(store.hasUnsent, "Nothing to try before there is access")
+    fake.denied = []
+    await store.cameBack()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+    XCTAssertEqual(store.task(task.id)?.done, true)
   }
 
   func testExcludedCalendarStaysOut() async {
@@ -97,19 +187,19 @@ import XCTest
     let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
     fake.failure = CalendarFailure.missing
     store.toggleDone(task)
-    XCTAssertNotNil(store.errorMessage)
+    XCTAssertNotNil(store.syncErrors[.reminders])
     let completed = try XCTUnwrap(store.task(task.id)?.completed)
     await store.refreshConnection()
     XCTAssertEqual(store.task(task.id)?.done, true)
     XCTAssertEqual(store.task(task.id)?.completed, completed)
-    XCTAssertNotNil(store.errorMessage, "Still not in Apple Reminders")
+    XCTAssertNotNil(store.syncErrors[.reminders], "Still not in Apple Reminders")
     XCTAssertTrue(store.hasUnsent)
     fake.failure = nil
     await store.refreshConnection()
     XCTAssertEqual(fake.completions, ["Milk": true])
     XCTAssertEqual(fake.completionDates["Milk"], completed, "Not when it was sent")
     XCTAssertEqual(store.task(task.id)?.done, true)
-    XCTAssertNil(store.errorMessage)
+    XCTAssertNil(store.syncErrors[.reminders])
     XCTAssertFalse(store.hasUnsent)
     // From now on Apple Reminders decides again.
     await store.refreshConnection()
@@ -221,6 +311,30 @@ import XCTest
     XCTAssertNil(store.dueTime(day))
     XCTAssertEqual(store.dueTime(time), "15:00")
     XCTAssertEqual(store.deadlineLabel(time)?.hasSuffix(", 15:00"), true)
+  }
+
+  func testReminderDeadlinesAreGregorian() throws {
+    let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+    func date(_ text: String) throws -> Date {
+      try Date(text, strategy: .iso8601)
+    }
+    var due = DateComponents(year: 2026, month: 12, day: 24)
+    let midnight = try date("2026-12-23T23:00:00Z")
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), midnight)
+    // Only a day, so neither of these moves it.
+    due.timeZone = tokyo
+    due.calendar = Calendar(identifier: .buddhist)
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), midnight)
+    (due.hour, due.minute) = (15, 30)
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), try date("2026-12-24T06:30:00Z"))
+    due.timeZone = nil
+    XCTAssertEqual(AppleCalendarService.deadline(due, in: berlin), try date("2026-12-24T14:30:00Z"))
+    // There is no midnight in Cairo on this day.
+    let cairo = try XCTUnwrap(TimeZone(identifier: "Africa/Cairo"))
+    let spring = DateComponents(year: 2026, month: 4, day: 24)
+    XCTAssertEqual(
+      AppleCalendarService.deadline(spring, in: cairo), try date("2026-04-23T22:00:00Z"))
   }
 
   func testReturningReminderBringsItsNewTitle() async throws {
@@ -372,6 +486,78 @@ import XCTest
     XCTAssertEqual(store.data.tasks.map(\.title), ["Oat milk", "Bread"])
     XCTAssertEqual(store.data.tasks[0].id, milk.id)
     XCTAssertNotNil(store.data.tasks[0].start)
+  }
+
+  func testCompletionWaitsForItsList() async throws {
+    // Turns off one list, or Apple Reminders as a whole.
+    for whole in [false, true] {
+      let (store, fake) = make()
+      func turn(_ on: Bool) async {
+        if whole {
+          if on { await store.connect(.reminders) } else { store.disconnect(.reminders) }
+        } else {
+          store.setSynced(errands, on)
+          await store.refreshConnection()
+        }
+      }
+      await store.connect(.reminders)
+      let milk = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+      let bread = try XCTUnwrap(store.data.tasks.first { $0.title == "Bread" })
+      for task in [milk, bread] { store.update(task.id) { $0.start = store.now } }
+      await turn(false)
+      store.toggleDone(milk)
+      let completed = try XCTUnwrap(store.task(milk.id)?.completed)
+      // Its plan was all that kept it here.
+      store.update(milk.id) { $0.start = nil }
+      // Taken back here, and completed on the phone after that.
+      store.toggleDone(bread)
+      store.toggleDone(bread)
+      fake.reminders[1].setDone(true)
+      await store.refreshConnection()
+      XCTAssertTrue(fake.completions.isEmpty)
+      XCTAssertTrue(store.syncErrors.isEmpty)
+      XCTAssertFalse(store.hasUnsent, "Coming back to KronPal does not need a refresh for this")
+      await turn(true)
+      XCTAssertEqual(fake.completions, ["Milk": true])
+      XCTAssertEqual(fake.completionDates["Milk"], completed)
+      XCTAssertEqual(store.task(milk.id)?.done, true)
+      XCTAssertEqual(store.task(bread.id)?.done, true)
+      XCTAssertNil(store.data.sync.unsent)
+    }
+  }
+
+  func testFailedCompletionSurvivesTurningItsListOff() async throws {
+    let (store, fake) = make()
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    fake.failure = CalendarFailure.missing
+    store.toggleDone(task)
+    fake.failure = nil
+    store.setSynced(errands, false)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    store.setSynced(errands, true)
+    await store.refreshConnection()
+    XCTAssertEqual(fake.completions, ["Milk": true])
+  }
+
+  func testWaitingCompletionDoesNotFinishTheNextRound() async throws {
+    let (store, fake) = make()
+    fake.repeating = ["Milk"]
+    fake.reminders[0].deadline = store.today
+    await store.connect(.reminders)
+    let task = try XCTUnwrap(store.data.tasks.first { $0.title == "Milk" })
+    store.update(task.id) { $0.start = store.now }
+    store.setSynced(errands, false)
+    store.toggleDone(task)
+    // Completed on the phone in the meantime.
+    fake.reminders[0].deadline = store.day(7)
+    await store.refreshConnection()
+    store.setSynced(errands, true)
+    await store.refreshConnection()
+    XCTAssertTrue(fake.completions.isEmpty)
+    XCTAssertEqual(store.task(task.id)?.done, false)
+    XCTAssertEqual(store.task(task.id)?.deadline, store.day(7))
   }
 
   func testColorsFollowAppleUntilPicked() async throws {

@@ -39,7 +39,7 @@ enum CalendarFailure: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .denied(let kind):
-      "Allow \(kind == .calendar ? "Calendar" : "Reminders") access in System Settings under Privacy & Security, then try again."
+      "KronPal has no access to \(kind == .calendar ? "Calendar" : "Reminders"). Allow it in System Settings under Privacy & Security, then try again."
     case .missing: "The linked reminder could not be found."
     case .unsent(let title):
       "“\(title)” could not be updated in Apple Reminders. KronPal keeps your change and tries again."

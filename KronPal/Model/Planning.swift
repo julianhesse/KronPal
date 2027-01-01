@@ -241,7 +241,7 @@ extension Store {
       let capacity = capacity(on: target)
       for (t, relief) in candidates where t.minutes + capacity.minutes <= capacity.limit {
         if let deadline = t.deadline, day(0, from: deadline) <= target { continue }
-        if let start = sameTime(as: t.start!, on: target) {
+        if let start = time(for: t, on: target) {
           return Move(task: t, target: start, clears: clears, relief: relief)
         }
       }
@@ -253,12 +253,19 @@ extension Store {
     undoable("Move") { update(suggestion.task.id) { $0.start = suggestion.target } }
   }
   func moveToTomorrow(_ task: WorkItem) {
-    guard let start = task.start, let target = sameTime(as: start, on: day(1)) else { return }
+    guard let target = time(for: task, on: day(1)) else { return }
     move(Move(task: task, target: target))
   }
-  private func sameTime(as date: Date, on day: Date) -> Date? {
-    let time = calendar.dateComponents([.hour, .minute], from: date)
-    return calendar.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day)
+  /// The same time of day if it is free, otherwise the first one that is. On a full day the task
+  /// overlaps something, as moving it is still up to the user.
+  private func time(for task: WorkItem, on day: Date) -> Date? {
+    guard let start = task.start else { return nil }
+    let time = calendar.dateComponents([.hour, .minute], from: start)
+    guard
+      let same = calendar.date(bySettingHour: time.hour!, minute: time.minute!, second: 0, of: day)
+    else { return nil }
+    if isFree(same, task.minutes, except: task.id) { return same }
+    return freeSlot(task.minutes, on: day, except: task.id) ?? same
   }
   func removeTime(_ task: WorkItem) {
     undoable("Remove time") {

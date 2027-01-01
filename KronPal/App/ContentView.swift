@@ -75,6 +75,8 @@ struct ContentView: View {
         VStack(spacing: 10) {
           AlarmBanner()
           errorBanner
+          unsavedBanner
+          ForEach(SyncKind.allCases, id: \.self) { accessBanner($0) }
         }.padding(20)
           .animation(KP.motion(.spring(duration: 0.4, bounce: 0.2)), value: store.alarm)
       }
@@ -83,7 +85,10 @@ struct ContentView: View {
       #endif
   }
   @ViewBuilder private var errorBanner: some View {
-    if let message = store.storageError ?? store.errorMessage {
+    let failed = SyncKind.allCases.first { store.syncErrors[$0] != nil }
+    if let message = store.storageError ?? store.errorMessage
+      ?? failed.flatMap({ store.syncErrors[$0] })
+    {
       HStack(spacing: 12) {
         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
         Text(message).lineLimit(3)
@@ -96,16 +101,51 @@ struct ContentView: View {
           }
         #endif
         if store.storageError == nil {
-          Button {
-            store.errorMessage = nil
-          } label: {
-            Image(systemName: "xmark")
-          }.buttonStyle(.plain).help("Dismiss")
+          closeButton {
+            if store.errorMessage != nil {
+              store.errorMessage = nil
+            } else if let failed {
+              store.syncErrors[failed] = nil
+            }
+          }
         }
-      }.font(.system(size: 13)).padding(14)
-        .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14))
-        .frame(maxWidth: 600)
+      }.modifier(WarningBanner())
     }
+  }
+  /// One at a time, as there can be several.
+  @ViewBuilder private var unsavedBanner: some View {
+    if let unsaved = store.unsavedEvents.first {
+      HStack(spacing: 12) {
+        Image(systemName: "calendar.badge.exclamationmark").foregroundStyle(KP.warning)
+        Text("Your changes to “\(unsaved.title)” are not saved yet.").lineLimit(3)
+        Button("Open again") {
+          store.screen = .overview
+          store.reopenedEvent = unsaved.id
+        }
+        Button("Discard") { store.dropUnsaved(unsaved.id) }
+      }.modifier(WarningBanner())
+    }
+  }
+  @ViewBuilder private func accessBanner(_ kind: SyncKind) -> some View {
+    if store.noAccess.contains(kind), !store.toldNoAccess.contains(kind) {
+      HStack(spacing: 12) {
+        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(KP.warning)
+        Text(kind.noAccessText).lineLimit(3)
+        #if os(macOS)
+          AccessButton(kind: kind)
+        #endif
+        closeButton { store.toldNoAccess.insert(kind) }
+      }.modifier(WarningBanner())
+    }
+  }
+  private func closeButton(_ close: @escaping () -> Void) -> some View {
+    Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).help("Dismiss")
+  }
+}
+private struct WarningBanner: ViewModifier {
+  func body(content: Content) -> some View {
+    content.font(.system(size: 13)).padding(14)
+      .background(KP.warningTint, in: RoundedRectangle(cornerRadius: 14)).frame(maxWidth: 600)
   }
 }
 extension Store {

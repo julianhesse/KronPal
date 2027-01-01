@@ -387,6 +387,105 @@ import XCTest
     XCTAssertEqual(store.data.events.count, 1)
   }
 
+  func testAFailedSaveKeepsTheDraft() async throws {
+    let store = await make()
+    let editor = TaskEditor()
+    var draft = EventDraft(start: store.day(1) + 36000, in: store)
+    draft.title = "Dentist"
+    draft.notes = "Bring the letter"
+    fake.failure = CocoaError(.fileWriteUnknown)
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.close(in: store)
+    XCTAssertFalse(editor.isOpen)
+    XCTAssertEqual(store.unsavedEvents.map(\.draft), [draft])
+    XCTAssertEqual(store.unsavedEvents.first?.title, "Dentist")
+    XCTAssertNotNil(store.errorMessage)
+    editor.reopen(store.unsavedEvents[0], in: store)
+    XCTAssertEqual(editor.event, draft)
+    XCTAssertEqual(editor.anchor, .slot(store.day(1)))
+    XCTAssertTrue(store.unsavedEvents.isEmpty)
+    XCTAssertNil(store.errorMessage)
+    // Still not possible, and it can always be dropped.
+    editor.close(in: store)
+    XCTAssertEqual(store.unsavedEvents.count, 1)
+    editor.reopen(store.unsavedEvents[0], in: store)
+    editor.close(in: store, save: false)
+    XCTAssertTrue(store.unsavedEvents.isEmpty)
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.close(in: store)
+    fake.failure = nil
+    editor.reopen(store.unsavedEvents[0], in: store)
+    editor.close(in: store)
+    XCTAssertEqual(fake.events.map(\.details?.notes), ["Bring the letter"])
+    XCTAssertTrue(store.unsavedEvents.isEmpty)
+    // Dragging has nothing typed to lose.
+    fake.failure = CocoaError(.fileWriteUnknown)
+    store.move(store.data.events[0], to: store.day(2) + 36000, length: 60)
+    XCTAssertTrue(store.unsavedEvents.isEmpty)
+  }
+
+  func testAFailedAnswerKeepsTheDraft() async throws {
+    let store = await make()
+    let event = await add("Standup", store, details: EventDetails(repeats: .day))
+    var draft = EventDraft(event)
+    draft.title = "Review"
+    store.save(draft)
+    XCTAssertNotNil(store.eventQuestion)
+    XCTAssertTrue(store.unsavedEvents.isEmpty, "Waiting for an answer is no failure")
+    store.eventQuestion = nil
+    store.save(draft)
+    fake.failure = CocoaError(.fileWriteUnknown)
+    store.answerEventQuestion(future: false)
+    XCTAssertEqual(store.unsavedEvents.map(\.draft), [draft])
+    // Deleting asks as well, but does not bring back an older draft.
+    store.dropUnsaved(store.unsavedEvents[0].id)
+    store.delete(event)
+    store.answerEventQuestion(future: false)
+    XCTAssertTrue(store.unsavedEvents.isEmpty)
+  }
+
+  func testAnUnsavedEditFollowsItsEvent() async throws {
+    let store = await make()
+    let event = await add("Gym", store)
+    let editor = TaskEditor()
+    var draft = EventDraft(event)
+    draft.title = "Yoga"
+    // Moved elsewhere in the meantime.
+    fake.events[0].start += 3600
+    fake.events[0].details = EventDetails(notes: "Bring a towel")
+    store.save(draft)
+    XCTAssertEqual(store.unsavedEvents.count, 1)
+    await store.refreshConnection()
+    editor.reopen(store.unsavedEvents[0], in: store)
+    XCTAssertEqual(editor.event?.title, "Yoga")
+    XCTAssertEqual(editor.event?.start, event.start + 3600)
+    XCTAssertEqual(editor.event?.notes, "Bring a towel")
+    XCTAssertEqual(editor.anchor, .block(store.data.events[0].id, store.day(1)))
+    editor.close(in: store)
+    XCTAssertEqual(fake.events.map(\.title), ["Yoga"])
+    // It is not gone while its calendar is off.
+    draft = EventDraft(store.data.events[0])
+    draft.title = "Climbing"
+    store.setSynced(fake.sources[2], false)
+    store.save(draft)
+    XCTAssertEqual(store.unsavedEvents[0].draft.renewed(in: store), draft)
+    store.dropUnsaved(store.unsavedEvents[0].id)
+    store.setSynced(fake.sources[2], true)
+    await store.refreshConnection()
+    // Deleted elsewhere, so it can only become a new one.
+    draft = EventDraft(store.data.events[0])
+    draft.notes = "Bring two"
+    fake.events = []
+    store.save(draft)
+    await store.refreshConnection()
+    editor.reopen(store.unsavedEvents[0], in: store)
+    XCTAssertNil(editor.event?.original)
+    XCTAssertEqual(editor.anchor, .slot(store.day(1)))
+    editor.close(in: store)
+    XCTAssertEqual(fake.events.map(\.title), ["Yoga"])
+    XCTAssertEqual(fake.events[0].details?.notes, "Bring two")
+  }
+
   func testTasksTurnIntoEventsAndBack() async throws {
     let store = await make()
     let editor = TaskEditor()
@@ -422,6 +521,48 @@ import XCTest
     editor.event = edit
     editor.escape(in: store)
     XCTAssertEqual(fake.events[0].title, "Call", "Escape drops an edit")
+  }
+
+  func testAnEventKeepsItsDetailsWhileItIsSomethingElse() async throws {
+    let store = await make()
+    store.data.projects = [Project(name: "P", color: .blue)]
+    let editor = TaskEditor()
+    var draft = TaskDraft(start: store.day(1) + 36000)
+    draft.title = "Call"
+    draft.scheduled = true
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.makeEvent(in: store)
+    XCTAssertEqual(editor.event?.length, 30)
+    editor.event?.calendarID = "work"
+    editor.event?.location = "Main Street 1"
+    editor.event?.repeats = .week
+    editor.event?.alert = 15
+    editor.event?.setAllDay(true, in: store)
+    editor.event?.setEnd(store.day(2), calendar: store.calendar)
+    var expected = try XCTUnwrap(editor.event)
+    for asProject in [false, true] {
+      if asProject { editor.makeProject(in: store) } else { editor.makeTask() }
+      XCTAssertNotNil(editor.draft)
+      // Dragging it on the calendar closes the editor and opens it again.
+      let (task, event) = (try XCTUnwrap(editor.draft), editor.switchedEvent)
+      editor.close(in: store, save: false)
+      XCTAssertNil(editor.switchedEvent)
+      editor.open(task, at: .slot(store.day(1)), in: store, switchedFrom: event)
+      editor.draft?.title += "!"
+      editor.draft?.notes = "Ask about the date"
+      editor.draft?.start += 86400
+      editor.draft?.length = 45
+      (expected.title, expected.notes) = (expected.title + "!", "Ask about the date")
+      (expected.start, expected.length) = (expected.start + 86400, 45)
+      editor.makeEvent(in: store)
+      XCTAssertEqual(editor.event, expected)
+    }
+    // The next entry starts from scratch.
+    editor.close(in: store, save: false)
+    editor.open(draft, at: .slot(store.day(1)), in: store)
+    editor.makeEvent(in: store)
+    XCTAssertEqual(editor.event?.location, "")
+    XCTAssertEqual(editor.event?.calendarID, "home")
   }
 
   func testTasksTurnIntoTimeForAProjectAndBack() async throws {

@@ -248,10 +248,23 @@ import Foundation
         sources(.reminders),
         reminders.map {
           WorkItem(
-            title: $0.title, deadline: $0.due.flatMap { Calendar.current.date(from: $0) },
+            title: $0.title, deadline: $0.due.flatMap { Self.deadline($0) },
             done: $0.done, completed: $0.completed, touched: $0.modified ?? yearAgo, reminderID: keys[$0.id], listID: $0.list)
         }, keys, Set(reminders.filter(\.repeats).compactMap { keys[$0.id] })
       )
+    }
+    /// Reminders counts years in the Gregorian calendar, also on a Mac that uses another one.
+    /// A reminder without a time is due on that day wherever the user is.
+    nonisolated static func deadline(_ due: DateComponents, in zone: TimeZone = .current) -> Date? {
+      var calendar = Calendar(identifier: .gregorian)
+      calendar.timeZone = zone
+      var due = due
+      due.calendar = nil
+      guard due.hour == nil else { return calendar.date(from: due) }
+      due.timeZone = nil
+      // Where the clocks change at midnight, the day begins later.
+      due.hour = 12
+      return calendar.date(from: due).map(calendar.startOfDay)
     }
     private func sources(_ kind: SyncKind) -> [SyncSource] {
       let standard = kind == .calendar ? store.defaultCalendarForNewEvents : nil

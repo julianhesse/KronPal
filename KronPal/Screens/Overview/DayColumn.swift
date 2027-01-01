@@ -154,7 +154,8 @@ struct DayColumn: View {
           span, active: true, in: spot,
           press: {
             guard editor.isOpen else { return false }
-            (drag.draft, drag.event, drag.switched) = (editor.draft, editor.event, editor.switched)
+            (drag.draft, drag.event) = (editor.draft, editor.event)
+            (drag.switched, drag.switchedEvent) = (editor.switched, editor.switchedEvent)
             editor.close(in: store, save: false)
             return true
           }, drop: dropNew
@@ -454,7 +455,9 @@ struct DayColumn: View {
       draft.start = result.start
       draft.length = result.length
     }
-    editor.open(draft, at: .slot(store.day(0, from: draft.start)), in: store)
+    editor.open(
+      draft, at: .slot(store.day(0, from: draft.start)), in: store,
+      switchedFrom: drag.switchedEvent)
     editor.presentLater()
   }
 }
