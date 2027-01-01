@@ -5,7 +5,7 @@ extension Store {
   private static let dailyBackups = 30
   private static let importBackups = 10
   var backupFolder: URL? {
-    database?.url.deletingLastPathComponent().appending(path: "Backups")
+    storageURL?.deletingLastPathComponent().appending(path: "Backups")
   }
   /// Newest first.
   var backups: [URL] {
@@ -21,7 +21,13 @@ extension Store {
   }
   /// Keeps one backup per day, with everything as it was when the app first ran that day.
   func backUp() {
-    guard let database, !data.projects.isEmpty || !data.tasks.isEmpty || !data.notes.isEmpty
+    guard let database else { return }
+    let journal = withoutDraft(data)
+    guard !journal.projects.isEmpty || !journal.tasks.isEmpty || !journal.notes.isEmpty
+      || !journal.log.isEmpty || journal.events.contains(where: { $0.externalID == nil })
+      || !journal.blocks.isEmpty || !journal.habits.isEmpty || !journal.habitLog.isEmpty
+      || !journal.dismissed.isEmpty || !journal.hiddenReminders.isEmpty
+      || journal.settings != Journal().settings
     else { return }
     do {
       let name = database.format.day(now) + ".json"
@@ -49,6 +55,30 @@ extension Store {
       named("[0-9]{4}-[0-9]{2}-[0-9]{2}").dropFirst(Self.dailyBackups)
       + named("[-0-9T]{19} before import").dropFirst(Self.importBackups)
     for url in old { try files.removeItem(at: url) }
+  }
+
+  func recover(from backup: URL) throws {
+    guard locked, let storageURL, database == nil else { throw DataError("Recovery is unavailable.") }
+    let accessing = backup.startAccessingSecurityScopedResource()
+    defer { if accessing { backup.stopAccessingSecurityScopedResource() } }
+    let format = DateFormat(calendar)
+    var next = try Portable.decode(Data(contentsOf: backup), format)
+    next.events.removeAll { $0.externalID != nil }
+    next.sync = SyncSettings()
+    next.assistant = AssistantSettings()
+    finishEditing()
+    finishDraft("")
+    if ownsTimer { checkpoint() }
+    if isUnsaved, let backupFolder {
+      try FileManager.default.createDirectory(at: backupFolder, withIntermediateDirectories: true)
+      let copy = backupFolder.appending(path: "Edits before recovery \(UUID()).json")
+      try Portable.encode(data, format).write(to: copy, options: .withoutOverwriting)
+    }
+    try Database.recover(next, at: storageURL, calendar: calendar, now: clock.read)
+    let opened = try Database(storageURL, calendar: calendar, now: clock.read)
+    let loaded = try opened.load()
+    database = opened
+    show(loaded)
   }
 
   /// Replaces all projects, tasks, time blocks, notes and logged time with those of a file. What is there now is
@@ -188,26 +218,43 @@ extension Journal {
 
   /// "KronPal", unless something else has that name.
   static func freeName(in folder: URL) -> String {
-    let files = FileManager.default
-    func isFree(_ name: String) -> Bool {
-      let target = folder.appending(path: name)
-      guard files.fileExists(atPath: target.path) else { return true }
-      if let content = try? files.contentsOfDirectory(atPath: target.path),
-        content.allSatisfy({ $0 == ".DS_Store" })
-      {
-        return true
-      }
-      let export = try? JSONSerialization.jsonObject(
-        with: Data(contentsOf: target.appending(path: "kronpal.json")))
-      return (export as? [String: Any])?["format"] as? String == "kronpal"
-    }
     var name = "KronPal"
     var n = 2
-    while !isFree(name) {
+    while !canAdopt(folder.appending(path: name)) {
       name = "KronPal \(n)"
       n += 1
     }
     return name
+  }
+
+  /// A copied kronpal.json alone tells us nothing about the other files beside it.
+  nonisolated private static func canAdopt(_ target: URL) -> Bool {
+    let disk = FileManager.default
+    func linked(_ url: URL) -> Bool {
+      (try? disk.destinationOfSymbolicLink(atPath: url.path)) != nil
+    }
+    guard !linked(target) else { return false }
+    guard disk.fileExists(atPath: target.path) else { return true }
+    guard let names = try? disk.contentsOfDirectory(atPath: target.path) else { return false }
+    if names.allSatisfy({ $0 == ".DS_Store" }) { return true }
+    let json = target.appending(path: "kronpal.json")
+    guard !linked(json), !linked(target.appending(path: "projects")),
+      let data = try? Data(contentsOf: json),
+      let file = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      file["format"] as? String == "kronpal",
+      let journal = try? Portable.decode(data, DateFormat(.current)),
+      let expected = try? OpenFiles(journal: journal, calendar: .current).all()
+    else { return false }
+    for (name, contents) in expected where name != "kronpal.json" && !name.contains("/") {
+      let url = target.appending(path: name)
+      guard !linked(url) else { return false }
+      guard disk.fileExists(atPath: url.path) else { continue }
+      guard let found = try? Data(contentsOf: url) else { return false }
+      // The guide says something else in every version, below the same title.
+      let title = contents.prefix { $0 != UInt8(ascii: "\n") }
+      guard found == contents || name == "README.md" && found.starts(with: title) else { return false }
+    }
+    return true
   }
 
   #if os(macOS)

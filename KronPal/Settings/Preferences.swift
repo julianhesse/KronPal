@@ -2,15 +2,17 @@ import SwiftUI
 
 #if os(macOS)
   struct Preferences: View {
+    @Environment(Store.self) var store
     var body: some View {
-      TabView {
-        Tab("General", systemImage: "gearshape") { GeneralPreferences() }
-        Tab("Sounds", systemImage: "speaker.wave.2") { SoundPreferences() }
-        Tab("Notifications", systemImage: "bell") { NotificationPreferences() }
-        Tab("Calendar", systemImage: "calendar") { SyncPreferences(kind: .calendar) }
-        Tab("Reminders", systemImage: "checklist") { SyncPreferences(kind: .reminders) }
-        Tab("Data", systemImage: "externaldrive") { DataPreferences() }
-        Tab("AI", systemImage: "sparkles") { AssistantPreferences() }
+      @Bindable var store = store
+      TabView(selection: $store.settingsTab) {
+        Tab("General", systemImage: "gearshape", value: "General") { GeneralPreferences() }
+        Tab("Sounds", systemImage: "speaker.wave.2", value: "Sounds") { SoundPreferences() }
+        Tab("Notifications", systemImage: "bell", value: "Notifications") { NotificationPreferences() }
+        Tab("Calendar", systemImage: "calendar", value: "Calendar") { SyncPreferences(kind: .calendar) }
+        Tab("Reminders", systemImage: "checklist", value: "Reminders") { SyncPreferences(kind: .reminders) }
+        Tab("Data", systemImage: "externaldrive", value: "Data") { DataPreferences() }
+        Tab("AI", systemImage: "sparkles", value: "AI") { AssistantPreferences() }
       }.frame(width: 520, height: 460)
     }
   }

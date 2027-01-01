@@ -33,7 +33,8 @@ private struct TaskIndex {
       }
       if data.habits != oldValue.habits || data.habitLog != oldValue.habitLog { habitCache = nil }
       noticesChanged = true
-      if holdsSaving { isUnsaved = true } else { save() }
+      if data != oldValue { isUnsaved = true }
+      if !holdsSaving { save() }
     }
   }
   @ObservationIgnored var agendaCache: AgendaCache?
@@ -56,9 +57,12 @@ private struct TaskIndex {
   private(set) var today: Date
   private(set) var calendar: Calendar
   let clock: AppClock
-  @ObservationIgnored let database: Database?
+  let storageURL: URL?
+  let locked: Bool
+  var database: Database?
+  var settingsTab = "General"
   @ObservationIgnored private var holdsSaving = false
-  @ObservationIgnored private var isUnsaved = false
+  @ObservationIgnored private(set) var isUnsaved = false
   /// False for demos and tests, and when the saved data could not be read.
   var isSaved: Bool { database != nil }
   private(set) var storageError: String?
@@ -108,8 +112,10 @@ private struct TaskIndex {
   @ObservationIgnored var onAlarm: (Bool) -> Void = { _ in }
   init(
     data: Journal = Journal(), clock: AppClock = AppClock(), calendar: Calendar = .current,
-    file: URL? = nil, legacy: URL? = nil, service: any CalendarService
+    file: URL? = nil, legacy: URL? = nil, locked: Bool = true, service: any CalendarService
   ) {
+    storageURL = file
+    self.locked = locked
     self.clock = clock
     self.calendar = calendar
     let date = clock.read()
@@ -119,7 +125,11 @@ private struct TaskIndex {
     self.service = service
     var initial = data
     var database: Database?
-    if let file {
+    if !locked {
+      storageError =
+        "KronPal couldn’t lock the data folder. Saving and restoring are disabled. "
+        + "Check write access or choose a drive that supports file locking."
+    } else if let file {
       do {
         let opened = try Database(file, legacy: legacy, calendar: calendar, now: clock.read)
         initial = try opened.load()
@@ -198,14 +208,12 @@ private struct TaskIndex {
     holdsSaving = true
     let result = change()
     holdsSaving = false
-    if isUnsaved {
-      isUnsaved = false
-      save()
-    }
+    if isUnsaved { save() }
     return result
   }
   @discardableResult func save() -> Bool {
     guard commit(data) else { return false }
+    isUnsaved = false
     if database != nil { onSave() }
     return true
   }

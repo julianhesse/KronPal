@@ -113,7 +113,8 @@ final class Database {
     let draft = url.appendingPathExtension("new")
     func clean() { for end in ["", "-wal", "-shm"] { try? files.removeItem(atPath: draft.path + end) } }
     clean()
-    let original = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: legacy))
+    var original = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: legacy))
+    try original.checkLegacyIDs(converting: true)
     let journal = original.cleaned(DateFormat(calendar))
     guard journal.projects.count == original.projects.count,
       journal.tasks.count == original.tasks.count, journal.notes.count == original.notes.count,
@@ -134,6 +135,45 @@ final class Database {
     try database.sql.run("PRAGMA journal_mode = DELETE")
     database.close()
     try files.moveItem(at: draft, to: url)
+  }
+
+  /// Build a complete replacement before moving the original and its SQLite side files together.
+  static func recover(
+    _ journal: Journal, at url: URL, calendar: Calendar, now: @escaping () -> Date
+  ) throws {
+    let files = FileManager.default
+    let folder = url.deletingLastPathComponent()
+    let draft = folder.appending(path: UUID().uuidString + ".sqlite")
+    defer {
+      for end in ["", "-wal", "-shm", "-journal"] { try? files.removeItem(atPath: draft.path + end) }
+    }
+    let replacement = try Database(draft, calendar: calendar, now: now)
+    defer { replacement.close() }
+    try replacement.commit(journal)
+    _ = try replacement.load()
+    try replacement.sql.run("PRAGMA journal_mode = DELETE")
+    replacement.close()
+
+    let original = folder.appending(path: "KronPal before recovery \(UUID()).sqlite")
+    var moved: [(URL, URL)] = []
+    do {
+      for end in ["-wal", "-shm", "-journal", ""] {
+        let source = URL(fileURLWithPath: url.path + end)
+        guard files.fileExists(atPath: source.path) else { continue }
+        guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+          throw DataError("The original database is not a regular file.")
+        }
+        let destination = URL(fileURLWithPath: original.path + end)
+        try files.moveItem(at: source, to: destination)
+        moved.append((source, destination))
+      }
+      try files.moveItem(at: draft, to: url)
+    } catch {
+      for (source, destination) in moved.reversed() {
+        try files.moveItem(at: destination, to: source)
+      }
+      throw error
+    }
   }
 
   // MARK: Reading

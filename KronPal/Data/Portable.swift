@@ -38,6 +38,7 @@ nonisolated enum Portable {
       guard var journal = try? JSONDecoder().decode(Journal.self, from: data) else {
         throw DataError("This is not a KronPal file.")
       }
+      try journal.checkLegacyIDs()
       for tag in journal.tasks.flatMap(\.tags) where tag.count > Tag.longest {
         throw DataError("The tag “\(tag)” is longer than \(Tag.longest) characters.")
       }
@@ -165,6 +166,47 @@ nonisolated enum Portable {
     guard let number = any as? NSNumber else { return nil }
     if CFGetTypeID(number) == CFBooleanGetTypeID() { return .bool(number.boolValue) }
     return Int(exactly: number.doubleValue).map(Value.int) ?? .real(number.doubleValue)
+  }
+}
+
+nonisolated extension Journal {
+  /// Imports can be corrected by hand. At launch keep every record and let the first keep its ID.
+  mutating func checkLegacyIDs(converting: Bool = false) throws {
+    func unique<T>(_ items: inout [T], _ key: WritableKeyPath<T, UUID>, _ kind: String) throws {
+      var seen = Set<UUID>()
+      for i in items.indices where !seen.insert(items[i][keyPath: key]).inserted {
+        guard converting else { throw DataError("The \(kind) ID \(items[i][keyPath: key]) is used twice.") }
+        items[i][keyPath: key] = UUID()
+      }
+    }
+    try unique(&projects, \.id, "project")
+    try unique(&tasks, \.id, "task")
+    try unique(&notes, \.id, "note")
+    try unique(&events, \.id, "event")
+    try unique(&blocks, \.id, "time block")
+    try unique(&log, \.id, "time entry")
+
+    // Groups share one table, even when they belong to different projects.
+    var groups = Set<UUID>()
+    for p in projects.indices {
+      var local = Set<UUID>()
+      for g in projects[p].groups.indices {
+        let id = projects[p].groups[g].id
+        let firstHere = local.insert(id).inserted
+        guard !groups.insert(id).inserted else { continue }
+        guard converting else { throw DataError("The group ID \(id) is used twice.") }
+        let replacement = UUID()
+        projects[p].groups[g].id = replacement
+        guard firstHere else { continue }
+        let project = projects[p].id
+        for i in tasks.indices where tasks[i].projectID == project && tasks[i].groupID == id {
+          tasks[i].groupID = replacement
+        }
+        for i in blocks.indices where blocks[i].projectID == project && blocks[i].groupID == id {
+          blocks[i].groupID = replacement
+        }
+      }
+    }
   }
 }
 
