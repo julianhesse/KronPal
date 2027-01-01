@@ -31,38 +31,35 @@ import SwiftUI
   /// How far the days were scrolled when a task was pressed.
   @ObservationIgnored var pressedDays = 0.0
 
-  /// The new time after dragging by whole days and minutes, on quarter hours.
+  /// Use the first valid time after a gap and the first occurrence of a repeated hour.
+  static func time(_ minute: Int, on date: Date, calendar: Calendar) -> Date? {
+    let carry = Int(floor(Double(minute) / 1440))
+    let clock = minute - carry * 1440
+    guard let day = calendar.date(byAdding: .day, value: carry, to: date) else { return nil }
+    return calendar.date(
+      bySettingHour: clock / 60, minute: clock % 60, second: 0, of: day,
+      matchingPolicy: .nextTime, repeatedTimePolicy: .first)
+  }
+
+  /// Snap the moving edge on the clock, then measure elapsed minutes from the fixed edge.
   static func result(
     of span: Span, mode: Mode, days: Int, minutes: Double, calendar: Calendar
   ) -> Span? {
-    let start = span.start
-    let begin =
-      calendar.component(.hour, from: start) * 60 + calendar.component(.minute, from: start)
-    func snap(_ minute: Double) -> Int { Int((minute / 15).rounded()) * 15 }
+    let edge = mode == .bottom ? span.end : span.start
+    let clock = calendar.component(.hour, from: edge) * 60 + calendar.component(.minute, from: edge)
+    let snapped = Int(((Double(clock) + minutes) / 15).rounded()) * 15
+    let minute = mode == .top ? max(0, snapped) : snapped
+    guard let moved = time(minute + (mode == .move ? days * 1440 : 0), on: edge, calendar: calendar)
+    else { return nil }
     switch mode {
     case .move:
-      let minute = snap(Double(begin) + minutes)
-      // Minutes past midnight carry over to the neighboring day.
-      let carry = Int(floor(Double(minute) / 1440))
-      let clock = minute - carry * 1440
-      guard
-        let day = calendar.date(
-          byAdding: .day, value: days + carry, to: calendar.startOfDay(for: start)),
-        let moved = calendar.date(
-          bySettingHour: clock / 60, minute: clock % 60, second: 0, of: day)
-      else { return nil }
       return Span(id: span.id, start: moved, length: span.length)
     case .bottom:
-      let end = snap(Double(begin + span.length) + minutes)
-      return Span(id: span.id, start: start, length: max(15, end - begin))
+      let length = max(15, Int(moved.timeIntervalSince(span.start) / 60))
+      return Span(id: span.id, start: span.start, length: length)
     case .top:
-      let end = begin + span.length
-      let minute = min(max(0, snap(Double(begin) + minutes)), end - 15)
-      guard
-        let moved = calendar.date(
-          bySettingHour: max(0, minute) / 60, minute: max(0, minute) % 60, second: 0, of: start)
-      else { return nil }
-      return Span(id: span.id, start: moved, length: end - max(0, minute))
+      let length = max(15, Int(span.end.timeIntervalSince(moved) / 60))
+      return Span(id: span.id, start: span.end.adding(minutes: -length), length: length)
     }
   }
 }

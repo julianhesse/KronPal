@@ -25,9 +25,10 @@ struct UndoHistory {
     /// When projects and groups were archived, only those that changed.
     var archive = Change<[UUID: Date]>(old: [:], new: [:])
     var time = Change<[Entry]>(old: [], new: [])
+    var deletedNote: (Note, Int)?
     /// A change in Apple Calendar. Such a step has nothing else.
     var event: EventChange?
-    /// Steps change either time, an event or everything else.
+    /// Time, note deletions and calendar edits each have their own steps.
     var isTime: Bool { !time.old.isEmpty || !time.new.isEmpty }
     /// The habit this step checked off. Editing its last day adds an entry as well.
     var checkedOff: UUID? { name == Self.complete ? entries.new.first?.taskID : nil }
@@ -137,6 +138,20 @@ extension Store {
     to: WritableKeyPath<UndoHistory, [UndoHistory.Step]>, undoing: Bool
   ) {
     guard var step = history[keyPath: from].popLast() else { return }
+    if let (note, index) = step.deletedNote {
+      // A note brought back or edited elsewhere wins, even on the next redo.
+      if undoing {
+        guard !data.notes.contains(where: { $0.id == note.id }),
+          note.projectID == nil || project(note.projectID) != nil
+        else { return }
+        data.notes.insert(note, at: min(index, data.notes.count))
+      } else {
+        guard let i = data.notes.firstIndex(of: note) else { return }
+        data.notes.remove(at: i)
+      }
+      history[keyPath: to].append(step)
+      return
+    }
     if let event = step.event {
       switch swap(event, undoing: undoing) {
       case .done(let now):

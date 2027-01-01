@@ -168,7 +168,7 @@ struct NoteRow: View {
       KP.raised, in: RoundedRectangle(cornerRadius: 10)
     ).overlay {
       if draft != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(KP.focus) }
-    }.onHover { hover = $0 }.contextMenu {
+    }.finishesEditing(save).onHover { hover = $0 }.contextMenu {
       Button("Edit", action: edit)
       Button("Delete") { delete() }
     }

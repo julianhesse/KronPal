@@ -173,7 +173,11 @@ extension Store {
     else { return }
     data.notes[i].text = clean
   }
-  func deleteNote(_ note: Note) { data.notes.removeAll { $0.id == note.id } }
+  func deleteNote(_ note: Note) {
+    guard let index = data.notes.firstIndex(where: { $0.id == note.id }) else { return }
+    let removed = data.notes.remove(at: index)
+    record(.init(name: "Delete Note", deletedNote: (removed, index)))
+  }
   /// Adds an open copy with its subtasks right below. Plans, logged time, the rhythm and the link to
   /// Apple Reminders stay with the original.
   @discardableResult func duplicate(_ item: WorkItem) -> WorkItem? {

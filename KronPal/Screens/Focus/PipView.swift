@@ -183,34 +183,37 @@
     @ViewBuilder private var row: some View {
       if pip.writing {
         noteField
-      } else if store.pipRow == .away {
+      } else if store.awaySince != nil {
         awayRow
       } else if showsControls {
+        let task = store.nextTask
         HStack(spacing: 8) {
           key("-5m", width: 58, label: "Remove 5 minutes") { store.adjust(-5) }
           key("+5m", width: 58, label: "Add 5 minutes") { store.adjust(5) }
           key(
-            store.nextTask == nil ? "Note" : "", icon: "pencil",
-            width: store.nextTask == nil ? 84 : 38, label: "Write a note"
+            task == nil ? "Note" : "", icon: "pencil",
+            width: task == nil ? 84 : 38, label: "Write a note"
           ) { pip.startWriting() }
-          startNextKey
-          doneKey
-        }
-      } else if store.pipRow == .overtime {
-        HStack(spacing: 8) {
-          key("+5m", label: "Add 5 minutes") { store.adjust(5) }
-          startNextKey
+          startNextKey(task)
           doneKey
         }
       } else {
-        nextRow
+        let leaving = store.eventSoon
+        let item = store.nextItems(limit: 1, leaving: leaving).first
+        if store.pipRow(leaving: leaving != nil) == .overtime {
+          HStack(spacing: 8) {
+            key("+5m", label: "Add 5 minutes") { store.adjust(5) }
+            startNextKey(store.taskToStart(item))
+            doneKey
+          }
+        } else {
+          nextRow(item, leaving: leaving != nil)
+        }
       }
     }
 
-    private var nextRow: some View {
-      // Set only while it is nearly time to leave.
-      let item = store.next
-      let alert = store.pipRow == .leave ? item.map { store.color($0) } : nil
+    private func nextRow(_ item: AgendaItem?, leaving: Bool) -> some View {
+      let alert = leaving ? item.map { store.color($0) } : nil
       let soon = alert != nil
       return HStack(spacing: 8) {
         if let next = item {
@@ -219,7 +222,7 @@
           if !soon { Text("Next").foregroundStyle(KP.secondary) }
           Text(title).fontWeight(.medium).lineLimit(1).help(title)
           Spacer(minLength: 4)
-          if store.current == nil, let task = store.nextTask {
+          if store.current == nil, let task = store.taskToStart(next) {
             Button {
               store.start(task)
             } label: {
@@ -227,7 +230,7 @@
                 .frame(width: 60, height: 28).background(KP.focus, in: Capsule())
             }.accessibilityLabel("Start " + task.title).padding(.trailing, -6)
           } else {
-            Text(store.pipDetail(next)).fontWeight(soon ? .semibold : .regular)
+            Text(store.pipDetail(next, leaving: soon)).fontWeight(soon ? .semibold : .regular)
               .foregroundStyle(alert?.ink ?? KP.secondary).fixedSize()
           }
         } else {
@@ -330,8 +333,8 @@
     }
 
     /// Leaves the current task open and moves on to the next one in the plan.
-    @ViewBuilder private var startNextKey: some View {
-      if let task = store.nextTask {
+    @ViewBuilder private func startNextKey(_ task: WorkItem?) -> some View {
+      if let task {
         key("", icon: "forward.end.fill", width: 38, label: "Start next: " + task.title) {
           store.start(task)
         }

@@ -48,8 +48,10 @@ struct OverviewScreen: View {
     let hours = editor.visibleHours
     return (0..<(span == .day ? 1 : 7)).contains {
       let day = store.day($0, from: first)
-      return start < min(day.addingTimeInterval(hours.upperBound * 3600), store.day(1, from: day))
-        && end > max(day.addingTimeInterval(hours.lowerBound * 3600), day)
+      guard start < store.day(1, from: day), end > day else { return false }
+      let frame = store.gridFrame(start, end, on: day)
+      return frame.lowerBound < hours.upperBound * HourGrid.hour
+        && frame.upperBound > hours.lowerBound * HourGrid.hour
     }
   }
 

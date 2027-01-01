@@ -42,14 +42,22 @@ extension Store {
 
   /// What to work on in this time, in the order of the project. Tasks with a time of their own from
   /// today on are already part of the plan.
-  func openTasks(in block: TimeBlock) -> [WorkItem] {
+  func openTasks(in block: TimeBlock, limit: Int = .max) -> [WorkItem] {
     let focused = data.session?.taskID
     let groups = project(block.projectID)?.withoutArchive.groups.map(\.id) ?? []
-    return groups.filter { block.groupID == nil || block.groupID == $0 }
-      .flatMap { roots(in: $0) }.filter {
-      !ticked($0) && $0.id != draftID && ($0.start ?? .distantPast) < today
-        && focused.map { [id = $0.id] in contains($0, in: id) } != true
+    var result: [WorkItem] = []
+    for group in groups where block.groupID == nil || block.groupID == group {
+      for item in data.tasks where item.groupID == group {
+        // Like roots(in:), a step counts on its own if its parent is in another group.
+        guard task(item.parentID)?.groupID != group, item.id != draftID,
+          (item.start ?? .distantPast) < today, !ticked(item),
+          focused.map({ contains($0, in: item.id) }) != true
+        else { continue }
+        result.append(item)
+        if result.count == limit { return result }
+      }
     }
+    return result
   }
 
   /// Its project or group may have been archived or deleted on another device in the meantime.

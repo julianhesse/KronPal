@@ -80,7 +80,7 @@ struct BreakDown: View {
       if let message = ideas.message {
         Text(message).font(.system(size: 12)).foregroundStyle(KP.secondary).padding(.leading, 11)
       }
-    }.font(.system(size: 13)).onDisappear { ideas.clear() }
+    }.font(.system(size: 13)).onDisappear { ideas.clear() }.finishesEditing(add)
   }
   /// Adds what was typed, if anything.
   private func add() {

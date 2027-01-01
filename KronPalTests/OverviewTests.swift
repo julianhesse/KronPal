@@ -233,6 +233,34 @@ import XCTest
     XCTAssertEqual(store.data.tasks.last?.title, "Unsaved")
   }
 
+  func testDraggingAcrossClockChanges() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+    let store = Store(calendar: calendar, service: FakeCalendarService())
+    for (month, day, length) in [(3, 28, 120), (10, 31, 240)] {
+      let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2027, month: month, day: day)))
+      let slot = SlotSelection(from: 90, to: 270, hour: 60)
+      let span = try XCTUnwrap(slot.span(on: date, calendar: calendar))
+      XCTAssertEqual(span.start, date.adding(minutes: 90))
+      XCTAssertEqual(span.length, length)
+      XCTAssertEqual(store.gridHour(span.end, on: date), 4.5)
+      let frame = store.gridFrame(span.start, span.end, on: date)
+      XCTAssertEqual(frame.upperBound, 4.5 * HourGrid.hour - 1)
+      func drag(_ mode: BlockDrag.Mode, _ minutes: Double) throws -> BlockDrag.Span {
+        try XCTUnwrap(BlockDrag.result(
+          of: span, mode: mode, days: 0, minutes: minutes, calendar: calendar))
+      }
+      let top = try drag(.top, 90)
+      XCTAssertEqual(top.length, 90)
+      XCTAssertEqual(top.end, span.end)
+      let bottom = try drag(.bottom, -60)
+      XCTAssertEqual(bottom.start, span.start)
+      XCTAssertEqual(bottom.end, span.end.adding(minutes: -60))
+      let ambiguous = try drag(.top, 60)
+      XCTAssertEqual(ambiguous.start, date.adding(minutes: month == 3 ? 120 : 150))
+    }
+  }
+
   func testDragResults() throws {
     let store = Store.demo()
     let late = BlockDrag.Span(
