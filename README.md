@@ -61,3 +61,7 @@ You need Xcode 27. Open `KronPal.xcodeproj` and run the `KronPal` scheme. With t
 ./test.sh      # Quick tests, no windows
 ./test.sh all  # Also clicks, drags and scrolls in real windows, so leave the Mac alone meanwhile
 ```
+
+## License
+
+[MIT](LICENSE)
