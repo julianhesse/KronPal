@@ -18,10 +18,8 @@ macOS 27.0 or later.
 
 ## Installing
 
-<!-- To be completed for the first release: file name, first launch and signing. -->
-
-1. Download the app from the [releases page](https://github.com/julianhesse/KronPal/releases).
-2. Move KronPal to your Applications folder and open it from there. AI apps can only be connected once it is there.
+1. Download the disk image from the [releases page](https://github.com/julianhesse/KronPal/releases) and open it.
+2. Drag KronPal to the Applications folder and open it from there. AI apps can only be connected once it is there.
 
 KronPal does not update itself. **KronPal > Check for Updates…** opens the releases page in your browser.
 
@@ -60,6 +58,7 @@ You need Xcode 27. Open `KronPal.xcodeproj` and run the `KronPal` scheme. With t
 ```sh
 ./test.sh      # Quick tests, no windows
 ./test.sh all  # Also clicks, drags and scrolls in real windows, so leave the Mac alone meanwhile
+./release.sh   # Builds the signed disk image for a release, needs an Apple developer account
 ```
 
 ## License
