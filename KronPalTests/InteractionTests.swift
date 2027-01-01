@@ -340,7 +340,7 @@
     }
     func testFinishingFocusEditsKeepsTheOriginalParentAndNote() async throws {
       let parent = try XCTUnwrap(store.current)
-      await show(BreakDown(task: parent).frame(width: 320))
+      await show(BreakDown(task: parent).frame(width: 320).frame(width: 1208, height: 900))
       await click(550, 450)
       await type("Check draft")
       store.start(store.addTask("Other"))
@@ -349,7 +349,7 @@
       XCTAssertEqual(store.children(parent.id).filter { $0.title == "Check draft" }.count, 1)
       store.addNote("Before")
       let note = try XCTUnwrap(store.data.notes.last)
-      await show(NoteRow(note: note).frame(width: 320))
+      await show(NoteRow(note: note).frame(width: 320).frame(width: 1208, height: 900))
       await doubleClick(500, 450)
       await type("After")
       store.finishEditing()

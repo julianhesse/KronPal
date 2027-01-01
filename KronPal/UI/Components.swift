@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum KP {
+nonisolated enum KP {
   static func rgb(_ n: Int) -> Color {
     Color(
       red: Double(n >> 16) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)

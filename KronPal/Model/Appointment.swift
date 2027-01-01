@@ -15,8 +15,8 @@ nonisolated struct Appointment: Codable, Identifiable, Equatable {
   var isFree: Bool { details?.isFree == true }
   var end: Date { start.adding(minutes: duration) }
 }
-/// What else is known about an event from Apple Calendar.
 nonisolated enum EventAvailability: String, Codable { case tentative, unavailable }
+/// What else is known about an event from Apple Calendar.
 nonisolated struct EventDetails: Codable, Equatable {
   /// Marked as free in Apple Calendar, such as a birthday or a holiday.
   var isFree: Bool?

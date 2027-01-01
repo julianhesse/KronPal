@@ -140,11 +140,23 @@ struct AssistantTools {
       return json
     }
     var result: JSON = ["days": days]
-    if days.contains(where: { $0["free"] == nil }) {
-      result["notes"] = [
-        "Days without free slots listed are too far ahead. Their calendar events are not loaded yet."
-      ]
+    var notes: [String] = []
+    if !store.connected(.calendar) {
+      notes.append(
+        "Apple Calendar is not connected, so KronPal does not know the user's events there. Free "
+          + "slots may be taken. The user can connect it in KronPal under Settings > Calendar.")
+    } else if !store.service.authorized(.calendar) {
+      // Events from before then are still there.
+      notes.append(
+        "KronPal is no longer allowed to read Apple Calendar, so events may be missing or outdated "
+          + "and free slots may be taken. The user can allow it in System Settings > Privacy & "
+          + "Security > Calendars.")
     }
+    if days.contains(where: { $0["free"] == nil }) {
+      notes.append(
+        "Days without free slots listed are too far ahead. Their calendar events are not loaded yet.")
+    }
+    if !notes.isEmpty { result["notes"] = notes }
     return result
   }
 
@@ -154,9 +166,15 @@ struct AssistantTools {
 
   // MARK: Changing
 
+  /// Names the step so that the Edit menu tells it from what the user did.
+  private func undoable(_ name: String, _ change: () -> Void) {
+    store.undoable("AI: " + name, change)
+  }
+
   /// Most tasks one request may create, counting subtasks.
   static let createLimit = 200
   private static let overlapLimit = 10
+  static let titleLimit = 300
   static let notesLimit = 10_000
   static let tagLimit = 20
 
@@ -190,15 +208,21 @@ struct AssistantTools {
       }
       for subtask in draft.subtasks { add(subtask, to: item.id) }
     }
-    store.undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
+    undoable(count == 1 ? "Add Task" : "Add \(count) Tasks") {
       for draft in drafts { add(draft, to: draft.parent) }
     }
     return changed("created", created)
   }
 
   private func draft(_ input: AssistantInput, nested: Bool = false) throws -> Draft {
-    let title = (try input.string("title") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    // Titles are a single line, as when typing them.
+    let title = (try input.string("title") ?? "").components(separatedBy: .newlines)
+      .joined(separator: " ").trimmingCharacters(in: .whitespaces)
     guard !title.isEmpty else { throw AssistantError("Every task needs a title.") }
+    guard title.count <= Self.titleLimit else {
+      throw AssistantError(
+        "title can have at most \(Self.titleLimit) characters. Put the details in notes.")
+    }
     var draft = Draft(
       title: title,
       estimate: try input.int("estimate_minutes", in: 1...1440) ?? WorkItem.defaultEstimate,
@@ -258,7 +282,7 @@ struct AssistantTools {
     guard Set(changes.map(\.id)).count == changes.count else {
       throw AssistantError("Each task can only appear once per request.")
     }
-    store.undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
+    undoable(changes.count == 1 ? "Schedule Task" : "Schedule \(changes.count) Tasks") {
       for change in changes {
         store.update(change.id) {
           $0.start = change.start

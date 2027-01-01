@@ -10,11 +10,11 @@ Keep what belongs to a task with the task, and find it again. A title alone cann
 
 | # | Feature | Why |
 |---|---|---|
-| 1 | **Notes** on a task, with links that open | Asked for. Also feature 10 of the [audit](audit-2026-12-25.md). |
+| 1 | **Notes** on a task, with links that open | Asked for |
 | 2 | **Tags** on a task | Asked for. Groups tasks across projects. |
-| 3 | **Search** across everything | Notes and tags are of little use if you cannot find them. Today only the open project can be searched, and only by title. Audit feature 8. |
+| 3 | **Search** across everything | Notes and tags are of little use if you cannot find them. Before, only the open project could be searched, and only by title. |
 | 4 | **Important** mark | Deadline and length say nothing about what matters. One mark, no levels. |
-| 5 | **When a task was done** | Never stored so far and impossible to rebuild later. The audit advises to start recording it. |
+| 5 | **When a task was done** | Was never stored before, and is impossible to rebuild later |
 | 6 | **Duplicate** a task with its subtasks | Notes, tags and steps make a task worth reusing. |
 
 ## Behavior

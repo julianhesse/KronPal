@@ -141,6 +141,12 @@ extension Store {
     tasks.insert(t, at: tasks.firstIndex { $0.id == parent.id }! + 1)
     undoable("Outdent") { data.tasks = tasks }
   }
+  @discardableResult func addProject(_ name: String, color: Hue, deadline: Date? = nil) -> Project {
+    let project = Project(
+      name: name.trimmingCharacters(in: .whitespacesAndNewlines), color: color, deadline: deadline)
+    data.projects.append(project)
+    return project
+  }
   /// Removes the project with its tasks and notes. A running session on it is ended first.
   func deleteProject(_ id: UUID) {
     // Restored later, its tasks have what was typed last.

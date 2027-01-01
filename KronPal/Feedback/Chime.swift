@@ -1,7 +1,7 @@
 import Foundation
 
 /// Short, soft notes, like a small marimba.
-enum Chime {
+nonisolated enum Chime {
   static func wav(_ cue: SoundCue) -> Data {
     switch cue {
     case .subtask(let step): wav([scale[step]])

@@ -84,8 +84,24 @@ import XCTest
     XCTAssertEqual(new[2].groupID, project.groups[1].id)
     XCTAssertEqual(store.calendar.component(.hour, from: new[0].start!), 10)
     XCTAssertNil(new[3].projectID)
-    XCTAssertEqual(store.undoTitle, "Undo Add 4 Tasks")
+    XCTAssertEqual(store.undoTitle, "Undo AI: Add 4 Tasks")
     store.undo()
+    XCTAssertEqual(store.redoTitle, "Redo AI: Add 4 Tasks")
+    XCTAssertEqual(store.data.tasks, before)
+  }
+  func testTitlesAreOneShortLine() throws {
+    let (store, tools) = make()
+    let long = String(repeating: "a", count: 300)
+    _ = try tools.call(
+      "create_tasks",
+      ["tasks": [["title": "\nCall Emily\nabout the exam \n", "subtasks": [["title": long]]]]])
+    XCTAssertEqual(store.data.tasks.suffix(2).map(\.title), ["Call Emily about the exam", long])
+    let before = store.data.tasks
+    for task: JSON in [["title": long + "a"], ["title": "A", "subtasks": [["title": long + "a"]]]] {
+      XCTAssertThrowsError(try tools.call("create_tasks", ["tasks": [task]])) {
+        XCTAssertTrue($0.localizedDescription.contains("notes"))
+      }
+    }
     XCTAssertEqual(store.data.tasks, before)
   }
   func testInvalidRequestChangesNothing() {
@@ -160,6 +176,7 @@ import XCTest
     _ = try change(["start": NSNull()])
     XCTAssertNil(store.task(task.id)?.start)
     XCTAssertEqual(store.task(task.id)?.minutes, 60)
+    XCTAssertEqual(store.undoTitle, "Undo AI: Schedule Task")
     store.undo()
     XCTAssertNotNil(store.task(task.id)?.start)
   }
@@ -247,6 +264,30 @@ import XCTest
     XCTAssertEqual(rows(result, "days").map { $0["free"] != nil }, [true, false])
     XCTAssertNotNil(result["notes"])
   }
+  func testSaysWhenEventsAreUnknown() async throws {
+    let fake = FakeCalendarService()
+    let store = Store(service: fake)
+    store.data.assistant.enabled = true
+    let far = AssistantDates(calendar: store.calendar).day(store.day(365))
+    func agenda(_ arguments: JSON = [:]) throws -> (days: [JSON], notes: [String]) {
+      let result = try AssistantTools(store: store).call("get_agenda", arguments)
+      return (rows(result, "days"), result["notes"] as? [String] ?? [])
+    }
+    let without = try agenda()
+    XCTAssertTrue(without.days.allSatisfy { $0["free"] != nil })
+    XCTAssertEqual(without.notes.count, 1)
+    XCTAssertTrue(without.notes[0].contains("not connected"))
+
+    await store.connect(.calendar)
+    XCTAssertTrue(try agenda().notes.isEmpty)
+
+    fake.denied = [.calendar]
+    let denied = try agenda(["from": far, "days": 2])
+    XCTAssertEqual(denied.days.map { $0["free"] != nil }, [true, false])
+    XCTAssertEqual(denied.notes.count, 2)
+    XCTAssertTrue(denied.notes[0].contains("no longer allowed"))
+    XCTAssertTrue(denied.notes[1].contains("too far ahead"))
+  }
 
   // MARK: Protocol
 
@@ -290,6 +331,12 @@ import XCTest
     let listed = try XCTUnwrap(send("tools/list")["result"] as? JSON)
     XCTAssertEqual(listed["resultType"] as? String, "complete")
     XCTAssertEqual(rows(listed, "tools").count, 5)
+    func hinted(_ hint: String) -> [String] {
+      rows(listed, "tools").filter { ($0["annotations"] as? JSON)?[hint] as? Bool == true }
+        .compactMap { $0["name"] as? String }
+    }
+    XCTAssertEqual(hinted("readOnlyHint"), ["list_projects", "list_tasks", "get_agenda"])
+    XCTAssertEqual(hinted("destructiveHint"), ["schedule_tasks"])
     let called = try XCTUnwrap(send("tools/call", ["name": "list_projects"])["result"] as? JSON)
     XCTAssertEqual(called["isError"] as? Bool, false)
     func code(_ answer: JSON) -> Int? { (answer["error"] as? JSON)?["code"] as? Int }
@@ -305,6 +352,13 @@ import XCTest
       ])
       XCTAssertEqual((answer["result"] as? JSON)?["protocolVersion"] as? String, version)
     }
+  }
+  func testConnectionNeedsAPathThatStays() {
+    XCTAssertTrue(
+      AssistantPreferences.isTemporary(
+        "/private/var/folders/ab/cd/X/AppTranslocation/0A1B/d/KronPal.app/Contents/MacOS/KronPal"))
+    XCTAssertFalse(
+      AssistantPreferences.isTemporary("/Applications/KronPal.app/Contents/MacOS/KronPal"))
   }
   func testLinkCarriesRequestsToTheApp() async throws {
     let (_, tools) = make()

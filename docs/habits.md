@@ -13,7 +13,7 @@ See at a glance how urgent each habit is and how regularly you keep it up.
   - **On fixed days**, such as every Monday, or Monday and Thursday. Doing it late does not move the next day.
 - **Checking off:** Records the date and leads to the next time. The task stays open.
 - **Health:** Full right after you did it, empty when it is due again. Habits with low health appear under "Needs attention".
-- **Consistency:** "8 of the last 10 on time" instead of a streak, because one missed day would reset a streak. The [audit](audit-2026-12-25.md) also advises against streaks.
+- **Consistency:** "8 of the last 10 on time" instead of a streak, because one missed day would reset a streak.
 - **No habits page:** Habits show up in their projects or the inbox, and under "Needs attention".
 - **Own branch:** Habits change the stored data, so they are separate from the scheduling work in #17.
 
@@ -55,7 +55,7 @@ Health is only a hint. It never blocks or moves anything.
 
 ### Data
 
-KronPal does not store when a task was completed, so this needs two new tables:
+A finished task has the time in `completed_at`. A habit stays open and is done many times, so it has two tables of its own:
 
 | Table | Fields | Notes |
 |---|---|---|

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// What a sound is for. Steps climb the scale.
-enum SoundCue {
+nonisolated enum SoundCue {
   case subtask(Int), task(Int), group, project
 }
 
