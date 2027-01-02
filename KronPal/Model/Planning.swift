@@ -189,6 +189,28 @@ extension Store {
     return result
   }
   var next: AgendaItem? { nextItems(limit: 1).first }
+  // While paused, warn at the start of the departure minute, never after it.
+  func minutesUntil(_ date: Date) -> Int {
+    if running { return Int(ceil(date.timeIntervalSince(now) / 60)) }
+    return Int(date.timeIntervalSince(minute) / 60)
+  }
+  /// The event to leave for within 15 minutes. Nothing planned earlier may hide it.
+  var eventSoon: Appointment? {
+    let cutoff = running ? max(minute, now) : minute
+    var best: Appointment?
+    var earliest = Date.distantFuture
+    for event in data.events where event.kind == .event && !event.allDay && event.start > cutoff {
+      let leave = leaveTime(event)
+      // The agenda breaks equal departure times by start, then by calendar order.
+      if minutesUntil(leave) <= 15,
+        leave < earliest || leave == earliest && event.start < (best?.start ?? .distantFuture)
+      {
+        best = event
+        earliest = leave
+      }
+    }
+    return best
+  }
   /// The task that can be started now, nil when an event comes first.
   var nextTask: WorkItem? { taskToStart(next) }
   func taskToStart(_ item: AgendaItem?) -> WorkItem? {

@@ -2,10 +2,15 @@ import SwiftUI
 
 struct DayStrip: View {
   @Environment(Store.self) var store
+  /// Only this many hours, beginning with the current one. Nil for the whole working day.
+  var hours: Int?
 
   var body: some View {
-    let first = store.data.openMinute / 60
-    let end = (store.data.closeMinute + 59) / 60
+    let open = store.data.openMinute / 60
+    let close = (store.data.closeMinute + 59) / 60
+    let current = Int(minute(store.minute)) / 60
+    let first = hours.map { max(open, min(current, close - $0)) } ?? open
+    let end = hours.map { min(close, first + $0) } ?? close
     // Time set aside lies behind what is planned in it.
     let all = store.agenda(on: store.today)
     let items = all.filter(\.isBlock) + all.filter { !$0.isBlock }

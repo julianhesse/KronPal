@@ -81,6 +81,13 @@ extension Store {
     show(loaded)
   }
 
+  func exportJSON(to url: URL) throws { try exportedJSON().write(to: url, options: .atomic) }
+  func exportedJSON() throws -> Data {
+    finishEditing()
+    // Files leave out the running timer, so its time so far has to be in the log.
+    if ownsTimer { checkpoint() }
+    return try Portable.encode(withoutDraft(data), DateFormat(calendar))
+  }
   /// Replaces all projects, tasks, time blocks, notes and logged time with those of a file. What is there now is
   /// backed up first.
   func importFile(_ url: URL) throws {
@@ -149,14 +156,18 @@ extension Store {
     return next
   }
 
-  /// Takes over changes from other devices.
-  func receive(_ records: [Record]) {
+  /// Takes over changes from other devices. True once they are saved here. Before that, the other
+  /// device must not forget about them.
+  @discardableResult func receive(_ records: [Record]) -> Bool {
     // Local changes first, so they are part of the comparison.
-    guard let database, !records.isEmpty, save() else { return }
+    guard let database, save() else { return false }
+    guard !records.isEmpty else { return true }
     tick()
+    var isSaved = false
     do {
       let old = data.session
       let timerChanged = try database.merge(records)
+      isSaved = true
       var next = keepingDraft(try database.load())
       // Someone deleted this time elsewhere, so undo and redo must not bring it back.
       history.forgetTime(try database.deletedTime(records))
@@ -175,6 +186,16 @@ extension Store {
         if let stop = next.log.stop(of: old) { end = min(end ?? stop, stop) }
         log(&old, in: &next, until: min(now, end ?? now))
         isLogging = true
+      } else if next.session?.awaySince == nil, let change = try database.timerChange() {
+        // One device could only guess when the work was over, while the user stopped on the other.
+        let theirs = Self.entries(records)
+        if let old, let id = old.id, let away = old.awaySince, timerChanged {
+          isLogging = next.correct(
+            data.log.filter { $0.countdownID == id }, endingAt: away, with: theirs, change: change)
+        } else if let (id, away) = Self.guess(records) {
+          isLogging = next.correct(
+            theirs.filter { $0.countdownID == id }, endingAt: away, with: data.log, change: change)
+        }
       }
       data = next
       // Loading it again takes out what overlaps, which must not be saved itself.
@@ -183,10 +204,81 @@ extension Store {
       forgetCompleted()
       forgetReopenedTimers()
     } catch { errorMessage = error.localizedDescription }
+    return isSaved
+  }
+  /// Time logged by another device.
+  private static func entries(_ records: [Record]) -> [Entry] {
+    records.compactMap { record in
+      guard record.table == Schema.time.name, record.values["deleted_at"] ?? .null == .null,
+        let id = UUID(uuidString: record.id),
+        let task = record.values["task_id"]?.text.flatMap(UUID.init),
+        let start = record.values["started_at"]?.text.flatMap(DateFormat.instant),
+        let seconds = record.values["seconds"]?.real
+      else { return nil }
+      return Entry(
+        id: id, taskID: task, day: start, seconds: seconds, start: start,
+        countdownID: record.values["countdown_id"]?.text.flatMap(UUID.init))
+    }
+  }
+  /// The countdown another device paused because nobody seemed to be there, and since when.
+  private static func guess(_ records: [Record]) -> (UUID, Date)? {
+    guard let timer = records.first(where: { $0.table == Schema.timer.name }),
+      let id = timer.values["countdown_id"]?.text.flatMap(UUID.init),
+      let away = timer.values["away_since"]?.text.flatMap(DateFormat.instant)
+    else { return nil }
+    return (id, away)
   }
 }
 
 extension Journal {
+  /// Takes time out that one device logged up to `away` as a guess, when the user stopped earlier on
+  /// another one. `known` is what that one logged, and `change` when the timer was last changed by
+  /// hand. Counts as a correction, as the longer version of an entry would win otherwise. What the
+  /// user corrected themselves stays. False if nothing changed.
+  fileprivate mutating func correct(
+    _ guessed: [Entry], endingAt away: Date, with known: [Entry], change: Date
+  ) -> Bool {
+    // Saved times are rounded to milliseconds.
+    func same(_ a: Date?, _ b: Date?) -> Bool {
+      guard let a, let b else { return false }
+      return abs(a.timeIntervalSince(b)) < 0.01
+    }
+    // The stretch of work that ended with the guess. Midnight splits it.
+    var stretch: [Entry] = []
+    var begin = away
+    while let part = guessed.first(where: { same($0.end, begin) && $0.seconds > 0.01 }),
+      let start = part.start
+    {
+      stretch.append(part)
+      begin = start
+    }
+    guard let first = stretch.last else { return false }
+    // Something else was changed, such as the planned time, and the timer still runs since then.
+    if let session, session.id == first.countdownID,
+      stretch.contains(where: { same($0.start, session.since) })
+    {
+      return false
+    }
+    let ids = Set(stretch.map(\.id))
+    let seen = known.filter { ids.contains($0.id) }.compactMap(\.end).max()
+    // It can have gone on and stopped again since, so only without an entry the last change counts.
+    guard let stop = seen ?? (change > begin ? change : nil), stop < away else { return false }
+    let before = log
+    log = log.compactMap { entry in
+      guard ids.contains(entry.id), !entry.edited, let start = entry.start, let end = entry.end,
+        end.timeIntervalSince(stop) > 0.01
+      else { return entry }
+      let seconds = stop.timeIntervalSince(start)
+      guard seconds > 0.01 else { return nil }
+      var entry = entry
+      (entry.seconds, entry.edited) = (seconds, true)
+      return entry
+    }
+    guard log != before else { return false }
+    session?.count(log)
+    countLeft()
+    return true
+  }
   /// Restored tasks can come from reminders that were deleted in Apple Reminders since. They stay
   /// as normal tasks. If the reminder does turn up again, it is linked again.
   fileprivate mutating func unlinkLostReminders(_ ids: Set<UUID>) {

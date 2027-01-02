@@ -168,10 +168,20 @@ private struct TaskIndex {
   @ObservationIgnored private var lastErasure: Date?
   /// Gaps longer than this are not counted until the user confirms them.
   static let awayLimit: Double = 600
+  /// True where the app does not run while its screen is off.
+  static var sleepsWhileWorking: Bool {
+    #if os(macOS)
+      false
+    #else
+      true
+    #endif
+  }
   @ObservationIgnored private var seen = Date.distantPast
   func tick() {
     let date = clock.read()
-    if running, ownsTimer, date.timeIntervalSince(seen) > Self.awayLimit { stepAway(at: seen) }
+    if running, ownsTimer, date.timeIntervalSince(seen) > Self.awayLimit, let start = awayStart(date) {
+      stepAway(at: start)
+    }
     seen = date
     let before = elapsed
     now = date
@@ -188,6 +198,15 @@ private struct TaskIndex {
       lastErasure = today
       try? database?.eraseOldDeletions()
     }
+  }
+  /// When the user may have stopped working, as nobody was there since. iPhone and Apple Watch stop
+  /// apps whenever the screen is off, so there it only counts once the planned time is long over.
+  private func awayStart(_ date: Date) -> Date? {
+    guard Self.sleepsWhileWorking else { return seen }
+    guard let since = data.session?.since else { return nil }
+    // `now` is still the moment the app was last awake.
+    let end = max(seen, since + planned - (elapsed - live))
+    return date.timeIntervalSince(end) > Self.awayLimit ? end : nil
   }
   /// Saves the time up to the gap and holds the timer until the user answers.
   private func stepAway(at date: Date) {
@@ -213,6 +232,23 @@ private struct TaskIndex {
       s.device = database?.device
     }
     data.session = s
+  }
+  /// Tries to open the data again when that failed at launch, such as before the first unlock.
+  func reopen() {
+    guard database == nil, locked, let storageURL else { return }
+    do {
+      let opened = try Database(storageURL, calendar: calendar, now: clock.read)
+      let loaded = try opened.load()
+      database = opened
+      storageError = nil
+      seen = loaded.session?.seen ?? loaded.session?.since ?? clock.read()
+      show(loaded)
+      tick()
+    } catch {
+      storageError =
+        "Could not load your data. Saving is disabled to protect the original file. "
+        + error.localizedDescription
+    }
   }
   /// Writes several changes to disk together. Nested calls are saved with the outermost one.
   func savingTogether<T>(_ change: () -> T) -> T {

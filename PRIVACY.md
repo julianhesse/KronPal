@@ -45,6 +45,15 @@ AI apps can also add tasks, and schedule, move or unschedule existing ones. They
 
 The connection itself stays on your Mac, but the AI app may send what it reads to the company behind it. The privacy policy of that company applies there. While access is on, any app on your Mac that starts this connection can use it, so turn it off when you do not need it.
 
+## iPhone and Apple Watch
+
+The same applies to these apps, apart from the following:
+
+- iPhone and Apple Watch send each other your whole plan, including the notes of tasks, through the connection that Apple provides between them. Of calendar events, the watch only gets the titles and times from yesterday to the coming week, not their notes, links or guests.
+- Widgets and the timer in the Dynamic Island read a copy of your plan without notes, which stays on the device. Titles can be visible on the Lock Screen.
+- Nothing goes to the Mac or from there, unless you export and import a file.
+- Deleting the app removes its data from that device. The other one keeps its copy until you delete the app there as well.
+
 ## Your control
 
 - Turn off Apple Calendar, Apple Reminders, notifications and AI apps in KronPal's settings at any time. Access to the calendar and reminders can also be taken away in System Settings.

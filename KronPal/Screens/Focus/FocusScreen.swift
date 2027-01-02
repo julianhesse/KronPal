@@ -95,11 +95,3 @@ struct FocusScreen: View {
     }.frame(width: 400 * scale, height: 400 * scale)
   }
 }
-
-extension Store {
-  var focusCaption: String {
-    guard running else { return "Paused" }
-    if remaining < 0 { return "Overtime" }
-    return "until " + KP.time(now.addingTimeInterval(remaining))
-  }
-}

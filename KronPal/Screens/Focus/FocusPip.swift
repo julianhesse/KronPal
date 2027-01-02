@@ -6,30 +6,6 @@ enum PipRow: Equatable {
 }
 
 extension Store {
-  // While paused, warn at the start of the departure minute, never after it.
-  private func minutesUntil(_ date: Date) -> Int {
-    if running { return Int(ceil(date.timeIntervalSince(now) / 60)) }
-    return Int(date.timeIntervalSince(minute) / 60)
-  }
-
-  /// The event to leave for within 15 minutes. Nothing planned earlier may hide it.
-  var eventSoon: Appointment? {
-    let cutoff = running ? max(minute, now) : minute
-    var best: Appointment?
-    var earliest = Date.distantFuture
-    for event in data.events where event.kind == .event && !event.allDay && event.start > cutoff {
-      let leave = leaveTime(event)
-      // The agenda breaks equal departure times by start, then by calendar order.
-      if minutesUntil(leave) <= 15,
-        leave < earliest || leave == earliest && event.start < (best?.start ?? .distantFuture)
-      {
-        best = event
-        earliest = leave
-      }
-    }
-    return best
-  }
-
   /// Leaving on time matters more than the plan, so it wins over overtime.
   var pipRow: PipRow {
     if awaySince != nil { return .away }

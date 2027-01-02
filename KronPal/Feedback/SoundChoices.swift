@@ -75,11 +75,9 @@ nonisolated enum ReminderSound: String, Codable, CaseIterable {
     case .bronze: "Deep bell, slow pulse"
     }
   }
+  var file: URL? { Bundle.main.url(forResource: "reminder-\(rawValue)", withExtension: "m4a") }
   #if os(macOS)
-    var sound: NSSound? {
-      Bundle.main.url(forResource: "reminder-\(rawValue)", withExtension: "m4a")
-        .flatMap { NSSound(contentsOf: $0, byReference: false) }
-    }
+    var sound: NSSound? { file.flatMap { NSSound(contentsOf: $0, byReference: false) } }
   #endif
 }
 
@@ -108,10 +106,8 @@ nonisolated enum AlarmSound: String, Codable, CaseIterable {
     case .prism: "Dancing glass bars"
     }
   }
+  var file: URL? { Bundle.main.url(forResource: "alarm-\(rawValue)", withExtension: "m4a") }
   #if os(macOS)
-    var sound: NSSound? {
-      Bundle.main.url(forResource: "alarm-\(rawValue)", withExtension: "m4a")
-        .flatMap { NSSound(contentsOf: $0, byReference: false) }
-    }
+    var sound: NSSound? { file.flatMap { NSSound(contentsOf: $0, byReference: false) } }
   #endif
 }

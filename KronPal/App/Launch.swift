@@ -82,7 +82,12 @@ extension Store {
         let service = AppleCalendarService()
       #else
         let locked = true
-        let service = FakeCalendarService()
+        #if os(iOS)
+          let service = AppleCalendarService()
+        #else
+          // Apple Watch gets the events from the iPhone.
+          let service = FakeCalendarService()
+        #endif
       #endif
       store = Store(
         file: dir.appending(path: "kronpal.sqlite"), legacy: dir.appending(path: "journal.json"),

@@ -16,6 +16,8 @@ struct UndoHistory {
     var reversed: Self { .init(old: new, new: old) }
   }
   struct Step {
+    /// Tells whether it is still the last one.
+    let id = UUID()
     let name: String
     var tasks = Change<[Slot]>(old: [], new: [])
     /// Time blocks that changed. Their order means nothing.

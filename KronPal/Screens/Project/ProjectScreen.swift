@@ -132,16 +132,7 @@ struct ProjectDetail: View, RowEditing {
     folded.removeAll()
     query = ""
   }
-  var deadline: String {
-    guard let date = project.deadline else { return "No deadline" }
-    let days =
-      store.calendar.dateComponents([.day], from: store.today, to: store.day(0, from: date)).day
-      ?? 0
-    let label = project.isExam ? "Exam on " : "Due "
-    let count = "\(abs(days)) day" + (abs(days) == 1 ? "" : "s")
-    return label + date.formatted(.dateTime.locale(Locale(identifier: "en_GB")).day().month(.wide))
-      + (days == 0 ? ", today" : days < 0 ? ", \(count) ago" : ", in \(count)")
-  }
+  var deadline: String { store.deadlineLine(project) }
   var header: some View {
     VStack(spacing: 12) {
       HStack(alignment: .top, spacing: 8) {
@@ -214,17 +205,11 @@ struct ProjectDetail: View, RowEditing {
           Text("Time invested")
           Spacer(minLength: 4)
           Text(
-            KP.duration(minutes) + " of about "
-              + KP.duration(
-                summary.estimate >= 300 ? ((summary.estimate + 30) / 60) * 60 : summary.estimate)
+            summary.investedLine
           ).foregroundStyle(KP.secondary)
         }
         SegmentedBar(count: 1, value: Double(minutes) / Double(max(1, summary.estimate)))
       }
     }.font(.system(size: 14)).lineLimit(1).minimumScaleFactor(0.75)
   }
-}
-
-extension Project {
-  var isExam: Bool { name.lowercased().split(separator: " ").last == "exam" }
 }

@@ -2,6 +2,10 @@ import SwiftUI
 
 #if os(macOS)
   import AppKit
+#elseif os(iOS)
+  import AVFoundation
+#elseif os(watchOS)
+  import WatchKit
 #endif
 
 extension KP {
@@ -9,6 +13,8 @@ extension KP {
   static func motion(_ animation: Animation) -> Animation? {
     #if os(macOS)
       return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : animation
+    #elseif os(watchOS)
+      return WKAccessibilityIsReduceMotionEnabled() ? nil : animation
     #else
       return UIAccessibility.isReduceMotionEnabled ? nil : animation
     #endif
@@ -40,11 +46,18 @@ enum Feedback {
   static func play(_ style: SoundStyle, _ cue: SoundCue) {
     #if os(macOS)
       play(style.sound(cue))
+    #elseif os(iOS)
+      let file = style == .marimba ? nil : style.file(cue)
+      play(file.map { try? Data(contentsOf: $0) } ?? Chime.wav(cue))
     #endif
   }
   static func play(_ reminder: ReminderSound) {
     #if os(macOS)
       play(reminder.sound)
+    #elseif os(iOS)
+      play(reminder.file)
+    #elseif os(watchOS)
+      tap(.reminder)
     #endif
   }
 
@@ -52,11 +65,20 @@ enum Feedback {
     #if os(macOS)
       ringing = alarm.sound
       play(ringing)
+    #elseif os(iOS)
+      tap(.alarm)
+      play(alarm.file)
+      ringing = playing
+    #elseif os(watchOS)
+      tap(.alarm)
     #endif
   }
   /// Leaves any other sound alone.
   static func stopAlarm() {
     #if os(macOS)
+      ringing?.stop()
+      ringing = nil
+    #elseif os(iOS)
       ringing?.stop()
       ringing = nil
     #endif
@@ -75,7 +97,35 @@ enum Feedback {
       NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
   #else
-    private enum Pattern { case alignment, levelChange }
-    private static func tap(_ pattern: Pattern) {}
+    private enum Pattern { case alignment, levelChange, reminder, alarm }
+    #if os(iOS)
+      private static var ringing: AVAudioPlayer?
+      private static var playing: AVAudioPlayer?
+      private static func play(_ file: URL?) { play(file.flatMap { try? Data(contentsOf: $0) }) }
+      private static func play(_ data: Data?) {
+        playing?.stop()
+        // Follows the silent switch and leaves music playing.
+        try? AVAudioSession.sharedInstance().setCategory(.ambient, options: .mixWithOthers)
+        playing = data.flatMap { try? AVAudioPlayer(data: $0) }
+        playing?.play()
+      }
+      private static func tap(_ pattern: Pattern) {
+        switch pattern {
+        case .alignment: UISelectionFeedbackGenerator().selectionChanged()
+        case .levelChange: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .reminder, .alarm: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        }
+      }
+    #elseif os(watchOS)
+      private static func tap(_ pattern: Pattern) {
+        let haptic: WKHapticType =
+          switch pattern {
+          case .alignment: .click
+          case .levelChange: .success
+          case .reminder, .alarm: .notification
+          }
+        WKInterfaceDevice.current().play(haptic)
+      }
+    #endif
   #endif
 }
