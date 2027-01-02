@@ -152,11 +152,5 @@ import UniformTypeIdentifiers
       try exportJSON(to: url)
       return true
     }
-    func exportJSON(to url: URL) throws {
-      finishEditing()
-      // Files leave out the running timer, so its time so far has to be in the log.
-      if ownsTimer { checkpoint() }
-      try Portable.encode(withoutDraft(data), DateFormat(calendar)).write(to: url, options: .atomic)
-    }
   }
 #endif

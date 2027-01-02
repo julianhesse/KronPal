@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 /// A notification from the system. It is handed over ahead of time, so it also comes while KronPal
 /// is closed.
@@ -7,6 +8,12 @@ nonisolated struct Notice: Equatable, Identifiable {
   let title: String
   let body: String
   let date: Date
+  /// Decides which buttons it has. Nil for none.
+  var category: String?
+  /// The timer or event its buttons are about. It can be pressed long after that is over.
+  var subject: UUID?
+  /// The timer that one about an event can pause.
+  var timer: UUID?
 }
 
 /// Hands notifications to the system.
@@ -102,12 +109,18 @@ extension Store {
 final class Notifier {
   private let store: Store
   private let service: any NoticeService
+  /// What to notify about. iPhone and Apple Watch add to what the Mac has.
+  private let wanted: (Store) -> [Notice]
   /// What the system has, by ID. Nil until the first update, as it may still have old ones.
   private var waiting: [String: Notice]?
   private var next = Date.distantPast
-  init(_ store: Store, _ service: any NoticeService) {
+  init(
+    _ store: Store, _ service: any NoticeService,
+    wanted: @escaping (Store) -> [Notice] = { $0.notices }
+  ) {
     self.store = store
     self.service = service
+    self.wanted = wanted
   }
   /// Runs every second, but only looks again after a change or when something is due.
   func update() {
@@ -128,7 +141,7 @@ final class Notifier {
   }
   private func refresh() {
     store.noticesChanged = false
-    let notices = store.notices
+    let notices = wanted(store)
     if waiting == nil { service.removeAll() }
     let old = waiting ?? [:]
     let new = Dictionary(uniqueKeysWithValues: notices.map { ($0.id, $0) })
@@ -160,57 +173,81 @@ final class Notifier {
   }
 }
 
-#if os(macOS)
-  import UserNotifications
+final class SystemNotices: NSObject, NoticeService, UNUserNotificationCenterDelegate {
+  enum Access { case unknown, allowed, denied }
+  static let shared = SystemNotices()
+  private var center: UNUserNotificationCenter { .current() }
 
-  final class SystemNotices: NSObject, NoticeService, UNUserNotificationCenterDelegate {
-    enum Access { case unknown, allowed, denied }
-    static let shared = SystemNotices()
-    private var center: UNUserNotificationCenter { .current() }
+  /// Runs when a button of a notification was pressed, with its category, the button and what it is
+  /// about.
+  var onAction: (_ category: String, _ action: String, _ subject: UUID?, _ timer: UUID?) -> Void = { _, _, _, _ in }
 
-    func start() { center.delegate = self }
-    func access() async -> Access {
-      switch await center.notificationSettings().authorizationStatus {
-      case .notDetermined: .unknown
-      case .denied: .denied
-      default: .allowed
-      }
-    }
-    func request() async -> Access {
-      _ = try? await center.requestAuthorization(options: [.alert, .sound])
-      return await access()
-    }
-
-    func removeAll() { center.removeAllPendingNotificationRequests() }
-    func remove(_ ids: [String]) {
-      center.removePendingNotificationRequests(withIdentifiers: ids)
-    }
-    func flush(_ done: @escaping @Sendable () -> Void) {
-      center.getPendingNotificationRequests { _ in done() }
-    }
-    func add(_ notice: Notice, failed: @escaping @MainActor @Sendable () -> Void) {
-      let content = UNMutableNotificationContent()
-      content.title = notice.title
-      content.body = notice.body
-      content.sound = .default
-      // An exact moment, also when the time zone changes while KronPal is closed.
-      var calendar = Calendar(identifier: .gregorian)
-      calendar.timeZone = .gmt
-      var time = calendar.dateComponents(
-        [.year, .month, .day, .hour, .minute, .second], from: notice.date)
-      time.calendar = calendar
-      time.timeZone = .gmt
-      center.add(
-        UNNotificationRequest(
-          identifier: notice.id, content: content,
-          trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false))
-      ) { error in
-        if error != nil { Task { @MainActor in failed() } }
-      }
-    }
-    /// Also shows them while KronPal is in front, where nothing else tells about events.
-    nonisolated func userNotificationCenter(
-      _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
+  func start(categories: Set<UNNotificationCategory> = []) {
+    center.delegate = self
+    if !categories.isEmpty { center.setNotificationCategories(categories) }
   }
-#endif
+  func access() async -> Access {
+    switch await center.notificationSettings().authorizationStatus {
+    case .notDetermined: .unknown
+    case .denied: .denied
+    default: .allowed
+    }
+  }
+  func request() async -> Access {
+    _ = try? await center.requestAuthorization(options: [.alert, .sound])
+    return await access()
+  }
+
+  func removeAll() { center.removeAllPendingNotificationRequests() }
+  func remove(_ ids: [String]) {
+    center.removePendingNotificationRequests(withIdentifiers: ids)
+  }
+  func flush(_ done: @escaping @Sendable () -> Void) {
+    center.getPendingNotificationRequests { _ in done() }
+  }
+  func add(_ notice: Notice, failed: @escaping @MainActor @Sendable () -> Void) {
+    let content = UNMutableNotificationContent()
+    content.title = notice.title
+    content.body = notice.body
+    content.sound = .default
+    if let category = notice.category {
+      content.categoryIdentifier = category
+      content.userInfo = ["subject": notice.subject, "timer": notice.timer]
+        .compactMapValues { $0?.uuidString }
+      #if !os(macOS)
+        content.interruptionLevel = .timeSensitive
+      #endif
+    }
+    // An exact moment, also when the time zone changes while KronPal is closed.
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .gmt
+    var time = calendar.dateComponents(
+      [.year, .month, .day, .hour, .minute, .second], from: notice.date)
+    time.calendar = calendar
+    time.timeZone = .gmt
+    center.add(
+      UNNotificationRequest(
+        identifier: notice.id, content: content,
+        trigger: UNCalendarNotificationTrigger(dateMatching: time, repeats: false))
+    ) { error in
+      if error != nil { Task { @MainActor in failed() } }
+    }
+  }
+  /// Also shows them while KronPal is in front, where nothing else tells about events.
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+  ) async -> UNNotificationPresentationOptions {
+    // The alarm already rings for the end of the timer.
+    notification.request.content.categoryIdentifier == "time-up" ? [] : [.banner, .list, .sound]
+  }
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
+  ) async {
+    let category = response.notification.request.content.categoryIdentifier
+    let action = response.actionIdentifier
+    let info = response.notification.request.content.userInfo
+    let subject = (info["subject"] as? String).flatMap(UUID.init)
+    let timer = (info["timer"] as? String).flatMap(UUID.init)
+    await MainActor.run { onAction(category, action, subject, timer) }
+  }
+}

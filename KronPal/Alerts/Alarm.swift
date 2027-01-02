@@ -1,12 +1,8 @@
 import Foundation
 
-#if os(macOS)
-  import AppKit
-#endif
-
 /// Something that needs an answer: a planned task is due, or the focus time is over.
-struct Alarm: Hashable {
-  enum Reason: Hashable {
+nonisolated struct Alarm: Hashable, Codable {
+  enum Reason: Hashable, Codable {
     /// A task moved to a new time gets a new alarm.
     case start(Date)
     /// The same after adding time.
@@ -119,6 +115,8 @@ extension Store {
     for alarm in dueAlarms where alarmMemory.silent[alarm] ?? .distantPast <= now {
       alarmMemory.silent[alarm] = date
     }
+    // Snoozing moves the notification as well.
+    noticesChanged = true
     endAlarm()
   }
   func dismissAlarm() { silenceAlarm(until: .distantFuture) }

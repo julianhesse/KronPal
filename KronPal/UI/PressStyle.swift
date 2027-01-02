@@ -20,7 +20,18 @@ struct PressStyle: ButtonStyle {
           value: pressed
         )
         .animation(.easeOut(duration: 0.12), value: hover)
-        .onHover { hover = $0 }
+        .onPointer { hover = $0 }
     }
+  }
+}
+
+extension View {
+  /// Like `onHover`, also where there is no pointer.
+  func onPointer(_ action: @escaping (Bool) -> Void) -> some View {
+    #if os(watchOS)
+      self
+    #else
+      onHover(perform: action)
+    #endif
   }
 }

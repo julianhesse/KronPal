@@ -390,14 +390,12 @@ final class Database {
         for (id, old, new) in rows {
           if let new {
             used.formUnion(["parent_id", "task_id", "step_id"].compactMap { new[$0].text })
-            // Pausing because the user was away is not their choice. It dates from when they left,
-            // so it does not override a timer they started on another device since.
-            if table.name == "timer", old?["away_since"] == .null,
-              let left = new["away_since"].text.flatMap(DateFormat.instant)
-            {
+            // Pausing because the user was away is not their choice. It comes right after the last
+            // thing they did that is known here, so whatever else they did on another device wins.
+            if table.name == "timer", old?["away_since"] == .null, new["away_since"] != .null {
               let last = try record(table, id)?.stamp("away_since") ?? ""
               var past = StampClock(device: device, last: last)
-              let stamp = past.next(left)
+              let stamp = past.next(.distantPast)
               clock.observe(stamp)
               try write(table, id, old, new, position: nil, stamp: { stamp })
             } else {

@@ -69,18 +69,7 @@ struct ProjectPanel: View {
   func hint(_ text: String) -> some View {
     Text(text).font(.system(size: 13)).foregroundStyle(KP.secondary)
   }
-  var pace: String {
-    let summary = store.progress(project, without: store.draftID)
-    guard let date = project.deadline, let pace = summary.pace else {
-      return "Set a deadline to see your daily pace."
-    }
-    if store.day(0, from: date) < store.today { return "The deadline has passed." }
-    if summary.total == 0 { return "Add tasks to see your daily pace." }
-    if summary.done == summary.total { return "All tasks complete." }
-    if pace == 0 { return "You’ve reached the estimated time." }
-    return "About \(pace) minute\(pace == 1 ? "" : "s") a day gets you to the "
-      + (project.isExam ? "exam" : "deadline") + " in time."
-  }
+  var pace: String { store.paceLine(project) }
   var chart: some View {
     let dates = (-6...0).map { store.day($0) }
     let seconds = dates.map { store.projectSeconds(project.id, on: $0) }

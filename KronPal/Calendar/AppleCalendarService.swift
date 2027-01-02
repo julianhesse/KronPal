@@ -1,7 +1,7 @@
 import Foundation
 
-#if os(macOS)
-  import AppKit
+#if os(macOS) || os(iOS)
+  import CoreGraphics
   import EventKit
   nonisolated private struct RawEvent: Sendable {
     let title: String, id: String
@@ -279,10 +279,11 @@ import Foundation
       }
     }
     private static func rgb(_ color: CGColor?) -> Int {
-      guard let color = color.flatMap({ NSColor(cgColor: $0) })?.usingColorSpace(.sRGB) else {
-        return 0x8e8e93
-      }
-      return [color.redComponent, color.greenComponent, color.blueComponent].reduce(0) {
+      guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let parts = color?.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+        parts.count >= 3
+      else { return 0x8e8e93 }
+      return parts.prefix(3).reduce(0) {
         $0 << 8 | Int((min(1, max(0, $1)) * 255).rounded())
       }
     }

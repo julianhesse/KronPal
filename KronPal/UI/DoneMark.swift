@@ -27,7 +27,7 @@ struct DoneMark: View {
       .animation(.easeOut(duration: 0.12), value: hover)
       .burst(color, on: done ? 1 : 0)
       // Easier to hit than the circle alone, without taking more room.
-      .padding(7).contentShape(Rectangle()).onHover { hover = $0 }.padding(-7)
+      .padding(7).contentShape(Rectangle()).onPointer { hover = $0 }.padding(-7)
   }
 }
 

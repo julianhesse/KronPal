@@ -174,4 +174,9 @@ extension Store {
     return liveSlices.filter { day == nil || $0.day == day }.reduce(saved) { $0 + $1.seconds }
   }
   func complete() { if let current { toggleDone(current) } }
+  var focusCaption: String {
+    guard running else { return "Paused" }
+    if remaining < 0 { return "Overtime" }
+    return "until " + KP.time(now.addingTimeInterval(remaining))
+  }
 }
